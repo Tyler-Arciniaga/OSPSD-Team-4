@@ -1,7 +1,8 @@
 """A fake product API on `httpx.MockTransport`, and the app wired to it."""
 
+import inspect
 import json
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
@@ -15,14 +16,16 @@ from focus_day_tui.app import FocusDayApp, FocusDayScreen
 from tests.bodies import DAY, ZONE
 
 API_URL = "http://api.test"
-Handler = Callable[[httpx.Request], httpx.Response]
+# A handler may be async, so a test can hold a response back.
+Handler = Callable[[httpx.Request], httpx.Response | Awaitable[httpx.Response]]
 
 
 @dataclass
 class FakeApi:
-    """Answers `/readyz` with 200 and each focus-day POST from a queue.
+    """Answers `/readyz` with 200 and every other request from a queue.
 
-    Every request is recorded; `posts` are the focus-day ones.
+    Every request is recorded; `posts` are the focus-day ones and
+    `status_queries` the issue-status ones.
     """
 
     responses: list[Handler | httpx.Response] = field(default_factory=list)
@@ -42,14 +45,26 @@ class FakeApi:
             if request.url.path == "/v1/focus-day"
         ]
 
-    def handle(self, request: httpx.Request) -> httpx.Response:
+    @property
+    def status_queries(self) -> list[dict[str, str]]:
+        """The query parameters of each `GET /v1/issue-status`."""
+        return [
+            dict(request.url.params)
+            for request in self.requests
+            if request.url.path == "/v1/issue-status"
+        ]
+
+    async def handle(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
         if request.url.path == "/readyz":
             answer = self.ready
         else:
             assert self.responses, f"unexpected request {request.url.path}"
             answer = self.responses.pop(0)
-        return answer if isinstance(answer, httpx.Response) else answer(request)
+        if isinstance(answer, httpx.Response):
+            return answer
+        result = answer(request)
+        return await result if inspect.isawaitable(result) else result
 
     @property
     def transport(self) -> httpx.MockTransport:

@@ -1,11 +1,13 @@
-"""The Textual app: the Focus day screen.
+"""The Textual app: the Focus day screen, and the Status screen next to it.
 
 Every HTTP call runs in a Textual worker, so the screen stays responsive
 (`Esc` stops waiting, `q` quits) while the API works. The screen converts
 the form into the API's request shape and shows what comes back; it never
 decides what to plan, book or retry.
 
-More screens (Progress, Status) are added next to it when their endpoints land.
+Status (`status_screen.py`) is an installed screen pushed over Focus day, so
+switching back keeps the form as it was. Progress is added when its
+endpoint lands.
 """
 
 from dataclasses import replace
@@ -43,10 +45,13 @@ from focus_day_tui.messages import (
     step_lines,
 )
 from focus_day_tui.state import LastRun, LocalStateStore, Preferences
+from focus_day_tui.status_screen import StatusScreen
+from focus_day_tui.tabs import tab_line
 from focus_day_tui.zones import system_timezone
 
 DEFAULT_API_URL = "http://localhost:8000"
 DEFAULT_TIMEOUT = 60.0
+STATUS_SCREEN = "status"
 
 WAITING_SUBMIT = "Planning and booking your focus blocks…"
 WAITING_RETRY = "Finishing your bookings…"
@@ -112,7 +117,7 @@ class FocusDayScreen(Screen[None]):
     def compose(self) -> ComposeResult:
         app = self.focus_app
         saved = app.store.load_preferences()
-        yield Static("[b reverse] f [/] Focus day", id="tabs")
+        yield Static(tab_line("focus_day"), id="tabs")
         with Horizontal(id="main"):
             with VerticalScroll(id="form"):
                 yield from self._field("Assignee", "assignee", saved.assignee)
@@ -472,6 +477,7 @@ class FocusDayApp(App[None]):
     CSS_PATH = "app.tcss"
     BINDINGS: ClassVar[list[BindingType]] = [
         Binding("f", "focus_day", "Focus day"),
+        Binding("s", "status", "Status"),
         Binding("q", "quit", "Quit"),
     ]
 
@@ -495,9 +501,23 @@ class FocusDayApp(App[None]):
         # The default screen, not an app mode: with MODES, a screen whose
         # Inputs start with a value fails in a real terminal (Textual 8.2.8,
         # ScreenStackError from Input._watch_selection while the mode's stack
-        # is empty). Progress and Status can be added as modes or pushed
-        # screens when they land.
+        # is empty). Status is an installed screen pushed over it instead.
         return FocusDayScreen()
 
+    def on_mount(self) -> None:
+        self.install_screen(StatusScreen(), name=STATUS_SCREEN)
+
     def action_focus_day(self) -> None:
-        self.screen.query_one("#assignee", Input).focus()
+        if isinstance(self.screen, StatusScreen):
+            self.pop_screen()
+        self.call_after_refresh(self._focus_assignee)
+
+    def _focus_assignee(self) -> None:
+        if isinstance(self.screen, FocusDayScreen):
+            self.screen.query_one("#assignee", Input).focus()
+
+    def action_status(self) -> None:
+        if isinstance(self.screen, StatusScreen):
+            self.screen.query_one("#query", Input).focus()
+        else:
+            self.push_screen(STATUS_SCREEN)

@@ -22,6 +22,9 @@ SERVICE_FOR_STEP = {
     "create_events": "calendar",
     "write_standup_doc": "storage service",
     "save_plan": "plan store",
+    # GET /v1/issue-status
+    "find_issue": "issue tracker",
+    "read_plan": "plan store",
 }
 
 # Where to look when a write may already have happened.
@@ -35,6 +38,8 @@ CHECK_FOR_STEP = {
 FIX_AND_SUBMIT = "Fix these and submit again."
 NOTHING_TO_RETRY = "Nothing to retry."
 RETRY_HINT = "Press r to finish booking."
+CHECK_QUERY = "Check the spelling, or search by ID with id:<issue id>."
+TRY_AGAIN = "Try again in a minute."
 
 
 def step_label(name: str) -> str:
@@ -154,7 +159,7 @@ def error_lines(
                 )
             ]
         case "provider_error" if error.retryable:
-            lines = [_naming(service, error.message), "Try again in a minute."]
+            lines = [_naming(service, error.message), TRY_AGAIN]
         case "provider_error":
             lines = [_naming(service, error.message)]
         case "internal_error":
@@ -188,4 +193,41 @@ def failure_lines(
         trace_id=failure.trace_id,
         api_url=api_url,
         timeout=timeout,
+    )
+
+
+def status_failure_lines(
+    failure: RequestFailure,
+    *,
+    api_url: str,
+    timeout: float,
+    unplaced_details: tuple[tuple[str, str], ...] | None = None,
+) -> list[str]:
+    """The error panel for `GET /v1/issue-status` (ERRORS.md).
+
+    Two cases differ from focus-day's: no match, where the next step is the
+    query itself, and a plan store that could not be read, which is
+    retryable. The rest is the shared table.
+    """
+    error = failure.error
+    if failure.kind == "error" and error is not None:
+        if error.code == "not_found" and error.step == "find_issue":
+            return [_sentence(error.message), CHECK_QUERY]
+        if error.code == "internal_error" and error.step == "read_plan":
+            lines = [_sentence(error.message)]
+            if error.retryable:
+                lines.append(TRY_AGAIN)
+            if failure.trace_id:
+                lines.append(
+                    f"If it keeps failing, report trace ID {failure.trace_id}."
+                )
+            return lines
+    return error_lines(
+        error,
+        kind=failure.kind,
+        http_status=failure.http_status,
+        trace_id=failure.trace_id,
+        api_url=api_url,
+        timeout=timeout,
+        unplaced_details=unplaced_details,
     )

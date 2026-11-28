@@ -62,6 +62,26 @@ def test_the_app_opens_in_a_terminal_when_the_api_is_unreachable(
     assert "Traceback" not in shown and "Error" not in shown, shown[-2000:]
     assert expected in shown
 
+    # The Status screen opens in a real terminal too (#102): Esc leaves the
+    # form field, `s` switches; Esc again leaves the query box, then `q`.
+    status_screen = "Ask about an issue"
+    for key in (b"\x1b", b"s"):
+        time.sleep(0.5)
+        os.write(fd, key)
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        output += _read(fd, 0.2)
+        shown = re.sub(
+            r"\x1b\[[0-9;?<>=]*[A-Za-z~]", "", output.decode(errors="replace")
+        )
+        if status_screen in shown or "Traceback" in shown:
+            break
+    assert "Traceback" not in shown, shown[-2000:]
+    assert status_screen in shown
+    time.sleep(0.5)
+    os.write(fd, b"\x1b")
+    time.sleep(0.5)
+
     os.write(fd, b"q")
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:

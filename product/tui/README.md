@@ -14,8 +14,9 @@ Screens available now:
 | Key | Screen | API call |
 | --- | --- | --- |
 | `f` | Focus day | `POST /v1/focus-day` |
+| `s` | Status | `GET /v1/issue-status` |
 
-The Progress and Status screens come with their endpoints (#86, #87).
+The Progress screen comes with its endpoint (#86).
 
 ## Getting started
 
@@ -34,8 +35,9 @@ uv sync
 ### 2. Start the API with the fakes
 
 In a second terminal, start the product service with its in-memory
-providers. They need no credentials, and the fake tracker holds three demo
-issues:
+providers and state store. They need no credentials or database, and the
+fake tracker holds three demo issues ("Draft the design doc", "Review the
+partner integration", "Write the standup summary"):
 
 ```sh
 cd product
@@ -43,6 +45,7 @@ uv sync --locked
 export TRACKER_PROVIDER=ospsd_team4_product.fakes:InMemoryIssueProvider
 export CALENDAR_PROVIDER=ospsd_team4_product.fakes:InMemoryCalendarService
 export STORAGE_PROVIDER=ospsd_team4_product.fakes:InMemoryDocumentStorage
+export STATE_DB_URL=memory://
 uv run uvicorn ospsd_team4_product.main:app --port 8000
 ```
 
@@ -129,19 +132,58 @@ uv run uvicorn ospsd_team4_product.main:app --port 8000
 Submit, then press `r`. The run is recorded in
 [docs/evidence/tui-walkthrough.md](../docs/evidence/tui-walkthrough.md).
 
+### 6. Ask about an issue (Status)
+
+After a focus day is booked (step 4), press `Esc` then `s`. Type into
+**Ask about an issue** and press `Enter`:
+
+- `design`: any part of an issue's title, in any case.
+- `id:demo-1`: an issue ID.
+
+**Day** is optional (`YYYY-MM-DD`); empty means today. This box is a
+stand-in: the product's language box will replace it, and the answer below
+will look the same.
+
+The answer is a card for the issue: its title and ID, a badge, who owns
+it, when its block is (in your time zone, with "today", "tomorrow" and so
+on), and how much is left. A timeline beside the card (under it in a narrow
+terminal) marks the block. The same answer as one sentence is under the card.
+
+![Status: a scheduled block](docs/status-scheduled.svg)
+
+| Badge | Means |
+| --- | --- |
+| `● Scheduled` | It has a block on the day you asked about |
+| `⚠ Block passed, no report` | Its last planned block has ended and no progress was reported; a warning under the card says when |
+| `○ Not scheduled today` | Its owner's plan has no block for it that day; the card says when it was last planned |
+| `◌ Not planned` | No approved plan includes it yet |
+
+![Status: a block that passed with no report](docs/status-passed.svg)
+
+When several titles match, pick one from the list with the arrow keys and
+`Enter`; `Esc` goes back to the box.
+
+![Status: several matches](docs/status-ambiguous.svg)
+
+Nothing on this screen changes anything: the endpoint only reads. Every
+error says what to do next, for example
+`Check the spelling, or search by ID with id:<issue id>.` when nothing
+matches.
+
 ### Key bindings
 
 | Key | Action | When |
 | --- | --- | --- |
 | `f` | Go to the Focus day form | always |
-| `Enter` | Submit | in a form field |
+| `s` | Go to Status (or back to its box) | always |
+| `Enter` | Submit / ask / pick a match | in a form field or the match list |
 | `r` | Retry: finish the last run that stopped partway | a run is saved |
 | `c` | Copy the standup doc path | after a successful run |
-| `Esc` | Stop waiting / leave a text field so single-key shortcuts work | always |
+| `Esc` | Stop waiting / leave a text field so single-key shortcuts work / from the match list back to the box | always |
 | `q` | Quit | outside a text field |
 | `Tab` / `Shift+Tab` | Next / previous field | always |
 
-`f`, `r`, `c` and `q` type into a text field when one is focused; press
+`f`, `s`, `r`, `c` and `q` type into a text field when one is focused; press
 `Esc` first. The footer always lists the keys that work right now.
 
 ## What it saves
@@ -180,6 +222,10 @@ code, databases and provider packages.
 | --- | --- |
 | `cli.py` | `focus-day` launch options |
 | `app.py` | The Textual app and the Focus day screen |
+| `status_screen.py` | The Status screen |
+| `status_query.py` | The Status box's text to query parameters (the placeholder the language box replaces) |
+| `status_view.py` | An issue-status answer as a card, badge, sentence and timeline; pure, no app or HTTP |
+| `tabs.py` | The tab line at the top of each screen |
 | `form.py` | Form input to the API request; form-level checks |
 | `client.py` | HTTP calls and response parsing |
 | `messages.py` | Steps and errors in user terms |

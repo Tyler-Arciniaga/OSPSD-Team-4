@@ -249,7 +249,7 @@ async def test_while_waiting_a_loading_message_shows_and_esc_stops_waiting(
         await release.wait()
         return httpx.Response(200, json=OK)
 
-    api.responses.append(slow)  # type: ignore[arg-type]
+    api.responses.append(slow)
     app = make_app()
     async with app.run_test(size=SIZE) as pilot:
         fill(app, assignee="tyler")
@@ -271,7 +271,7 @@ async def test_q_quits_while_waiting(make_app: MakeApp, api: FakeApi) -> None:
         await asyncio.Event().wait()
         raise AssertionError
 
-    api.responses.append(never)  # type: ignore[arg-type]
+    api.responses.append(never)
     app = make_app()
     async with app.run_test(size=SIZE) as pilot:
         fill(app, assignee="tyler")
