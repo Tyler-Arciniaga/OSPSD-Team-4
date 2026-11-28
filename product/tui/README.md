@@ -160,6 +160,10 @@ terminal) marks the block. The same answer as one sentence is under the card.
 
 ![Status: a block that passed with no report](docs/status-passed.svg)
 
+![Status: planned for another day, not today](docs/status-unscheduled.svg)
+
+![Status: in no approved plan yet](docs/status-unplanned.svg)
+
 When several titles match, pick one from the list with the arrow keys and
 `Enter`; `Esc` goes back to the box.
 
