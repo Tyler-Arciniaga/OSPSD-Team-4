@@ -39,7 +39,15 @@ FIX_AND_SUBMIT = "Fix these and submit again."
 NOTHING_TO_RETRY = "Nothing to retry."
 RETRY_HINT = "Press r to finish booking."
 CHECK_QUERY = "Check the spelling, or search by ID with id:<issue id>."
+# An ID is also looked up only among the newest 100 issues (DESIGN.md,
+# Issue status), so id: does not help when the list was truncated.
+CHECK_QUERY_TRUNCATED = (
+    "Check the spelling. Older issues cannot be found here, by title or by ID."
+)
+# The only sign of a truncated list is ERRORS.md's documented message.
+TRUNCATED_MARK = "newest 100 issues"
 TRY_AGAIN = "Try again in a minute."
+SAFE_TO_ASK_AGAIN = "Asking again is safe: this only reads."
 
 
 def step_label(name: str) -> str:
@@ -196,6 +204,12 @@ def failure_lines(
     )
 
 
+def _report(trace_id: str | None) -> str:
+    if trace_id:
+        return f"If it keeps happening, report it with trace ID {trace_id}."
+    return "If it keeps happening, report it with the time it happened."
+
+
 def status_failure_lines(
     failure: RequestFailure,
     *,
@@ -205,23 +219,46 @@ def status_failure_lines(
 ) -> list[str]:
     """The error panel for `GET /v1/issue-status` (ERRORS.md).
 
-    Two cases differ from focus-day's: no match, where the next step is the
-    query itself, and a plan store that could not be read, which is
-    retryable. The rest is the shared table.
+    It differs from focus-day's where the endpoint being read-only, or the
+    question itself, changes the next step:
+
+    - no match: check the query (no `id:` hint when the list was truncated,
+      since IDs are searched in the same 100 issues);
+    - plan store down: the API's own "try again" message, not a second one;
+    - timeout: asking again is safe, nothing was written;
+    - an unexpected tracker failure or response: report it.
+
+    The rest is the shared table.
     """
     error = failure.error
+    report = _report(failure.trace_id)
+    if failure.kind == "timeout":
+        return [
+            f"The service did not answer within {timeout:g}s.",
+            SAFE_TO_ASK_AGAIN,
+        ]
+    if failure.kind == "unexpected" or (failure.kind == "error" and error is None):
+        status = "no status" if failure.http_status is None else failure.http_status
+        return [
+            f"The service returned an unexpected response (HTTP {status}).",
+            report,
+        ]
     if failure.kind == "error" and error is not None:
         if error.code == "not_found" and error.step == "find_issue":
-            return [_sentence(error.message), CHECK_QUERY]
+            truncated = TRUNCATED_MARK in error.message
+            return [
+                _sentence(error.message),
+                CHECK_QUERY_TRUNCATED if truncated else CHECK_QUERY,
+            ]
         if error.code == "internal_error" and error.step == "read_plan":
             lines = [_sentence(error.message)]
-            if error.retryable:
+            if error.retryable and "try again" not in error.message.lower():
                 lines.append(TRY_AGAIN)
             if failure.trace_id:
-                lines.append(
-                    f"If it keeps failing, report trace ID {failure.trace_id}."
-                )
+                lines.append(report)
             return lines
+        if error.code == "provider_error" and not error.retryable:
+            return [_naming(_service(error.step), error.message), report]
     return error_lines(
         error,
         kind=failure.kind,

@@ -52,7 +52,12 @@ CASES = {
     ),
     "404 no match, list truncated": Case(
         httpx.Response(404, json=status_failed("find_issue", "not_found", TRUNCATED)),
-        [f"{TRUNCATED}.", "search by ID with id:<issue id>."],
+        # IDs are searched among the same 100 issues, so no id: hint.
+        [
+            f"{TRUNCATED}.",
+            "Check the spelling. Older issues cannot be found here, by title or by ID.",
+        ],
+        absent=["id:<issue id>"],
     ),
     "422 invalid_input with details": Case(
         httpx.Response(
@@ -105,6 +110,22 @@ CASES = {
         ),
         ["The issue tracker is currently unavailable.", "Try again in a minute."],
     ),
+    "502 unexpected tracker failure, not retryable": Case(
+        httpx.Response(
+            502,
+            json=status_failed(
+                "find_issue",
+                "provider_error",
+                "The issue tracker returned an unexpected error",
+            ),
+            headers={"X-Trace-ID": "trace-502"},
+        ),
+        [
+            "The issue tracker returned an unexpected error.",
+            "If it keeps happening, report it with trace ID trace-502.",
+        ],
+        absent=["Try again"],
+    ),
     "500 read_plan, with trace ID": Case(
         httpx.Response(
             500,
@@ -113,7 +134,9 @@ CASES = {
             ),
             headers={"X-Trace-ID": "trace-123"},
         ),
-        [STORE_DOWN, "Try again in a minute.", "trace ID trace-123"],
+        # The API's message already says to try again; it is not repeated.
+        [STORE_DOWN, "If it keeps happening, report it with trace ID trace-123."],
+        absent=["Try again in a minute."],
     ),
     "500 read_plan, no trace ID": Case(
         httpx.Response(
@@ -122,8 +145,8 @@ CASES = {
                 "read_plan", "internal_error", STORE_DOWN, retryable=True
             ),
         ),
-        [STORE_DOWN, "Try again in a minute."],
-        absent=["trace ID"],
+        [STORE_DOWN],
+        absent=["trace ID", "Try again in a minute."],
     ),
     "connection refused": Case(
         _raise(httpx.ConnectError("refused")),
@@ -131,11 +154,26 @@ CASES = {
     ),
     "timeout": Case(
         _raise(httpx.ReadTimeout("slow")),
-        ["The service did not answer within 5s.", "check before retrying"],
+        # Nothing was written, so unlike focus-day there is nothing to check.
+        [
+            "The service did not answer within 5s.",
+            "Asking again is safe: this only reads.",
+        ],
+        absent=["check before retrying"],
     ),
     "200 of an unknown shape": Case(
         httpx.Response(200, json={"status": "maybe"}),
-        ["The service returned an unexpected response (HTTP 200)."],
+        [
+            "The service returned an unexpected response (HTTP 200).",
+            "If it keeps happening, report it with the time it happened.",
+        ],
+    ),
+    "500 that is not JSON": Case(
+        httpx.Response(500, text="oops", headers={"X-Trace-ID": "trace-500"}),
+        [
+            "The service returned an unexpected response (HTTP 500).",
+            "If it keeps happening, report it with trace ID trace-500.",
+        ],
     ),
 }
 
