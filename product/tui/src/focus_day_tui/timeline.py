@@ -22,16 +22,22 @@ SLOT_MINUTES = 30
 # Shown when the form has no working window (the service then uses its own).
 DISPLAY_WINDOW = (9 * 60, 17 * 60)
 
-Kind = Literal["booked", "failed", "skipped", "busy"]
+Kind = Literal["booked", "failed", "skipped", "busy", "status"]
 STYLE: dict[Kind, tuple[str, str, str]] = {
     # glyph, markup style, status shown after the label
     "booked": ("██", "bold green", "booked ✓"),
     "failed": ("░░", "bold red", "failed ✗"),
     "skipped": ("··", "yellow", "skipped"),
     "busy": ("▒▒", "dim", "busy"),
+    # The block of the issue asked about on the Status screen.
+    "status": ("▓▓", "bold $accent", ""),
 }
+# The legend says what a kind is; most are named by their kind.
+LEGEND_NAME: dict[Kind, str] = {"status": "this issue"}
 # When several items share a slot, the first kind here is shown.
-PRIORITY: tuple[Kind, ...] = ("failed", "booked", "skipped", "busy")
+PRIORITY: tuple[Kind, ...] = ("status", "failed", "booked", "skipped", "busy")
+# The kinds a Focus day run draws, and so its legend.
+FOCUS_KINDS: tuple[Kind, ...] = ("booked", "failed", "skipped", "busy")
 
 
 @dataclass(frozen=True)
@@ -42,8 +48,11 @@ class Item:
     label: str = ""
 
 
-def legend() -> str:
-    return "  ".join(f"[{STYLE[kind][1]}]{STYLE[kind][0]}[/] {kind}" for kind in STYLE)
+def legend(kinds: tuple[Kind, ...] = FOCUS_KINDS) -> str:
+    return "  ".join(
+        f"[{STYLE[kind][1]}]{STYLE[kind][0]}[/] {LEGEND_NAME.get(kind, kind)}"
+        for kind in kinds
+    )
 
 
 def _clock(minutes: int) -> str:
@@ -96,8 +105,16 @@ def render(
     zone_name: str,
     window: tuple[time, time] | None,
     items: list[Item],
+    *,
+    span: tuple[int, int] | None = None,
+    legend_kinds: tuple[Kind, ...] = FOCUS_KINDS,
 ) -> str:
-    """The timeline as markup lines: a heading, the slots, the legend."""
+    """The timeline as markup lines: a heading, the slots, the legend.
+
+    `span` (minutes since midnight) replaces the working window as the range
+    drawn, with no window line and no "outside window" marks: the Status
+    screen knows one block, not the owner's window.
+    """
     heading = (
         f"[b]{day.strftime('%a %Y-%m-%d')}[/b]  ({escape(zone_name)})"
         if day
@@ -111,7 +128,11 @@ def render(
         if window
         else "window: service default"
     )
-    lines = [heading, f"[dim]{window_text}[/dim]"]
+    lines = [heading]
+    if span is None:
+        lines.append(f"[dim]{window_text}[/dim]")
+    else:
+        window_minutes = span
 
     first = min([window_minutes[0], *(item.start for item in items)])
     last = max([window_minutes[1], *(item.end for item in items)])
@@ -136,10 +157,10 @@ def render(
         text = ""
         if item not in labelled:
             labelled.add(item)
-            span = f"{_clock(item.start)}–{_clock(item.end)}"
+            times = f"{_clock(item.start)}–{_clock(item.end)}"
             name = f" {escape(item.label)}" if item.label else ""
-            text = f"{span}{name}  [{style}]{status}[/]"
+            text = f"{times}{name}" + (f"  [{style}]{status}[/]" if status else "")
         lines.append(f"{clock} [{style}]{glyph}[/] {text}".rstrip())
     lines.append("")
-    lines.append(legend())
+    lines.append(legend(legend_kinds))
     return "\n".join(lines)

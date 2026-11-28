@@ -1,12 +1,13 @@
 """The product API over HTTP, and its responses as plain values.
 
-Response shapes are those documented in product/docs/DESIGN.md (4.1) and
-product/docs/ERRORS.md. Anything else, a network failure or a timeout is
+Response shapes are those documented in product/docs/DESIGN.md (4.1 and
+Issue status) and product/docs/ERRORS.md. Anything else, a network failure or a timeout is
 returned as a `RequestFailure`, never raised, so the UI always has
 something to show.
 """
 
 from dataclasses import dataclass, field
+from datetime import date, datetime
 from typing import Any, Literal
 
 import httpx
@@ -95,6 +96,31 @@ def _dict(value: object) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise _Unexpected
     return value
+
+
+def _optional_int(value: object) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise _Unexpected
+    return value
+
+
+def _day(value: object) -> date:
+    try:
+        return date.fromisoformat(_str(value))
+    except ValueError:
+        raise _Unexpected from None
+
+
+def _moment(value: object) -> datetime:
+    try:
+        moment = datetime.fromisoformat(_str(value))
+    except ValueError:
+        raise _Unexpected from None
+    if moment.tzinfo is None:
+        raise _Unexpected
+    return moment
 
 
 def _list(value: object) -> list[Any]:
@@ -198,6 +224,104 @@ def parse_focus_day(
         return RequestFailure("unexpected", http_status, trace_id=trace_id)
 
 
+@dataclass(frozen=True)
+class IssueRef:
+    issue_id: str
+    title: str
+
+
+@dataclass(frozen=True)
+class Scheduled:
+    """The owner's block on the queried day; both ends carry an offset."""
+
+    start: datetime
+    end: datetime
+
+
+@dataclass(frozen=True)
+class StatusAnswered:
+    """200 `answered`: what the owner's saved plan says about the issue."""
+
+    issue: IssueRef
+    owner: str
+    day: date
+    scheduled: Scheduled | None
+    remaining_percent: int | None
+    last_planned_day: date
+    passed_without_report: bool
+
+
+@dataclass(frozen=True)
+class StatusNoPlan:
+    """200 `no_approved_plan`: the issue exists, but no saved plan has it."""
+
+    issue: IssueRef
+
+
+@dataclass(frozen=True)
+class StatusAmbiguous:
+    """200 `ambiguous`: several titles matched, in the API's order."""
+
+    matches: tuple[IssueRef, ...]
+
+
+IssueStatus = StatusAnswered | StatusNoPlan | StatusAmbiguous
+
+
+def _issue(value: object) -> IssueRef:
+    data = _dict(value)
+    return IssueRef(issue_id=_str(data.get("issue_id")), title=_str(data.get("title")))
+
+
+def _scheduled(value: object) -> Scheduled:
+    data = _dict(value)
+    block = Scheduled(start=_moment(data.get("start")), end=_moment(data.get("end")))
+    if block.end <= block.start:
+        raise _Unexpected
+    return block
+
+
+def parse_issue_status(
+    http_status: int, body: object, trace_id: str | None = None
+) -> IssueStatus | RequestFailure:
+    """One of the three 200 answers, an error body, or an unexpected response."""
+    try:
+        data = _dict(body)
+        if http_status >= 400:
+            if "error" not in data:
+                raise _Unexpected
+            return RequestFailure(
+                "error", http_status, parse_error(data["error"]), trace_id
+            )
+        if http_status != 200:
+            raise _Unexpected
+        match data.get("status"):
+            case "answered":
+                scheduled = data.get("scheduled")
+                passed = _bool(data.get("passed_without_report"))
+                remaining = _optional_int(data.get("remaining_percent"))
+                if remaining is not None and not 0 <= remaining <= 100:
+                    raise _Unexpected
+                return StatusAnswered(
+                    issue=_issue(data.get("issue")),
+                    owner=_str(data.get("owner")),
+                    day=_day(data.get("day")),
+                    scheduled=None if scheduled is None else _scheduled(scheduled),
+                    remaining_percent=remaining,
+                    last_planned_day=_day(data.get("last_planned_day")),
+                    passed_without_report=passed,
+                )
+            case "no_approved_plan":
+                return StatusNoPlan(issue=_issue(data.get("issue")))
+            case "ambiguous":
+                return StatusAmbiguous(
+                    matches=tuple(_issue(item) for item in _list(data.get("matches")))
+                )
+        raise _Unexpected
+    except _Unexpected:
+        return RequestFailure("unexpected", http_status, trace_id=trace_id)
+
+
 class ApiClient:
     """One short-lived HTTP client per call; `transport` is injected by tests."""
 
@@ -217,11 +341,15 @@ class ApiClient:
         )
 
     async def _send(
-        self, method: str, path: str, body: dict[str, Any] | None = None
+        self,
+        method: str,
+        path: str,
+        body: dict[str, Any] | None = None,
+        params: dict[str, str] | None = None,
     ) -> tuple[int, object, str | None] | RequestFailure:
         try:
             async with self._client() as client:
-                response = await client.request(method, path, json=body)
+                response = await client.request(method, path, json=body, params=params)
         except httpx.TimeoutException:
             return RequestFailure("timeout")
         except httpx.HTTPError:
@@ -250,3 +378,18 @@ class ApiClient:
         if isinstance(sent, RequestFailure):
             return sent
         return parse_focus_day(*sent)
+
+    async def issue_status(
+        self,
+        *,
+        issue_id: str | None = None,
+        title: str | None = None,
+        day: str | None = None,
+    ) -> IssueStatus | RequestFailure:
+        """`GET /v1/issue-status` with the parameters that are given."""
+        given = {"issue_id": issue_id, "title": title, "day": day}
+        params = {name: value for name, value in given.items() if value is not None}
+        sent = await self._send("GET", "/v1/issue-status", params=params)
+        if isinstance(sent, RequestFailure):
+            return sent
+        return parse_issue_status(*sent)

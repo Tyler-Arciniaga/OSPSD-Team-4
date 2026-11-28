@@ -148,3 +148,67 @@ INVALID_INPUT = failed(
         {"field": "replay.created", "message": "names an issue with no block"},
     ],
 )
+
+
+# GET /v1/issue-status (#102). ANSWERED is product/tests/test_issue_status.py's
+# `test_issue_id_is_answered_from_the_saved_plan`; the error bodies follow
+# ERRORS.md, `GET /v1/issue-status`.
+
+STATUS_DAY = "2026-11-20"
+LOGIN = {"issue_id": "card-c", "title": "Login page"}
+
+ANSWERED: dict[str, Any] = {
+    "status": "answered",
+    "issue": LOGIN,
+    "owner": "tyler",
+    "day": STATUS_DAY,
+    "scheduled": {
+        "start": "2026-11-20T09:00:00-05:00",
+        "end": "2026-11-20T09:23:00-05:00",
+    },
+    "remaining_percent": 25,
+    "last_planned_day": STATUS_DAY,
+    "passed_without_report": False,
+}
+
+
+def answered(**changes: Any) -> dict[str, Any]:
+    return {**ANSWERED, **changes}
+
+
+NO_PLAN: dict[str, Any] = {
+    "status": "no_approved_plan",
+    "issue": {"issue_id": "card-s", "title": "Settings page"},
+}
+
+AMBIGUOUS: dict[str, Any] = {
+    "status": "ambiguous",
+    "matches": [
+        {"issue_id": "card-c", "title": "Login page"},
+        {"issue_id": "card-r", "title": "Login page redesign"},
+        {"issue_id": "card-t", "title": "Login page tests"},
+    ],
+}
+
+
+def status_failed(
+    step: str,
+    code: str,
+    message: str,
+    *,
+    retryable: bool = False,
+    details: list[dict[str, str]] | None = None,
+) -> dict[str, Any]:
+    """An issue-status error body: `find_issue` or `read_plan` failing."""
+    return {
+        "status": "failed",
+        "failed_step": step,
+        "error": {
+            "code": code,
+            "message": message,
+            "details": details,
+            "step": step,
+            "retryable": retryable,
+            "may_have_applied": False,
+        },
+    }
