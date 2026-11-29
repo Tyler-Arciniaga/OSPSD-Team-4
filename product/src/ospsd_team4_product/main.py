@@ -6,23 +6,32 @@ validated and which commit is running.
 
 `POST /v1/focus-day` runs the focus-day operation (orchestrator.py): without
 `confirm` it proposes a plan, with `confirm: true` it books the approved
-one. `GET /v1/issue-status` runs the issue-status one (issue_status.py).
-Their error bodies, including those for a malformed request, are described in
+one. `GET /v1/issue-status` runs the issue-status one (issue_status.py) and
+`POST /v1/progress` the progress report (progress.py). Their error bodies,
+including those for a malformed request, are described in
 product/docs/ERRORS.md.
 
-Sign-in (`/auth/*`) and `GET /v1/me` are in auth/routes.py.
+All three need a session (`current_user`) and use the caller's own providers,
+built per request from their connections (`ConnectionService.providers_for`,
+#111); nothing is built at startup. A connection the operation needs that is
+missing, expired or revoked fails the first step with 409
+`reconnect_required` before any provider call.
+
+Sign-in (`/auth/*`) and `GET /v1/me` are in auth/routes.py, and the
+connection endpoints (`/v1/connections`) in connections/routes.py.
 """
 
 import json
 import logging
 import os
 import re
-from collections.abc import AsyncIterator, Mapping
+import uuid
+from collections.abc import AsyncIterator, Collection, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
-from fastapi import FastAPI, Query, Request
+from fastapi import Depends, FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from issue_tracker_contract.errors import (
@@ -41,16 +50,30 @@ from ospsd_team4_product.adapters.tracker import TrackerAdapter
 from ospsd_team4_product.auth.clerk import ClerkClient, new_http_client
 from ospsd_team4_product.auth.config import load_auth_config
 from ospsd_team4_product.auth.dependencies import (
+    current_user,
     store_unavailable_response,
     unauthenticated_response,
 )
+from ospsd_team4_product.auth.models import CurrentUser
 from ospsd_team4_product.auth.routes import router as auth_router
 from ospsd_team4_product.auth.service import AuthService, Unauthenticated
 from ospsd_team4_product.config import ConfigError, load_config
-from ospsd_team4_product.errors import StepError
+from ospsd_team4_product.connections.connector import (
+    Provider,
+    ProviderSet,
+    ProviderTemporarilyUnavailable,
+    ReconnectRequired,
+    connector_paths_from_env,
+    load_connectors,
+)
+from ospsd_team4_product.connections.crypto import load_cipher
+from ospsd_team4_product.connections.flow import ConnectFlow
+from ospsd_team4_product.connections.routes import router as connections_router
+from ospsd_team4_product.connections.service import RepositoryConnectionService
+from ospsd_team4_product.errors import ProductErrorCode, Step, StepError
 from ospsd_team4_product.factories import (
     build_auth_store,
-    build_providers,
+    build_connection_repository,
     build_store,
 )
 from ospsd_team4_product.issue_status import IssueStatus, invalid_query
@@ -68,7 +91,12 @@ from ospsd_team4_product.models import (
     ProgressRequest,
     ProgressResponse,
 )
-from ospsd_team4_product.orchestrator import FocusDay, Outcome, rejected_request
+from ospsd_team4_product.orchestrator import (
+    FocusDay,
+    Outcome,
+    failed_before_start,
+    rejected_request,
+)
 from ospsd_team4_product.progress import (
     Progress,
     ProgressOutcome,
@@ -90,6 +118,16 @@ COMMIT_PATTERN = r"[0-9a-f]{7,40}"
 ISSUE_STATUS_PATH = "/v1/issue-status"
 PROGRESS_PATH = "/v1/progress"
 AUTH_PATH_PREFIX = "/auth/"
+
+# The connections each operation needs (providers_for builds only these).
+FOCUS_DAY_NEEDS: frozenset[Provider] = frozenset(
+    {"trello", "google_calendar", "dropbox"}
+)
+ISSUE_STATUS_NEEDS: frozenset[Provider] = frozenset({"trello"})
+PROGRESS_NEEDS: frozenset[Provider] = frozenset({"trello", "google_calendar"})
+
+RECONNECT_MESSAGE = "Connect {provider} again, then retry."
+REFRESH_UNAVAILABLE = "{provider} is unavailable. Try again later."
 
 
 class LivenessResponse(BaseModel):
@@ -121,47 +159,47 @@ def utc_now() -> datetime:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """Validate configuration, build the providers and connect to the state
-    store before serving. The store is closed on shutdown.
+    """Validate configuration, build the connectors and connect to the state
+    store before serving. The store is closed on shutdown. No provider is
+    built: each request builds the caller's own.
 
     A failure stops startup, naming the variable concerned.
     """
     try:
         config = load_config()
         auth_config = load_auth_config()
-        providers = build_providers(config)
+        connectors = load_connectors(connector_paths_from_env(os.environ))
+        cipher = load_cipher()
         store = build_store(config)
     except ConfigError as exc:
         logger.critical(
             json.dumps({"event": "startup_config_invalid", "message": str(exc)})
         )
         raise
-    app.state.providers = providers
+    app.state.config = config
     app.state.store = store
     clerk_http = new_http_client()
+    auth_store = build_auth_store(config, store)
     # Its `clerk.http` may be replaced after startup, like the clock.
     app.state.auth = AuthService(
-        store=build_auth_store(config, store),
+        store=auth_store,
         clerk=ClerkClient(auth_config, clerk_http),
     )
     # Read on every request, so it can be replaced after startup.
     app.state.clock = utc_now
-    tracker = TrackerAdapter(providers.tracker)
-    app.state.focus_day = FocusDay(
-        tracker=tracker,
-        calendar=CalendarAdapter(providers.calendar),
-        storage=StorageAdapter(providers.storage),
-        store=store,
-        config=config,
+    repository = build_connection_repository(config, store, cipher)
+    connections = RepositoryConnectionService(
+        repository, connectors, now=lambda: app.state.clock()
     )
-    app.state.issue_status = IssueStatus(tracker=tracker, store=store, config=config)
-
-    app.state.progress = Progress(
-        tracker=tracker,
-        calendar=CalendarAdapter(providers.calendar),
-        store=store,
+    app.state.connections = connections
+    app.state.connect_flow = ConnectFlow(
+        service=connections,
+        repository=repository,
+        connectors=connectors,
+        session_active=auth_store.session_active,
+        delete_plans=store.delete_plans,
+        now=lambda: app.state.clock(),
     )
-
     try:
         yield
     finally:
@@ -171,6 +209,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(title="OSPSD Team 4 Product Service", lifespan=lifespan)
 app.include_router(auth_router)
+app.include_router(connections_router)
 app.add_exception_handler(Unauthenticated, unauthenticated_response)
 # The operations turn their own store failures into step errors; this
 # catches the rest (sign-in, current_user) so an outage is not logged as a bug.
@@ -187,7 +226,7 @@ def healthz() -> LivenessResponse:
 def readyz() -> ReadinessResponse:
     """Readiness: startup only completes once configuration is validated.
 
-    Providers are built but not contacted, so a partner outage never makes
+    No provider is built or contacted, so a partner outage never makes
     the platform restart the service.
     """
     return ReadinessResponse(
@@ -219,8 +258,41 @@ def _log_failure(outcome: Outcome) -> None:
 
 _ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
     status: {"model": FocusDayErrorResponse}
-    for status in (403, 404, 412, 422, 500, 502, 503)
+    for status in (403, 404, 409, 412, 422, 500, 502, 503)
 }
+
+
+def _connection_error(
+    exc: ReconnectRequired | ProviderTemporarilyUnavailable, step: Step
+) -> StepError:
+    """A needed connection is unusable: 409 `reconnect_required`, or a
+    retryable `provider_error` if refreshing it failed transiently."""
+    if isinstance(exc, ReconnectRequired):
+        return StepError(
+            step,
+            ProductErrorCode.RECONNECT_REQUIRED,
+            RECONNECT_MESSAGE.format(provider=exc.provider),
+            details=exc.details,
+            cause=f"reconnect_required_{exc.reason}",
+        )
+    return StepError(
+        step,
+        ErrorCode.PROVIDER_ERROR,
+        REFRESH_UNAVAILABLE.format(provider=exc.provider),
+        retryable=True,
+        cause="token_refresh_unavailable",
+    )
+
+
+def _providers(
+    request: Request, user_id: uuid.UUID, needs: Collection[Provider], step: Step
+) -> ProviderSet:
+    """The caller's own providers for `needs`; raises StepError."""
+    connections: RepositoryConnectionService = request.app.state.connections
+    try:
+        return connections.providers_for(user_id, needs)
+    except (ReconnectRequired, ProviderTemporarilyUnavailable) as exc:
+        raise _connection_error(exc, step) from None
 
 
 @app.post(
@@ -228,11 +300,30 @@ _ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
     response_model=FocusDayProposal | FocusDayResponse,
     responses=_ERROR_RESPONSES,
 )
-def focus_day(body: FocusDayRequest, request: Request) -> JSONResponse:
+def focus_day(
+    body: FocusDayRequest,
+    request: Request,
+    user: Annotated[CurrentUser, Depends(current_user)],
+) -> JSONResponse:
     """Propose a day of focus blocks, or, with `confirm: true` and the
-    approved plan, book them, write the standup doc, and save the plan."""
-    operation: FocusDay = request.app.state.focus_day
-    outcome = operation.run(body)
+    approved plan, book them, write the standup doc, and save the plan, with
+    the caller's own providers."""
+    state = request.app.state
+    try:
+        providers = _providers(request, user.id, FOCUS_DAY_NEEDS, "validate")
+    except StepError as exc:
+        outcome = failed_before_start(exc)
+    else:
+        tracker = TrackerAdapter(providers.tracker)
+        operation = FocusDay(
+            tracker=tracker,
+            calendar=CalendarAdapter(providers.calendar),
+            storage=StorageAdapter(providers.storage),
+            store=state.store,
+            config=state.config,
+            user_id=user.id,
+        )
+        outcome = operation.run(body)
     _log_failure(outcome)
     return JSONResponse(
         status_code=outcome.status_code, content=outcome.body.model_dump(mode="json")
@@ -269,13 +360,27 @@ def _progress_response(outcome: ProgressOutcome) -> JSONResponse:
     response_model=ProgressProposal | ProgressResponse,
     responses={
         status: {"model": ProgressErrorResponse}
-        for status in (403, 404, 412, 422, 500, 502, 503)
+        for status in (403, 404, 409, 412, 422, 500, 502, 503)
     },
 )
-def report_progress(body: ProgressRequest, request: Request) -> JSONResponse:
-    """Propose or apply an approved progress report."""
-    operation: Progress = request.app.state.progress
-    outcome = operation.run(body, now=request.app.state.clock())
+def report_progress(
+    body: ProgressRequest,
+    request: Request,
+    user: Annotated[CurrentUser, Depends(current_user)],
+) -> JSONResponse:
+    """Propose or apply an approved progress report, with the caller's own
+    providers."""
+    state = request.app.state
+    try:
+        providers = _providers(request, user.id, PROGRESS_NEEDS, "validate")
+    except StepError as exc:
+        return _progress_response(progress_failure(exc))
+    operation = Progress(
+        tracker=TrackerAdapter(providers.tracker),
+        calendar=CalendarAdapter(providers.calendar),
+        store=state.store,
+    )
+    outcome = operation.run(body, now=state.clock())
     return _progress_response(outcome)
 
 
@@ -315,16 +420,25 @@ def _issue_status_failure(exc: StepError) -> JSONResponse:
     response_model=IssueStatusResponse,
     responses={
         status: {"model": IssueStatusErrorResponse}
-        for status in (403, 404, 422, 500, 502, 503)
+        for status in (403, 404, 409, 422, 500, 502, 503)
     },
 )
 def issue_status(
-    query: Annotated[IssueStatusQuery, Query()], request: Request
+    query: Annotated[IssueStatusQuery, Query()],
+    request: Request,
+    user: Annotated[CurrentUser, Depends(current_user)],
 ) -> JSONResponse:
-    """Find an issue and report on it from its owner's approved plan."""
-    operation: IssueStatus = request.app.state.issue_status
+    """Find an issue in the caller's own tracker and report on it from its
+    owner's approved plan."""
+    state = request.app.state
     try:
-        body = operation.run(query, now=request.app.state.clock())
+        providers = _providers(request, user.id, ISSUE_STATUS_NEEDS, "find_issue")
+        operation = IssueStatus(
+            tracker=TrackerAdapter(providers.tracker),
+            store=state.store,
+            config=state.config,
+        )
+        body = operation.run(query, now=state.clock())
     except StepError as exc:
         return _issue_status_failure(exc)
     return JSONResponse(content=body.model_dump(mode="json"))

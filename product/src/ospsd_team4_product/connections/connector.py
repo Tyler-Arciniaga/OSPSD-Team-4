@@ -102,6 +102,12 @@ class Connector[P](Protocol):
     @property
     def required_scopes(self) -> frozenset[str]: ...
 
+    @property
+    def revoke_url(self) -> str:
+        """Where the user can remove this app's access at the provider by
+        hand, shown when `revoke` fails."""
+        ...
+
     def authorize_url(self, state: str, code_challenge: str) -> str:
         """The provider's consent page, with `state` and an S256 challenge."""
         ...
@@ -179,9 +185,8 @@ class ProviderSet:
 
 
 # The variable naming each provider's connector as a `module:attr` import
-# path, like the `*_PROVIDER` variables do for implementations today. Read
-# with `connector_paths_from_env`; startup reads them from #111 part 2 on,
-# when they replace TRACKER_PROVIDER, CALENDAR_PROVIDER and STORAGE_PROVIDER.
+# path. Startup reads them with `connector_paths_from_env` and builds the
+# connectors with `load_connectors`.
 CONNECTOR_VARIABLES: Mapping[Provider, str] = {
     "trello": "TRELLO_CONNECTOR",
     "google_calendar": "GOOGLE_CALENDAR_CONNECTOR",
@@ -223,7 +228,6 @@ def load_connectors(import_paths: Mapping[Provider, str]) -> ConnectorSet:
 
     The paths come from `connector_paths_from_env` (TRELLO_CONNECTOR,
     GOOGLE_CALENDAR_CONNECTOR, DROPBOX_CONNECTOR).
-    TODO(#111 part 2): call both at startup.
     """
     # Keyed by variable name, so every error names the variable (never a value).
     paths = {
@@ -244,6 +248,7 @@ def load_connectors(import_paths: Mapping[Provider, str]) -> ConnectorSet:
                 callable(getattr(connector, op, None)) for op in _CONNECTOR_OPERATIONS
             )
             or getattr(connector, "provider", None) != provider
+            or not isinstance(getattr(connector, "revoke_url", None), str)
         ):
             raise ConfigError(f"{variable} does not name a {provider} connector")
         connectors[provider] = connector

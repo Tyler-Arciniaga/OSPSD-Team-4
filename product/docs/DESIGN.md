@@ -54,10 +54,12 @@ busy, it:
 7. returns the status of every step.
 
 Currently, the steps are fixed and there is no LLM. Each implementation is reached only
-through its shared contract package and is chosen by configuration
-(`TRACKER_PROVIDER`, `CALENDAR_PROVIDER`, `STORAGE_PROVIDER`, each a
-`module:attr` import path). In-memory fakes are selected through the same
-variables for tests and the disposable environment. The state database is
+through its shared contract package, built per request from the calling
+user's own connection, with a connector chosen by configuration
+(`TRELLO_CONNECTOR`, `GOOGLE_CALENDAR_CONNECTOR`, `DROPBOX_CONNECTOR`, each a
+`module:attr` import path; [Provider connections](#provider-connections)).
+Fake connectors are selected through the same variables for tests and the
+disposable environment. The state database is
 chosen by `STATE_DB_URL`.
 
 **The service cannot see the real calendar.** The calendar contract has
@@ -110,9 +112,12 @@ orchestrator.FocusDay.run
 6. response: status (proposed or ok), steps (7 in total, validate first), plan, issues_truncated,
    and on ok also created, doc  (or the error body with failed_step details)
 
-Startup (lifespan): config.py resolves *_PROVIDER paths and checks STATE_DB_URL -> factories.py
-builds the three providers once and connects to the state database (creating its tables) -> any
+Startup (lifespan): config.py refuses shared developer credentials and checks STATE_DB_URL ->
+load_connectors builds the three connectors from *_CONNECTOR, TOKEN_ENCRYPTION_KEYS is parsed ->
+factories.py connects to the state database (creating its tables); no provider is built -> any
 problem exits before serving, naming the variable (ERRORS.md, Startup errors)
+Per request: current_user -> providers_for(user, needs) builds the caller's own providers, or
+409 reconnect_required before any provider call
 ```
 
 ### Request trace
@@ -601,6 +606,87 @@ regression test is in `tests/test_focus_day.py`.
 Error mappings and response bodies:
 [ERRORS.md](ERRORS.md#post-v1progress).
 
+### Provider connections
+
+- **Constraint:** Level 4.1 requires every provider call to use the calling
+  user's own access, never a developer's shared account, with OAuth flows
+  bound to the user who started them, tokens stored encrypted against the
+  user, coordinated refreshes, and a disconnect that stops new work,
+  deletes credentials and revokes at the provider (#106 decisions 8, 10, 12
+  and 14; #111).
+- **Approach:** `connections/`:
+  - **`connector.py`:** one `Connector` per provider knows its OAuth flow
+    (`authorize_url`, `exchange`, `identity`, `refresh`, `revoke`) and how
+    to `build` its contract provider from one user's tokens. Real ones are
+    #112 to #114; `fakes/connectors.py` has in-memory OAuth servers whose
+    accounts each have their own tracker, calendar and storage.
+  - **Tables** (migrations 3 and 4 in `schema.py`): `provider_connections`, one row per (user,
+    provider), with a new `id` on every connect, `status`
+    (`active` | `reconnect_required`), the account, scopes, settings and
+    the tokens as ciphertext ([Token encryption](#token-encryption)); and
+    `connect_requests`, pending connects found by `sha256(state)`.
+  - **Connect** (`flow.py`, `routes.py`): `POST /v1/connections/{provider}`
+    saves `sha256(state)`, the PKCE verifier, the caller's user and session,
+    for 10 minutes, and returns the consent URL. The callback consumes that
+    row once (`DELETE … RETURNING`) and stores nothing if it is missing,
+    expired, for another provider, from a session signed out since, if the
+    provider returned `error`, or if the granted scopes are narrower than
+    `required_scopes`. The connection is stored under the user who started
+    the connect, whoever's browser finishes it, which defeats login CSRF.
+  - **Per request** (`service.py`): `providers_for(user, needs)` checks
+    every needed connection, then builds only those providers. Focus-day
+    needs all three; issue-status needs Trello; progress needs Trello and
+    Google Calendar. An unusable connection
+    fails the first step with 409 `reconnect_required` before any provider
+    call, and there is no fallback to another account.
+  - **Refresh:** an access token expiring within 120 seconds is refreshed
+    under `SELECT … FOR UPDATE` on its row. The row is re-read under the
+    lock, because another instance may have refreshed it meanwhile, so
+    across N instances exactly one refresh reaches the provider. Every
+    returned token, including a rotated refresh token (Trello), is saved in
+    the same transaction. `invalid_grant` marks the row
+    `reconnect_required`, deletes its ciphertext and logs a security event.
+    A transient failure changes nothing and is retryable.
+  - **Disconnect:** the row is deleted first, so new work stops at once.
+    Then the user's saved plans are deleted if the provider was the
+    calendar or the tracker (decision 12: their events and issues belong to
+    those accounts), and only then is the grant revoked, best effort. A
+    failed revoke still returns 200, with a `revoke_url` for doing it by
+    hand.
+  - No endpoint takes a connection or user ID, so a user can only name
+    their own connections.
+- **Until #109:** plans are still keyed by `assignee`. Focus-day records the
+  booking user in `approved_plans.user_id`, which is what disconnecting
+  deletes by. #109 re-keys the state by `user_id` and replaces that column.
+  Pending approvals are deleted on disconnect once #116 exists.
+
+### Token encryption
+
+- **Constraint:** a database leak or backup must not expose users'
+  provider tokens, and the key must never be in the database (decision 10).
+- **Approach (option 1):** AES-256-GCM (`cryptography`'s `AESGCM`,
+  `connections/crypto.py`). Each token is encrypted with a fresh 12-byte
+  random nonce, stored as `nonce ‖ ciphertext` in `access_ct` and
+  `refresh_ct`, and the row records the `key_version` used. Keys come only
+  from `TOKEN_ENCRYPTION_KEYS` (`<version>:<base64 32 bytes>`, the first one
+  current). Startup refuses a missing value, a key that is not 32 bytes or
+  not base64, and duplicate versions, naming the variable but never the
+  value.
+- **Associated data:** `{user_id}:{provider}:{field}` (`field` is `access`
+  or `refresh`). A ciphertext copied into another user's row, the other
+  provider or the other field fails to decrypt instead of being used.
+- **Rotation:** put the new key first, keeping the old one after it, and
+  deploy. Then run `scripts/rotate_token_key.py`, which re-encrypts every
+  row under the current key, each under its row lock, and remove the old
+  key. Rows written with a key that is no longer listed fail to decrypt.
+- **A lost key:** every stored token is unrecoverable. Every user must
+  reconnect each provider; nothing else is lost. Keep the key in the secret
+  store with a backup separate from the database's backups.
+- **Upgrade path:** envelope encryption with a cloud KMS (Google Cloud KMS
+  or AWS KMS). A per-row data key is wrapped by a KMS key that never leaves
+  the KMS, so rotation and access are audited and a stolen environment
+  variable is not enough. The row format already carries a `key_version`
+  for that change.
 
 ## Issue status
 
@@ -690,12 +776,15 @@ call, so a rejected request has no side effect:
 A problem found in stages 1 or 2 is reported as its own step, `validate`,
 so the response shows the request never reached the planner (F3).
 
-**How implementations are selected.** `TRACKER_PROVIDER`, `CALENDAR_PROVIDER`
-and `STORAGE_PROVIDER` each name a `module:attr`. At startup, `config.py`
-imports the module and `factories.py` builds each provider once and checks
-that it implements its contract interface. Provider-specific arguments
-(`token_file`) are supplied only there. The fakes are selected through the
-same variables, so tests and the disposable service exercise the same path.
+**How implementations are selected.** `TRELLO_CONNECTOR`,
+`GOOGLE_CALENDAR_CONNECTOR` and `DROPBOX_CONNECTOR` each name a
+`module:attr`. At startup, `config.py` imports the module and
+`connections/connector.py` (`load_connectors`) builds each connector once
+and checks that it is a `Connector` for that provider. No provider is built
+at startup: each request builds the caller's own from their connection
+([Provider connections](#provider-connections)). The fake connectors are
+selected through the same variables, so tests and the disposable service
+exercise the same path.
 
 **How credentials stay out of the repository.** Credentials exist only as
 environment variables and one mounted secret file:
@@ -723,8 +812,8 @@ environment variables and one mounted secret file:
 5. An uncertain write is never retried automatically, and is reported with
    `may_have_applied: true`.
 6. Invalid input never reaches a provider.
-7. Bad configuration, a provider that cannot be built, or an unreachable
-   state database stops startup. The service never serves requests
+7. Bad configuration, a connector that cannot be built, a shared
+   developer credential, or an unreachable state database stops startup. The service never serves requests
    half-configured.
 8. A run without `replay` books nothing if the doc for its assignee and day
    exists, or if storage cannot say whether it does (F5).
@@ -772,8 +861,9 @@ failure of a read step during the proposal has the same body.
 | Replay, recorded events all exist | 200, `ok` | No new events; doc rewritten with the same bytes | Nothing | `test_replay_skips_events_that_exist`; live in the evidence |
 | Replay after an event was deleted (NOT_FOUND) | 200, `ok` | That event recreated with a new ID in `created`; others unchanged | Keep the new response | `test_replay_recreates_an_event_that_was_not_found`; live in the evidence |
 | Replay, but `get` itself fails | The calendar's code, step `create_events` | Unchanged; nothing created after the failed check | Replay again later | `test_replay_stops_when_an_event_cannot_be_checked` |
-| Bad configuration (missing or malformed `*_PROVIDER`, unreadable `CALENDAR_TOKEN_FILE`, bad default) | Service does not start | No service: logs `startup_config_invalid` naming the variable, exits | Operator fixes the variable; the release's disposable check catches this before deploy | `test_startup_fails_on_bad_config`, `test_config.py`, `disposable_env.sh` |
-| A provider cannot be built (for example missing Dropbox credentials) | Service does not start | As above, naming `STORAGE_PROVIDER` | Operator sets the credentials in the Render environment group | `test_startup_fails_when_a_provider_cannot_be_built` |
+| Bad configuration (missing or malformed `*_CONNECTOR`, bad `TOKEN_ENCRYPTION_KEYS`, a shared developer credential set, bad default) | Service does not start | No service: logs `startup_config_invalid` naming the variable, exits | Operator fixes the variable; the release's disposable check catches this before deploy | `test_startup_fails_on_bad_config`, `test_config.py`, `disposable_env.sh` |
+| A connector cannot be built (for example missing OAuth client credentials) | Service does not start | As above, naming the provider | Operator sets the credentials in the Render environment group | `test_startup_fails_when_a_connector_cannot_be_built` |
+| A user's connection is missing, expired or revoked | That user's operations | 409 `reconnect_required` before any provider call; other users unaffected | The user reconnects (`POST /v1/connections/{provider}`) | `tests/connections/test_endpoints.py`, `test_refresh_and_storage.py` |
 | `STATE_DB_URL` missing or not a `postgresql://` URL, or its database unreachable | Service does not start | As above, naming `STATE_DB_URL`; the URL is never printed | Operator sets the Internal Database URL in the environment group, or brings the database back (DEPLOYMENT.md, State database) | `test_startup_fails_on_bad_state_db_url`, `test_startup_fails_when_the_state_database_is_unreachable`, `disposable_env.sh` |
 | A bug in this service | 500 `internal_error`, plain HW1 shape | Whatever ran before it | Report it; the log has the traceback | Handler in `main.py` |
 

@@ -1191,6 +1191,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "cloud-storage-api" },
+    { name = "cryptography" },
     { name = "dropbox-client-impl" },
     { name = "fastapi", extra = ["standard"] },
     { name = "httpx" },
@@ -1213,6 +1214,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "cloud-storage-api", git = "https://github.com/Dayana20/ospsd26-cloud-storage.git?subdirectory=src%2Fcloud_storage_api&rev=0.3.1" },
+    { name = "cryptography", specifier = ">=46" },
     { name = "dropbox-client-impl", git = "https://github.com/Shreyas191/OSPSD-Team-3.git?subdirectory=src%2Fdropbox_client_impl&tag=v0.3.0" },
     { name = "fastapi", extras = ["standard"], specifier = ">=0.142.2" },
     { name = "httpx", specifier = ">=0.28" },

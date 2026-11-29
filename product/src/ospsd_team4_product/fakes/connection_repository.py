@@ -1,22 +1,48 @@
 """In-memory ConnectionRepository, for tests and one process only.
 
-TODO(#111 part 2): tokens are held unencrypted here, in process memory only.
-The Postgres repository stores them encrypted (connections/repository.py).
+Selected with `STATE_DB_URL=memory://`. Tokens are held unencrypted, in
+process memory only, and are lost on restart; the Postgres repository
+(connections/store.py) stores them encrypted. The refresh lock is a lock
+per (user, provider) within this process.
 """
 
 import threading
 import uuid
-from dataclasses import replace
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
 from datetime import datetime
 
 from ospsd_team4_product.connections.connector import Provider, TokenSet
-from ospsd_team4_product.connections.repository import ConnectionRecord
+from ospsd_team4_product.connections.repository import (
+    ConnectionRecord,
+    ConnectRequest,
+)
+
+
+@dataclass
+class _Locked:
+    repository: InMemoryConnectionRepository
+    user_id: uuid.UUID
+    provider: Provider
+
+    @property
+    def record(self) -> ConnectionRecord | None:
+        return self.repository.get(self.user_id, self.provider)
+
+    def save_tokens(self, tokens: TokenSet, now: datetime) -> None:
+        self.repository.save_tokens(self.user_id, self.provider, tokens, now)
+
+    def mark_reconnect_required(self, now: datetime) -> None:
+        self.repository.mark_reconnect_required(self.user_id, self.provider, now)
 
 
 class InMemoryConnectionRepository:
     def __init__(self) -> None:
         self._rows: dict[tuple[uuid.UUID, Provider], ConnectionRecord] = {}
+        self._requests: dict[bytes, ConnectRequest] = {}
         self._lock = threading.Lock()
+        self._row_locks: dict[tuple[uuid.UUID, Provider], threading.Lock] = {}
 
     def get(self, user_id: uuid.UUID, provider: Provider) -> ConnectionRecord | None:
         with self._lock:
@@ -51,3 +77,35 @@ class InMemoryConnectionRepository:
                 self._rows[(user_id, provider)] = replace(
                     row, status="reconnect_required", tokens=None, updated_at=now
                 )
+
+    @contextmanager
+    def lock_for_refresh(
+        self, user_id: uuid.UUID, provider: Provider
+    ) -> Iterator[_Locked]:
+        with self._lock:
+            row_lock = self._row_locks.setdefault((user_id, provider), threading.Lock())
+        with row_lock:
+            # Changes go straight to the rows; on an exception there are none
+            # to discard, because the service only writes after it succeeds.
+            yield _Locked(self, user_id, provider)
+
+    def delete(self, user_id: uuid.UUID, provider: Provider) -> ConnectionRecord | None:
+        with self._lock:
+            return self._rows.pop((user_id, provider), None)
+
+    def create_connect_request(self, request: ConnectRequest, now: datetime) -> None:
+        with self._lock:
+            for state_hash in [
+                h for h, r in self._requests.items() if r.expires_at <= now
+            ]:
+                del self._requests[state_hash]
+            self._requests[request.state_hash] = request
+
+    def consume_connect_request(self, state_hash: bytes) -> ConnectRequest | None:
+        with self._lock:
+            return self._requests.pop(state_hash, None)
+
+    def requests(self) -> list[ConnectRequest]:
+        """Test helper: every pending connect."""
+        with self._lock:
+            return list(self._requests.values())

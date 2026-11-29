@@ -1,6 +1,6 @@
 """In-memory IssueProvider for tests and the disposable environment.
 
-Select it with `TRACKER_PROVIDER=ospsd_team4_product.fakes:InMemoryIssueProvider`.
+Each account of the fake Trello connector (fakes/connectors.py) has one.
 Built with no arguments it holds three demo issues, so the disposable
 environment has something to plan.
 """

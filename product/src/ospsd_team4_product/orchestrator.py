@@ -47,6 +47,7 @@ Only the adapters know provider types. This module sees StepError and
 plain values.
 """
 
+import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, time
@@ -212,7 +213,7 @@ def _invalid(exc: PlanInputError, step: Step = "validate") -> StepError:
 
 def rejected_request(details: list[ErrorDetail]) -> Outcome:
     """The outcome for a body that failed schema validation (`validate` step)."""
-    return _Progress().failure(
+    return failed_before_start(
         StepError(
             "validate",
             ErrorCode.INVALID_INPUT,
@@ -246,6 +247,12 @@ def _check_approval_fields(request: FocusDayRequest) -> None:
         raise PlanInputError(
             "approved_plan", "is only used with confirm: true; nothing was booked"
         )
+
+
+def failed_before_start(error: StepError) -> Outcome:
+    """The outcome for a failure before any provider call, such as a
+    connection the user must reconnect (`validate` step)."""
+    return _Progress().failure(error)
 
 
 def _replay_plan(request: FocusDayRequest) -> tuple[Plan | None, dict[str, str]]:
@@ -303,7 +310,11 @@ class FocusDay:
         storage: StorageAdapter,
         store: StateStore,
         config: ProductConfig,
+        user_id: uuid.UUID | None = None,
     ) -> None:
+        """`user_id`: the signed-in user running it, recorded with the
+        saved plan (#111). TODO(#109): the plan is keyed by it."""
+        self._user_id = user_id
         self._tracker = tracker
         self._calendar = calendar
         self._storage = storage
@@ -426,7 +437,9 @@ class FocusDay:
             for block in plan.blocks
         ]
         try:
-            self._store.save_plan(inputs.assignee, inputs.day, blocks)
+            self._store.save_plan(
+                inputs.assignee, inputs.day, blocks, user_id=self._user_id
+            )
         except StoreError as exc:
             # Nothing was saved (the write is one transaction), and saving
             # replaces the day's plan, so a replay can simply repeat it.

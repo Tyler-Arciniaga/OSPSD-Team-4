@@ -10,7 +10,8 @@
   The HW1 error model (`issue_tracker_contract.errors`) is shared by all.
 - The planner and doc renderer are pure: standard library only.
 - Only store.py talks to the database; everything else uses StateStore.
-  The sign-in store (auth/store.py) is the one other module that does.
+  The sign-in store (auth/store.py) and the connection repository
+  (connections/store.py) are the only other modules that do.
 - httpx is a provider SDK everywhere except auth/clerk.py, where it is this
   service's own client for Clerk (#107).
 """
@@ -109,11 +110,12 @@ def test_planner_and_doc_are_pure(name: str) -> None:
 
 
 DATABASE_DRIVERS = {"psycopg", "psycopg_pool", "sqlite3"}
+DATABASE_MODULES = ("store.py", "auth/store.py", "connections/store.py")
 
 
 @pytest.mark.parametrize("path", modules(), ids=relative)
 def test_only_the_store_knows_the_database(path: Path) -> None:
-    if relative(path) in ("store.py", "auth/store.py"):
+    if relative(path) in DATABASE_MODULES:
         return
     assert imported_names(path) & DATABASE_DRIVERS == set()
 

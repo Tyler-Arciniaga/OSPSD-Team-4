@@ -31,12 +31,70 @@ Level 4.1 adds product-level codes in the same `{"error": {"code",
 | Code              | HTTP status | When |
 | ----------------- | ----------- | ---- |
 | `unauthenticated` | 401         | A missing, malformed, unknown, expired or revoked credential: no or a non-`Bearer` `Authorization` header, an unknown or expired access token, a revoked session; also a rejected login code (`POST /auth/token`) or refresh token (`POST /auth/refresh`) |
+| `reconnect_required` | 409      | A provider connection the operation needs is missing, expired or revoked ([below](#reconnect_required)) |
 
 `unauthenticated` is one response for every case, so a caller cannot tell
 which check failed: the message is always `Sign in again.`, and the
 response sets `WWW-Authenticate: Bearer` and `Cache-Control: no-store`. The
 reason is logged (`event: unauthenticated`, a fixed `reason`), never the
 credential.
+
+### `reconnect_required`
+
+`POST /v1/focus-day` needs all three connections, `GET /v1/issue-status`
+needs Trello's and `POST /v1/progress` needs Trello's and Google Calendar's.
+Before any provider is called, each needed connection is checked (and its
+access token refreshed if it expires within 120 seconds). If one is
+unusable, the operation fails its first step (`validate` for focus-day and
+progress, `find_issue` for issue-status) with 409, in the step error body
+below, and calls no provider and no other user's account:
+
+```json
+{"code": "reconnect_required", "message": "Connect trello again, then retry.",
+ "details": {"provider": "trello", "reason": "revoked"},
+ "step": "find_issue", "retryable": false, "may_have_applied": false}
+```
+
+`details.provider` is the first unusable connection in the order `trello`,
+`google_calendar`, `dropbox`. `details.reason`:
+
+| Reason | When |
+| ------ | ---- |
+| `not_connected` | The user never connected it, or disconnected it |
+| `expired` | The access token expired and the provider gave no refresh token |
+| `revoked` | The provider refused the refresh token (`invalid_grant`, or a 401 on refresh). The connection is marked `reconnect_required`, its tokens are deleted, and a security event is logged (provider and user ID, never a token) |
+
+The fix is `POST /v1/connections/{provider}` and retrying. If refreshing
+failed transiently (an outage or a timeout), the operation instead fails the
+same step with 502 `provider_error`, `retryable: true`, and the stored
+connection is unchanged.
+
+## Connection errors
+
+`GET /v1/connections/{provider}/callback` is a browser page
+(`connections/flow.py`). A problem shows a 400 HTML page and stores nothing:
+
+| Page message | Cause |
+| ------------ | ----- |
+| `This connect link has expired or was already used. Start again from the terminal.` | `state` is missing, unknown, already used, or more than 10 minutes old |
+| `Connecting failed. Start again from the terminal.` | the `state` was issued for another provider; no `code`; or the provider refused the code (unknown, used, or a PKCE mismatch) |
+| `You signed out after starting this connect. Sign in and start again.` | the session that started the connect has been revoked since |
+| `Access was not granted. Start again from the terminal to connect.` | the provider returned `error` (e.g. `access_denied`) |
+| `Not every permission Focus Day needs was granted. Start again from the terminal and allow all of them.` | the granted scopes do not include the connector's `required_scopes`; the grant is revoked, best effort |
+
+If the provider is unavailable while the code is exchanged or the account
+is read, the page says `The provider is unavailable. Try again from the
+terminal.` with 503. Each failure logs `connect_rejected` (or
+`connect_denied`) with the provider and a fixed `reason`, never a code,
+`state` or token. Whose connection it is comes only from the `state`: a
+session sent with the callback is ignored.
+
+`POST`, `GET` and `DELETE` on `/v1/connections` need a session (401
+`unauthenticated` otherwise); an unknown provider is 404 `not_found`.
+`DELETE` returns 200 even if revoking at the provider fails, with
+`revoked_at_provider: false` and a `revoke_url` where the user can remove
+access by hand: the connection was already deleted, so no usable token
+remains.
 
 ## Sign-in errors
 
@@ -497,6 +555,7 @@ and compares them with the approved actions before performing any writes.
 | Confirmation without actions | `invalid_input` | 422 |
 | No approved plan for the assignee and day | `not_found` | 404 |
 | Confirmed actions differ from recomputed actions | `precondition_failed` | 412 |
+| A needed connection (Trello, Google Calendar) is missing, expired or revoked | `reconnect_required` ([above](#reconnect_required)) | 409 |
 
 Validation failures listed above do not modify external providers or stored
 progress. These failures are not retryable without correcting the request
@@ -593,20 +652,23 @@ exits before serving requests. Messages name the variable, never its value.
 
 | Message                                                           | Cause                                                        |
 | ----------------------------------------------------------------- | ------------------------------------------------------------ |
-| `Missing required configuration: <VAR>`                           | a `*_PROVIDER` variable, or `CALENDAR_TOKEN_FILE` when the calendar factory takes `token_file`, is unset |
-| `<VAR> must have the form module:attr`                            | malformed provider path                                      |
+| `<VAR> is not set`                                                | `TRELLO_CONNECTOR`, `GOOGLE_CALENDAR_CONNECTOR` or `DROPBOX_CONNECTOR` is unset or blank |
+| `<VAR> must have the form module:attr`                            | malformed connector path                                     |
 | `<VAR> names a module that cannot be imported`                    | the module is not installed or fails to import               |
-| `<VAR> names an attribute that does not exist`                    | wrong attribute in the provider path                         |
+| `<VAR> names an attribute that does not exist`                    | wrong attribute in the connector path                        |
 | `<VAR> must name a callable`                                      | the attribute is not a factory                               |
-| `CALENDAR_TOKEN_FILE must be an absolute path`                    | relative token path                                          |
-| `CALENDAR_TOKEN_FILE does not name a readable file`               | the secret file is not mounted or not readable               |
+| `<VAR> names a connector that could not be built`                | the connector's factory raised (e.g. its OAuth client credentials are missing) |
+| `<VAR> does not name a <provider> connector`                      | the factory returned something without the `Connector` operations, or a connector for another provider |
+| `<VAR> is set, but providers are connected per user (POST /v1/connections/{provider}); remove it` | `TRELLO_TOKEN`, `TRELLO_LIST_ID`, `CALENDAR_TOKEN_FILE` or `DROPBOX_REFRESH_TOKEN` is set: no request may fall back to one developer's account |
+| `<VAR> is no longer used; set the *_CONNECTOR variables instead and remove it` | `TRACKER_PROVIDER`, `CALENDAR_PROVIDER` or `STORAGE_PROVIDER` is set |
+| `Missing required configuration: TOKEN_ENCRYPTION_KEYS`           | unset or blank                                               |
+| `TOKEN_ENCRYPTION_KEYS entries must have the form <version>:<base64 key>, with a positive whole-number version` | an entry has no version or a bad one |
+| `TOKEN_ENCRYPTION_KEYS has duplicate key versions`                | two entries share a version                                  |
+| `TOKEN_ENCRYPTION_KEYS has a key that is not valid base64`        | a key does not decode                                        |
+| `TOKEN_ENCRYPTION_KEYS keys must be 32 bytes`                     | a key is not 32 bytes (AES-256)                              |
 | `DEFAULT_WORKING_WINDOW must have the form HH:MM-HH:MM with start before end` | bad default window                               |
 | `DEFAULT_MINUTES must be a whole number from 1 to 1440`           | bad default block length                                     |
 | `DEFAULT_TIMEZONE must be an IANA time zone name`                 | bad default zone                                             |
-| `<VAR> could not be built; check that provider's configuration`   | the factory raised, e.g. Team 3's `DropboxAuthError` when the Dropbox credentials are missing |
-| `TRACKER_PROVIDER must build an IssueProvider`                    | the factory returned the wrong type                          |
-| `CALENDAR_PROVIDER must build a CalendarService`                  | the factory returned the wrong type                          |
-| `STORAGE_PROVIDER must build a DocumentStorage`                   | the factory returned the wrong type                          |
 | `Missing required configuration: STATE_DB_URL`                    | `STATE_DB_URL` is unset or empty                             |
 | `STATE_DB_URL must be a postgresql:// URL (or memory:// for the in-memory store)` | the value is not a `postgresql://` or `postgres://` URL with a host, nor exactly `memory://` |
 | `Cannot connect to state database; check STATE_DB_URL`            | the database could not be reached within 5 seconds, rejected the credentials, or the tables could not be created |
@@ -614,9 +676,10 @@ exits before serving requests. Messages name the variable, never its value.
 | `PUBLIC_BASE_URL must be an https:// URL (http:// only on localhost or 127.0.0.1)` | not an `https://` URL (or `http://` on a local host), or it has a query or fragment |
 | `CLERK_ISSUER must be an https:// URL`                            | not an `https://` URL, or it has a query or fragment         |
 
-Because providers are built at startup, a missing Dropbox credential stops
-the service instead of failing each request with `service_not_configured`.
-Likewise the service connects to the state database (and creates any
+No provider is built at startup: each request builds the caller's own from
+their connection, so a user's missing or revoked connection fails only that
+user's requests ([`reconnect_required`](#reconnect_required)). The service
+does connect to the state database (and creates any
 missing tables) before serving, so a wrong or unreachable `STATE_DB_URL`
 stops startup. If the database goes down later, requests can fail at steps
 that access the state store and in sign-in ([Sign-in

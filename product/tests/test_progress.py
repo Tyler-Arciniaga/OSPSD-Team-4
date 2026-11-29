@@ -496,3 +496,25 @@ def test_progress_failure_logging_does_not_expose_secrets(
     assert record["retryable"] is True
     assert record["may_have_applied"] is True
     assert "message" not in record
+
+
+def test_progress_without_a_calendar_connection_needs_a_reconnect(
+    service: Service,
+) -> None:
+    assert service.book(REQUEST).status_code == 200
+    disconnected = service.client.delete("/v1/connections/google_calendar")
+    assert disconnected.status_code == 200
+    issues_before = list(service.tracker.issues)
+
+    response = post_progress(service, PROGRESS_REQUEST)
+
+    assert response.status_code == 409
+    body = response.json()
+    assert body["status"] == "failed"
+    assert body["failed_step"] == "validate"
+    assert body["error"]["code"] == "reconnect_required"
+    assert body["error"]["details"] == {
+        "provider": "google_calendar",
+        "reason": "not_connected",
+    }
+    assert service.tracker.issues == issues_before

@@ -21,6 +21,7 @@ Failures raise StoreError. Its message is safe to show and never includes
 the connection URL or a database message.
 """
 
+import uuid
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -126,8 +127,22 @@ UNAVAILABLE = "The state store is unavailable"
 
 class StateStore(Protocol):
     def save_plan(
-        self, assignee: str, day: date, blocks: Sequence[CalendarBlock]
-    ) -> None: ...
+        self,
+        assignee: str,
+        day: date,
+        blocks: Sequence[CalendarBlock],
+        *,
+        user_id: uuid.UUID | None = None,
+    ) -> None:
+        """Save the plan, recording `user_id` (the signed-in user who booked
+        it) so disconnecting can delete it (`delete_plans`, #111).
+        TODO(#109): plans are re-keyed by user_id and `assignee` goes."""
+        ...
+
+    def delete_plans(self, user_id: uuid.UUID) -> None:
+        """Delete every plan this user booked (decision 12: disconnecting the
+        calendar or the tracker)."""
+        ...
 
     def get_plan(self, assignee: str, day: date) -> tuple[CalendarBlock, ...] | None:
         """The approved plan's blocks in order, or None if none is saved."""
@@ -263,15 +278,21 @@ class PostgresStateStore:
             raise StoreError(message, cause=type(exc).__name__) from None
 
     def save_plan(
-        self, assignee: str, day: date, blocks: Sequence[CalendarBlock]
+        self,
+        assignee: str,
+        day: date,
+        blocks: Sequence[CalendarBlock],
+        *,
+        user_id: uuid.UUID | None = None,
     ) -> None:
         with self._transaction(SAVE_FAILED) as conn:
             # Locks the (assignee, day) row, so concurrent saves of the same
             # plan run one after the other; the last one wins.
             conn.execute(
-                "INSERT INTO approved_plans (assignee, day) VALUES (%s, %s)"
-                " ON CONFLICT (assignee, day) DO UPDATE SET saved_at = now()",
-                (assignee, day),
+                "INSERT INTO approved_plans (assignee, day, user_id)"
+                " VALUES (%s, %s, %s) ON CONFLICT (assignee, day)"
+                " DO UPDATE SET saved_at = now(), user_id = EXCLUDED.user_id",
+                (assignee, day, user_id),
             )
             conn.execute(
                 "DELETE FROM plan_blocks WHERE assignee = %s AND day = %s",
@@ -296,6 +317,11 @@ class PostgresStateStore:
                         for position, block in enumerate(blocks)
                     ],
                 )
+
+    def delete_plans(self, user_id: uuid.UUID) -> None:
+        with self._transaction() as conn:
+            # plan_blocks go with their plan (ON DELETE CASCADE).
+            conn.execute("DELETE FROM approved_plans WHERE user_id = %s", (user_id,))
 
     def get_plan(self, assignee: str, day: date) -> tuple[CalendarBlock, ...] | None:
         with self._transaction() as conn:

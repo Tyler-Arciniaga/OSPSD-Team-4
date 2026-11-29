@@ -96,6 +96,12 @@ class AuthStore(Protocol):
         """(session ID, user ID) for an access token, expired or revoked."""
         ...
 
+    def session_active(self, session_id: uuid.UUID) -> bool:
+        """Whether the session exists and has not been revoked (signed out).
+        The connect callback checks it for the session that started the
+        connect (#111)."""
+        ...
+
     def revoke_session(self, session_id: uuid.UUID, now: datetime) -> None: ...
 
     def revoke_user_sessions(self, user_id: uuid.UUID, now: datetime) -> None: ...
@@ -333,6 +339,14 @@ class PostgresAuthStore:
                 (access_hash, access_hash),
             ).fetchone()
         return None if row is None else (row[0], row[1])
+
+    def session_active(self, session_id: uuid.UUID) -> bool:
+        with self._transaction() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM sessions WHERE id = %s AND revoked_at IS NULL",
+                (session_id,),
+            ).fetchone()
+        return row is not None
 
     def revoke_session(self, session_id: uuid.UUID, now: datetime) -> None:
         with self._transaction() as conn:

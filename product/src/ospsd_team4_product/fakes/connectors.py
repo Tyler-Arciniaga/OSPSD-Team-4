@@ -40,7 +40,10 @@ from ospsd_team4_product.connections.connector import (
     TokenSet,
 )
 from ospsd_team4_product.fakes._failures import FailureSchedule
-from ospsd_team4_product.fakes.calendar import InMemoryCalendarService
+from ospsd_team4_product.fakes.calendar import (
+    InMemoryCalendarService,
+    calendar_outage_on_second_create,
+)
 from ospsd_team4_product.fakes.storage import InMemoryDocumentStorage
 from ospsd_team4_product.fakes.tracker import InMemoryIssueProvider
 
@@ -119,6 +122,10 @@ class FakeOAuthServer[R]:
     ) -> None:
         self.provider: Provider = provider
         self.client_id = f"fake-{provider}-client"
+        self.client_secret = secrets.token_urlsafe(24)
+        # Every secret this server issued or was sent (client secret, codes,
+        # PKCE verifiers, tokens), so tests can check none was logged.
+        self.secrets_seen: set[str] = {self.client_secret}
         self.base_url = f"https://{provider.replace('_', '-')}.fake.test"
         self.rotate_refresh_tokens = rotate_refresh_tokens
         self.refresh_token_on_first_consent_only = refresh_token_on_first_consent_only
@@ -165,6 +172,7 @@ class FakeOAuthServer[R]:
         requested = frozenset(query["scope"][0].split())
         self.account(account_id)
         code = secrets.token_urlsafe(16)
+        self.secrets_seen.update({code, query["state"][0]})
         self._codes[code] = _Code(
             account_id=account_id,
             scopes=requested if scopes is None else scopes,
@@ -193,9 +201,15 @@ class FakeOAuthServer[R]:
         if self.outage:
             raise FakeOAuthError("temporarily_unavailable")
 
-    def token(self, code: str, verifier: str) -> TokenSet:
+    def _authenticate_client(self, client_secret: str) -> None:
+        if client_secret != self.client_secret:
+            raise FakeOAuthError("invalid_client")
+
+    def token(self, code: str, verifier: str, client_secret: str) -> TokenSet:
         """`grant_type=authorization_code`: a code is usable once."""
         self._check("token")
+        self._authenticate_client(client_secret)
+        self.secrets_seen.add(verifier)
         pending = self._codes.pop(code, None)
         if pending is None or s256(verifier) != pending.code_challenge:
             raise FakeOAuthError("invalid_grant")
@@ -213,10 +227,11 @@ class FakeOAuthServer[R]:
         self._grants.append(grant)
         return self._issue(grant, refresh_token=grant.refresh_token)
 
-    def refresh(self, refresh_token: str) -> TokenSet:
+    def refresh(self, refresh_token: str, client_secret: str) -> TokenSet:
         """`grant_type=refresh_token`. The refresh token in the result is the
         new one if this provider rotates, otherwise None."""
         self._check("refresh")
+        self._authenticate_client(client_secret)
         grant = self._grant(lambda g: g.refresh_token == refresh_token)
         if grant is None:
             raise FakeOAuthError("invalid_grant")
@@ -251,6 +266,9 @@ class FakeOAuthServer[R]:
         access = secrets.token_urlsafe(24)
         expires_at = self.now() + self.access_lifetime
         grant.access_tokens[access] = expires_at
+        self.secrets_seen.add(access)
+        if refresh_token is not None:
+            self.secrets_seen.add(refresh_token)
         return TokenSet(
             access_token=access,
             refresh_token=refresh_token,
@@ -277,6 +295,10 @@ class FakeConnector[R]:
     def required_scopes(self) -> frozenset[str]:
         return self._required_scopes
 
+    @property
+    def revoke_url(self) -> str:
+        return f"{self.server.base_url}/connected-apps"
+
     def _unavailable(self, error: FakeOAuthError) -> ProviderTemporarilyUnavailable:
         return ProviderTemporarilyUnavailable(self.provider, error.error)
 
@@ -295,7 +317,7 @@ class FakeConnector[R]:
 
     def exchange(self, code: str, verifier: str) -> TokenSet:
         try:
-            return self.server.token(code, verifier)
+            return self.server.token(code, verifier, self.server.client_secret)
         except FakeOAuthError as exc:
             if exc.error == "temporarily_unavailable":
                 raise self._unavailable(exc) from None
@@ -309,7 +331,9 @@ class FakeConnector[R]:
         if tokens.refresh_token is None:
             raise ReconnectRequired(self.provider, "expired")
         try:
-            refreshed = self.server.refresh(tokens.refresh_token)
+            refreshed = self.server.refresh(
+                tokens.refresh_token, self.server.client_secret
+            )
         except FakeOAuthError as exc:
             if exc.error == "invalid_grant":
                 raise ReconnectRequired(self.provider, "revoked") from None
@@ -361,6 +385,22 @@ class FakeDropboxConnector(FakeConnector[InMemoryDocumentStorage]):
         self, server: FakeOAuthServer[InMemoryDocumentStorage] | None = None
     ) -> None:
         super().__init__(server or dropbox_server(), DROPBOX_SCOPES)
+
+
+class FakeGoogleCalendarOutageConnector(FakeGoogleCalendarConnector):
+    """Every account's calendar fails its second create with a retryable
+    outage (`calendar_outage_on_second_create`), to show the documented
+    `create_events` failure through a running service."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            FakeOAuthServer(
+                "google_calendar",
+                calendar_outage_on_second_create,
+                rotate_refresh_tokens=False,
+                refresh_token_on_first_consent_only=True,
+            )
+        )
 
 
 def trello_server(

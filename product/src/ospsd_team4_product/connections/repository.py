@@ -1,19 +1,21 @@
-"""Where provider connections are kept: one row per (user, provider).
+"""Where provider connections and pending connects are kept.
 
-`ConnectionRepository` is what `ConnectionService` reads and writes. Part 1
-has only the in-memory implementation (`fakes/connection_repository.py`),
-which holds tokens unencrypted in process memory.
+`ConnectionRepository` is what `ConnectionService` and the connect flow read
+and write. There are two implementations:
 
-TODO(#111 part 2): a Postgres repository over `provider_connections`
-(migration 3 in schema.py) that stores tokens only as AES-256-GCM ciphertext
-(`access_ct`, `refresh_ct`, `key_version`; associated data
-`{user_id}:{provider}:{field}`), and a `lock_for_refresh` that does
-`SELECT … FOR UPDATE` and re-reads the row. Only store.py talks to the
-database (tests/test_import_boundary.py), so it belongs there.
+- `connections/store.py` `PostgresConnectionRepository`, over
+  `provider_connections` and `connect_requests` (schema.py). It
+  stores tokens only as AES-256-GCM ciphertext (connections/crypto.py).
+- `fakes/connection_repository.py` `InMemoryConnectionRepository`, for tests
+  and one process only, holding tokens in process memory.
+
+Both follow the same rules (tests/connections runs the repository tests on
+both).
 """
 
 import uuid
 from collections.abc import Mapping
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal, Protocol
@@ -42,6 +44,34 @@ class ConnectionRecord:
     updated_at: datetime
 
 
+@dataclass(frozen=True)
+class ConnectRequest:
+    """A connect in progress, found by `sha256(state)` and consumed once."""
+
+    state_hash: bytes
+    user_id: uuid.UUID
+    session_id: uuid.UUID
+    provider: Provider
+    pkce_verifier: str = field(repr=False)
+    expires_at: datetime
+
+
+class LockedConnection(Protocol):
+    """A connection row held under the refresh lock (`SELECT … FOR UPDATE`
+    in Postgres) until the `lock_for_refresh` block ends, when every change
+    made through it is committed together."""
+
+    @property
+    def record(self) -> ConnectionRecord | None:
+        """The row as read under the lock: another instance may have
+        refreshed it since it was last read."""
+        ...
+
+    def save_tokens(self, tokens: TokenSet, now: datetime) -> None: ...
+
+    def mark_reconnect_required(self, now: datetime) -> None: ...
+
+
 class ConnectionRepository(Protocol):
     def get(self, user_id: uuid.UUID, provider: Provider) -> ConnectionRecord | None:
         """The user's connection to `provider`, or None."""
@@ -62,4 +92,25 @@ class ConnectionRepository(Protocol):
         self, user_id: uuid.UUID, provider: Provider, now: datetime
     ) -> None:
         """Set status `reconnect_required` and drop the tokens."""
+        ...
+
+    def lock_for_refresh(
+        self, user_id: uuid.UUID, provider: Provider
+    ) -> AbstractContextManager[LockedConnection]:
+        """Lock the row so that, across every instance, only one caller at a
+        time can refresh it. An exception inside the block discards every
+        change made through the lock."""
+        ...
+
+    def delete(self, user_id: uuid.UUID, provider: Provider) -> ConnectionRecord | None:
+        """Delete the user's connection, returning it (with its tokens, for
+        revoking at the provider), or None if there was none."""
+        ...
+
+    def create_connect_request(self, request: ConnectRequest, now: datetime) -> None:
+        """Save a pending connect, deleting any that have expired."""
+        ...
+
+    def consume_connect_request(self, state_hash: bytes) -> ConnectRequest | None:
+        """Delete and return the pending connect (expired or not), if any."""
         ...

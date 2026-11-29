@@ -5,17 +5,13 @@ Every operation gets the providers it needs from
 the calling user's own tokens. Nothing is built at startup, and a user with
 no connection gets `ReconnectRequired`, never another account's provider.
 
-Part 1 (this module): the interface, and `RepositoryConnectionService` over a
-`ConnectionRepository`, refreshing an access token that expires within
-REFRESH_MARGIN in-process.
+`RepositoryConnectionService` works over a `ConnectionRepository`. In
+Postgres (connections/store.py) tokens are encrypted, and an access token
+that expires within REFRESH_MARGIN is refreshed under a row lock shared by
+every instance, so exactly one of them calls the provider.
 
-TODO(#111 part 2):
-- `_refresh_locked`: cross-instance coordination. Re-read the row under
-  `SELECT … FOR UPDATE` and refresh only if it still needs it, saving every
-  returned token in the same transaction.
-- Encryption, through the Postgres repository (connections/repository.py).
-- The HTTP endpoints (`POST/DELETE /v1/connections/{provider}`, the callback,
-  `GET /v1/connections`) and disconnect, including revoke and decision 12.
+The HTTP endpoints are in connections/routes.py, and the connect and
+disconnect flows in connections/flow.py.
 """
 
 import logging
@@ -170,40 +166,57 @@ class RepositoryConnectionService:
     def tokens(self, user_id: uuid.UUID, provider: Provider) -> TokenSet:
         record = self._repository.get(user_id, provider)
         tokens = _usable_tokens(record, provider)
-        if tokens.access_expires_at - self._now() > REFRESH_MARGIN:
+        if not self._needs_refresh(tokens):
             return tokens
         if tokens.refresh_token is None:
             if self._expired_beyond_refresh(tokens):
                 raise ReconnectRequired(provider, "expired")
             return tokens  # still valid for now, and cannot be refreshed
-        return self._refresh_locked(user_id, provider, tokens)
+        return self._refresh_locked(user_id, provider)
 
-    def _refresh_locked(
-        self, user_id: uuid.UUID, provider: Provider, tokens: TokenSet
-    ) -> TokenSet:
-        """Refresh and save every returned token.
+    def _refresh_locked(self, user_id: uuid.UUID, provider: Provider) -> TokenSet:
+        """Refresh under the row lock and save every returned token.
 
-        TODO(#111 part 2): refresh under the row lock (`SELECT … FOR UPDATE`),
-        re-reading the row first since another instance may have refreshed
-        it. Part 1 refreshes without a lock, so two concurrent callers may
-        both refresh.
+        The row is re-read under the lock (`SELECT … FOR UPDATE` in
+        Postgres): another instance may have refreshed it while this one
+        waited, and then its tokens are used as they are, so only one
+        refresh reaches the provider. The new tokens, including a rotated
+        refresh token, are saved in the same transaction.
         """
         connector = self._connectors.get(provider)
-        try:
-            refreshed = connector.refresh(tokens)
-        except ReconnectRequired:
-            self._repository.mark_reconnect_required(user_id, provider, self._now())
-            # Security event: never log tokens, only who and which provider.
-            logger.warning(
-                "security event: %s refresh token rejected; user %s must reconnect",
-                provider,
-                user_id,
-            )
-            raise
-        # ProviderTemporarilyUnavailable propagates and the row is unchanged.
-        if not self._repository.save_tokens(user_id, provider, refreshed, self._now()):
-            raise ReconnectRequired(provider, "not_connected")
-        return refreshed
+        rejected: ReconnectRequired | None = None
+        with self._repository.lock_for_refresh(user_id, provider) as locked:
+            current = _usable_tokens(locked.record, provider)
+            if not self._needs_refresh(current) or current.refresh_token is None:
+                return current
+            try:
+                refreshed = connector.refresh(current)
+            except ReconnectRequired as exc:
+                # Committed when the block ends, before the error is raised.
+                locked.mark_reconnect_required(self._now())
+                rejected = exc
+            else:
+                locked.save_tokens(refreshed, self._now())
+                return refreshed
+            # ProviderTemporarilyUnavailable propagates; nothing was written,
+            # so the row is unchanged.
+        # Security event: never log tokens, only who and which provider.
+        logger.warning(
+            "security event: %s refresh token rejected; user %s must reconnect",
+            provider,
+            user_id,
+        )
+        raise rejected
+
+    def _needs_refresh(self, tokens: TokenSet) -> bool:
+        return tokens.access_expires_at - self._now() <= REFRESH_MARGIN
+
+    def disconnect(
+        self, user_id: uuid.UUID, provider: Provider
+    ) -> ConnectionRecord | None:
+        """Delete the connection, so new work stops at once, and return it
+        (with its tokens, for `revoke`), or None if there was none."""
+        return self._repository.delete(user_id, provider)
 
     def save_if_changed(
         self, user_id: uuid.UUID, provider: Provider, tokens: TokenSet
@@ -221,11 +234,9 @@ class RepositoryConnectionService:
         settings: Mapping[str, object] | None = None,
     ) -> ConnectionRecord:
         """Store a new active connection for tokens from `Connector.exchange`,
-        replacing any previous one (with a new `id`).
-
-        TODO(#111 part 2): the callback calls this after its state, session
-        and scope checks.
-        """
+        replacing any previous one (with a new `id`). The connect callback
+        calls this after its state, session and scope checks
+        (connections/flow.py)."""
         identity = self._connectors.get(provider).identity(tokens)
         now = self._now()
         record = ConnectionRecord(

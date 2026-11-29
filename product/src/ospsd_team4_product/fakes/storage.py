@@ -1,6 +1,6 @@
 """In-memory DocumentStorage for tests and the disposable environment.
 
-Select it with `STORAGE_PROVIDER=ospsd_team4_product.fakes:InMemoryDocumentStorage`.
+Each account of the fake Dropbox connector (fakes/connectors.py) has one.
 Files live only in this process.
 
 Folders are explicit. The shared contract has no folder operation and does

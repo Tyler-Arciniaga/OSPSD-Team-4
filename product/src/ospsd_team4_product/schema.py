@@ -179,9 +179,20 @@ CREATE TABLE connect_requests (
 );
 """
 
+# 4. Who booked each approved plan (#111), so disconnecting the calendar or
+# the tracker can delete that user's plans (decision 12). Nullable: plans
+# saved before #111 have no user. TODO(#109): the state tables are re-keyed
+# by user_id and this column is replaced.
+_PLAN_OWNER = """
+ALTER TABLE approved_plans
+    ADD COLUMN user_id uuid REFERENCES users(id) ON DELETE CASCADE;
+CREATE INDEX approved_plans_user_id ON approved_plans (user_id);
+"""
+
 # Migration N is MIGRATIONS[N - 1]. Append only.
 MIGRATIONS: tuple[LiteralString, ...] = (
     _STATE_TABLES,
     _SIGN_IN_TABLES,
     _CONNECTION_TABLES,
+    _PLAN_OWNER,
 )
