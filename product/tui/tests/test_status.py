@@ -5,8 +5,10 @@ display zone America/New_York, as in the product's issue-status tests.
 """
 
 import asyncio
+import re
 from collections.abc import Callable
 from datetime import date
+from pathlib import Path
 
 import httpx
 import pytest
@@ -359,6 +361,18 @@ async def test_a_new_question_clears_the_old_answer(
 
 
 # Layout
+
+SRC = Path(__file__).parents[1] / "src" / "focus_day_tui"
+
+
+def test_each_badge_has_a_style() -> None:
+    css = (SRC / "app.tcss").read_text()
+    for kind in ("scheduled", "overdue", "unscheduled", "unplanned"):
+        assert f".badge-{kind}" in css
+
+
+def test_no_hex_colors_in_the_screen() -> None:
+    assert not re.search(r"#[0-9a-fA-F]{6}\b", (SRC / "status_screen.py").read_text())
 
 
 def inside(app: FocusDayApp, selector: str) -> bool:
