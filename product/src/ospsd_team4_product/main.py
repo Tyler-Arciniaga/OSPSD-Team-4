@@ -34,6 +34,7 @@ from issue_tracker_contract.errors import (
 from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from ospsd_team4_product import access_log
 from ospsd_team4_product.adapters.calendar import CalendarAdapter
 from ospsd_team4_product.adapters.storage import StorageAdapter
 from ospsd_team4_product.adapters.tracker import TrackerAdapter
@@ -72,6 +73,11 @@ from ospsd_team4_product.progress import (
 )
 
 logger = logging.getLogger("ospsd_team4_product")
+
+# Installed at import, which uvicorn does after configuring its loggers, so
+# no access-log line is ever written with a query string (codes, state,
+# issue titles). See access_log.py.
+access_log.install()
 
 # A Git commit ID, full or abbreviated. Anything else is reported as unknown,
 # so a misconfigured variable can never echo arbitrary text.
