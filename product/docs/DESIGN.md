@@ -6,14 +6,15 @@
 
 #### Reviewers: Team 3 (ashik-ece)
 
-#### Status: Implemented (HW3 Milestone 1); review follow-ups F1 to F6 implemented, F7 planned ([Follow-up work](#follow-up-work-from-design-review))
+#### Status: Implemented (HW3 Milestone 1); review follow-ups F1 to F6 implemented, F7 in progress as Level 4.1 ([Level 4.1: Security](#level-41-security), [#106](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/106))
 
-#### Last Update Date: 11/23/2026
+#### Last Update Date: 11/29/2026
 
 #### Relevant Links
 
 - Errors, in full: [ERRORS.md](ERRORS.md)
 - Deployment and the human-only setup: [DEPLOYMENT.md](DEPLOYMENT.md)
+- Getting started (signing in and connecting providers): [GETTING_STARTED.md](GETTING_STARTED.md)
 - Evidence:
   - [Partner package installs](evidence/partner-installs.md)
   - [Dropbox live round trip](evidence/dropbox-roundtrip.md)
@@ -511,7 +512,7 @@ HW1 code and status, `retryable`, `may_have_applied`, and the `plan` and
 | Two runs for the same assignee and day at the same time | Both pass `check_doc` | Two sets of events; the doc lists the later run's | Do not run concurrently; remove the duplicates by hand | Known gap (F5) |
 | Storage fails during `check_doc` | Storage's code (for example 502 `provider_error`, retryable), `failed`, step `check_doc`, `may_have_applied: false` | Nothing: fails closed, before the tracker or calendar are called | Retry the same request later if `retryable` | `test_doc_check_failure_books_nothing`, `test_check_failures_are_reads_that_applied_nothing` |
 | 100 or more issues in the list | 200, `ok`, `issues_truncated: true` (F6) | Only the 100 newest issues are planned (`list_issues(limit=MAX_LIST_LIMIT)`, newest first). Older ones are in neither `blocks` nor `unscheduled`. Exactly 100 also sets the flag: the contract cannot tell it from more | Close or move issues so the list is under 100 | `test_more_than_100_issues_plans_the_newest_100_and_says_so`, `test_a_full_page_is_reported_as_truncated` |
-| Unauthenticated caller | Accepted: there is no caller authentication yet (F7) | Anyone who can reach the endpoint can book events on the test calendar and, through `assignee`, overwrite any assignee's doc | Nothing yet; Level 4 adds authentication | Added with F7 |
+| Unauthenticated caller | Accepted until Level 4.1 lands: there is no caller authentication yet (F7) | Anyone who can reach the endpoint can book events on the test calendar and, through `assignee`, overwrite any assignee's doc | Nothing yet. Level 4.1 rejects it with 401 `unauthenticated` ([Level 4.1: Security](#level-41-security), #107, #109) | Planned in #109 (route-inventory test) |
 | Tracker fails | Tracker's code (for example 502 `provider_error`, retryable), `failed`, step `list_issues` | Nothing | Retry the same request later if `retryable` | `test_tracker_failure`, `test_unexpected_tracker_exception_does_not_leak` |
 | Partial fit: some issues do not fit | 200, `ok` | All fitting blocks booked, doc written; the rest in `plan.unscheduled` with `no_free_slot` | Nothing; not an error | `test_partial_fit_is_a_success` |
 | Calendar fails on the first block | 502 `provider_error` (or another mapped code), `failed`, step `create_events` | No events, no doc | Replay if `retryable` | Same path as the next row with an empty `created`; `status` is `failed` because no event exists |
@@ -539,6 +540,338 @@ A rollback to an earlier release does not undo calendar events or docs a
 faulty release created; they have to be removed by hand
 ([DEPLOYMENT.md, Roll back](DEPLOYMENT.md#roll-back)).
 
+## Level 4.1: Security
+
+**Status: designed, being implemented.** The work is tracked in
+[#106](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/106) and its
+sub-issues; #106 holds the agreed contract (endpoints, tokens, tables, error
+codes, configuration). This section describes the design those issues
+implement. Where a test does not exist yet, the threat model names the issue
+that adds it, and the name is filled in when that issue merges.
+
+### Security model
+
+**Goals.**
+
+- **Confidentiality:** a user sees only their own plans, approvals,
+  connections and provider data, plus other users' plans for issues they can
+  already see in their own tracker.
+- **Integrity:** only the signed-in user can change their plans, approvals,
+  connections, display name or account, and only through their own provider
+  accounts.
+- **Availability:** one user cannot exhaust the service, the database or a
+  provider's limits for everyone else.
+
+**What we assume an attacker can do.**
+
+- Send any HTTP request to any route, with any body, headers and IDs,
+  bypassing the TUI entirely.
+- Substitute another user's object IDs (approvals, issues, Trello lists).
+- Replay old requests, sign-in codes, `state` values and credentials.
+- Steal a TUI's credential from a lost or shared machine.
+- Put arbitrary text in tracker issue titles, which the service renders into
+  docs and the TUI shows.
+- Later (Level 4.2), put malicious instructions in content the agent reads.
+
+**What we do not defend against.** A compromise of Render, of Clerk's
+infrastructure, or of a user's Google account (see "Lost sign-in method").
+
+### Trust boundaries
+
+```
+                 (browser, sign-in and connect pages only)
+                     |                         |
+  TUI --- HTTPS, Bearer session ---> API --- OAuth/OIDC ---> Clerk (dev instance) ---> Google sign-in
+  (keychain)                         |  \
+                                     |   `-- OAuth tokens --> Trello / Google Calendar / Dropbox
+                                     |                        (each user's own account)
+                                     `-- SQL (parameterized) --> Render Postgres
+  Agent (Level 4.2) --- forwards the user's Bearer session ---> API
+```
+
+| Component | Authenticates | Authorizes | Secrets it can reach | Records |
+| --- | --- | --- | --- | --- |
+| TUI | Nothing (it proves the user to the API by holding the session) | Nothing: hiding a button enforces nothing | Its own session tokens only | No logs with tokens |
+| API | The caller, on every request, by looking up `sha256(token)` in `sessions` (`current_user`); Clerk's ID token at sign-in; each provider's code exchange | Every operation, object and field, scoped to `current_user` in the query itself | Clerk client secret and secret key, provider client secrets, `TOKEN_ENCRYPTION_KEYS`, `STATE_DB_URL` | Security events: actor, action, outcome, never secrets |
+| Clerk | The person, through Google | Nothing in our product | Its own keys | Its own sign-in logs |
+| Postgres | The API, by the password in `STATE_DB_URL` | Nothing per user: the API scopes every query | Hashes and ciphertext only | Nothing |
+| Providers | Each user's own OAuth token | That user's own data, within the granted scopes | Nothing of ours | Their own logs |
+| Agent (Level 4.2) | Nothing of its own: it forwards the user's session | Nothing: the API decides as for the TUI | The user's session for the length of a conversation | Level 4.2 |
+
+A shared service credential would prove only which service called, not which
+user authorized the call, so the API accepts no such credential as user
+authority. The agent therefore carries the user's own session, and revoking
+that session ends the agent's access on its next call.
+
+### Secrets
+
+| Secret | Where it lives | Who can read it | Protection |
+| --- | --- | --- | --- |
+| Session access and refresh tokens | The TUI's OS keychain (or memory, or an opt-in `0600` file); the server stores only `sha256` | The TUI process | 256 bits of randomness, 1-hour access token, rotating refresh token with reuse detection |
+| One-time login codes, sign-in and connect `state` | In flight only; the server stores `sha256` | The browser in between | Single use, 60 seconds (codes) and 10 minutes (`state`) |
+| Pending sign-in PKCE verifier (`verifier_C`) | `auth_requests`, as is | The API | 10 minutes, single use, and useless without the code that only Clerk's redirect delivers |
+| `CLERK_CLIENT_SECRET`, `CLERK_SECRET_KEY` | Render environment group | The API only | Never in the TUI, never logged |
+| Provider client secrets (`TRELLO_CLIENT_SECRET`, `GOOGLE_CALENDAR_CLIENT_SECRET`, `DROPBOX_APP_SECRET`) | Render environment group | The API only | Same |
+| Provider access and refresh tokens | `provider_connections`, AES-256-GCM | The API, which needs both the key and the database | Associated data binds each ciphertext to its user, provider and field |
+| `TOKEN_ENCRYPTION_KEYS` | Render environment group, separate from the database; the team password manager | The API only | Versioned, with a rotation script |
+| `STATE_DB_URL` | Render environment group | The API only | As before ([How credentials stay out of the repository](#boundaries-validation-credentials-and-invariants)) |
+
+No endpoint returns a provider token or ciphertext, and no secret enters the
+model's context (Level 4.2).
+
+### Signing in
+
+**Decision: "Continue with Google" (OpenID Connect), through Clerk.**
+
+- **Why Google:** every user already needs a Google account for the calendar,
+  so there is no new credential to create. Password storage, recovery and
+  guessing protection are Google's, not ours.
+- **Why a hosted service:** the team chose not to run its own OIDC client.
+  Clerk keeps only the login; our Render Postgres keeps the account, so no
+  data moves. Supabase Auth was the other candidate, rejected because its
+  users live in its own Postgres and free projects pause after 7 days of low
+  activity.
+- **Alternative considered: passkeys (WebAuthn).**
+  - For: resistant to phishing, no dependency on Google or Clerk, and a
+    private key that never leaves the user's authenticator.
+  - Against: it needs a browser page we host plus the WebAuthn registration
+    and sign-in ceremonies on our backend, and we would own recovery for a
+    lost authenticator (a second method, or an email fallback that brings its
+    own risks). That is not justified for five testers by 2026-12-02.
+- **Why the backend is Clerk's client, not the TUI.** The backend holds the
+  client secret and checks `state`, `nonce` and PKCE itself, so it never
+  trusts the TUI to have done so. Clerk redirects only to one fixed HTTPS
+  URL. The TUI then proves, with its own PKCE verifier, that it is the client
+  that started the sign-in.
+- **What Clerk could do if compromised:** sign in as any user, since we trust
+  its ID tokens for identity. It could not read provider tokens, because none
+  is sent to it and no endpoint returns one.
+- **Development instance.** We run on Clerk's development instance
+  (`*.clerk.accounts.dev`), because a production instance needs a domain we
+  own and `onrender.com` cannot hold Clerk's DNS records. See Known
+  limitations.
+
+**Flow.** The TUI listens on `127.0.0.1:<random port>`, makes a PKCE pair and
+`state_T`, and opens `GET /auth/start`. The API stores a pending sign-in and
+redirects to Clerk, where the user picks Google. Clerk redirects to
+`GET /auth/callback`. The API consumes the pending sign-in once, exchanges
+the code with its own PKCE verifier, and verifies the ID token: RS256 only,
+`iss`, `aud`, `exp`, `nonce` and `email_verified`. It then finds or creates
+the user **by Clerk `sub` only, never by email**, and redirects to the TUI's
+loopback with a 60-second one-time code. The TUI checks `state_T` and trades
+the code plus its verifier at `POST /auth/token` for a session.
+
+**Accounts are never merged on email.** Clerk links accounts that share an
+email, and has no documented way to turn this off. With Google as the only
+method this rarely matters, and our `users` table matches only on `sub`.
+
+### Sessions and revocation
+
+| Credential | Lifetime |
+| --- | --- |
+| Access token | 1 hour |
+| Refresh token | Rotates on every use. 30 days without use ends the session, and 90 days ends it regardless |
+| Reused refresh token | Revokes the whole session |
+| Reused one-time login code | Revokes the session that code created |
+| "Recent authentication" for renaming or deleting the account | Session signed in within the last 15 minutes |
+
+Every request looks the session up in Postgres, so revoking a session takes
+effect on the next request, on every instance. There is no cache to expire.
+
+**What stays valid after each event:**
+
+| Event | Sessions | Pending approvals | Provider connections | Saved plans |
+| --- | --- | --- | --- | --- |
+| Sign out (this device) | That session's access and refresh tokens stop working immediately. Other devices keep working | That session's are deleted | Unchanged | Unchanged |
+| Sign out everywhere | Every session stops working immediately | All deleted | Unchanged | Unchanged |
+| Refresh token reuse detected | That session stops working immediately. Other sessions are unaffected | That session's are deleted | Unchanged | Unchanged |
+| Account deleted | All stop working immediately | All deleted | Deleted, then revoked at each provider where supported | All deleted; the user's claims are released |
+| Provider disconnected | Unchanged | All deleted; replays in progress are rejected | That connection's tokens are deleted immediately, then revoked at the provider where supported | Deleted for calendar or tracker, kept for storage |
+| Access revoked at the provider's side | Unchanged | Unchanged until the next use | Stays usable only until the provider rejects it, which is at most the provider's access-token lifetime (Trello 1 hour, Google about 1 hour, Dropbox about 4 hours) if the provider does not reject it at once. The first rejected call marks the connection `reconnect_required` and deletes its tokens | Unchanged |
+
+Signing out of the product does not sign the browser out of Clerk. On a
+shared computer, the next person to sign in may be offered the previous
+user's Google session, as on any site using Google sign-in. GETTING_STARTED.md
+tells users on shared machines to sign out of Google in the browser too.
+
+### Provider connections
+
+Each user connects their own accounts. A shared developer account is never
+used: startup refuses to start if `TRELLO_TOKEN`, `TRELLO_LIST_ID`,
+`CALENDAR_TOKEN_FILE` or `DROPBOX_REFRESH_TOKEN` is set.
+
+1. **Connect.** An authenticated `POST /v1/connections/{provider}` creates a
+   `state` bound to the user and session, plus a PKCE pair, and returns the
+   provider's authorize URL.
+2. **Callback.** The callback lands on our HTTPS backend. It consumes `state`
+   once, and rejects it if it has expired, belongs to another provider, or
+   belongs to a session that has since been revoked. It rejects the
+   connection if the user granted narrower scopes than required. Otherwise it
+   exchanges the code, reads the account identity, and stores the tokens
+   encrypted.
+3. **Use.** Providers are built per request from the caller's connection.
+4. **Refresh.** When an access token is near expiry, the row is locked
+   (`SELECT … FOR UPDATE`) and re-read, in case another instance already
+   refreshed it. It is refreshed only if still needed, and every replacement
+   token is saved in the same transaction. This matters most for Trello,
+   whose refresh tokens can be used only once.
+5. **Reconnect.** A refresh rejected with `invalid_grant`, or a 401 from the
+   provider, marks the connection `reconnect_required` and deletes its tokens.
+   Operations then return 409 `reconnect_required` before calling any
+   provider, and the TUI offers Reconnect.
+
+| Provider | Flow | Scopes, and why they are the minimum | Refresh | Revoke |
+| --- | --- | --- | --- | --- |
+| Trello | OAuth 2.0 (3LO) at `auth.atlassian.com`, code + PKCE, confidential client | `read:board:trello offline_access`: the product only reads a list's cards, and `offline_access` gives the refresh token | 1-hour access token, 90-day refresh token that rotates and can be used once | `DELETE /1/tokens/{token}` if it works for 3LO tokens (to be confirmed in #112). Otherwise the user revokes the app at trello.com |
+| Google Calendar | Google web OAuth, code + PKCE, `access_type=offline` | `calendar.events` (the only scope Team 5's package accepts), plus `openid email` to show which account is connected; never the full `calendar` scope | Our own pre-refresh under the lock. Tokens Team 5's package refreshes mid-call are saved afterwards | `oauth2.googleapis.com/revoke` |
+| Dropbox | Dropbox OAuth, code + PKCE, `token_access_type=offline` | App Folder access with `files.content.read` and `files.content.write`: the service only writes and checks its own docs | About 4-hour access token; the refresh token does not rotate. The SDK is given no refresh token, so only our lock refreshes | `/2/auth/token/revoke` |
+
+**Known provider gaps** (from the research for #106, confirmed in each
+provider's spike):
+
+- Trello's 3LO is new (2026-09-15). Its docs disagree on the token URL and the
+  API host, and do not document `state` or 3LO token revocation.
+- While Google's consent screen is in "Testing", refresh tokens expire after
+  7 days. It must be switched to "In production" before launch.
+- An unverified Google app shows a warning screen and allows at most 100
+  users.
+
+### Token encryption
+
+- **Chosen: AES-256-GCM in the application** (`cryptography`'s `AESGCM`).
+  - Each value gets a random 12-byte nonce.
+  - The associated data is `user_id:provider:field`, so a ciphertext copied
+    into another user's row, another provider's row or the other token field
+    fails to decrypt.
+  - The key comes from `TOKEN_ENCRYPTION_KEYS` (`<version>:<base64 key>`,
+    current key first), held in Render's environment and never in the
+    database. Each row records its `key_version`.
+  - `scripts/rotate_token_key.py` re-encrypts every row under the current
+    key, after which the old key can be removed.
+- **What it protects against:** a database dump, a backup or anyone with SQL
+  access sees only ciphertext.
+- **What it does not protect against:** anyone who controls the running API
+  has both the key and the database.
+- **If the key is lost,** every stored token is unreadable and every user
+  must reconnect their providers. No product data is lost.
+- **Upgrade path: envelope encryption with a cloud KMS** (AWS KMS or GCP
+  KMS).
+  - How it works: the master key never leaves the KMS, and each row gets its
+    own data key encrypted by the KMS.
+  - What it adds: an audit log of every decryption, and the ability to cut
+    off access centrally.
+  - What it costs: a cloud account, IAM credentials on Render, a network call
+    per decryption, and the KMS as a new dependency.
+  - Worth doing when the service has real users beyond the course.
+- **Rejected:** Fernet (it has no associated data); HashiCorp Vault (another
+  service to run); `pgcrypto` (the key would travel in the SQL and could
+  reach query logs, next to the ciphertext); storing tokens in Clerk (it
+  mixes sign-in with provider connections, and Clerk has no Trello support);
+  Render's disk encryption alone (a dump or SQL access still sees plaintext).
+
+### Identity on every request
+
+- The acting user is `current_user`, taken from the session. No request
+  field names a user: `assignee` is removed, and the user's display name from
+  `users` is shown wherever `assignee` was.
+- Every store query filters by the caller's `user_id`.
+- Every provider is built from the caller's own connection.
+- An object that belongs to another user returns the same 404 as one that
+  does not exist, so a caller cannot tell the two apart.
+- **Issue-status** first finds the issue in the **caller's own** Trello
+  list. Only then does it read anyone's plans for that issue. Users who share
+  a list are treated as one team.
+- **Approvals** are rows bound to the user and the session that proposed
+  them. They are single-use, expire after 30 minutes, and are deleted on sign
+  out or disconnect.
+- **Replays** carry the connection IDs they ran with. A replay after any
+  connection changed is rejected.
+- **Abuse limits.** Each user can run one write operation at a time, and
+  bodies over 64 KiB are rejected. Postgres-backed rate limits are shared by
+  every instance: 20 sign-in requests per minute per IP, 120 API requests per
+  minute per user, and 20 writes per minute per user.
+
+### Request trace with identity
+
+One focus-day confirm, TUI to providers. Module names are those planned in
+#106 and are updated as each issue merges.
+
+1. **TUI.** The TUI sends `POST /v1/focus-day` with `Authorization: Bearer
+   fd_at_…` and `approval_id`. If the access token is about to expire, it
+   refreshes first.
+2. **API, before the handler.** The body-size limit and the per-user rate
+   limit run first (#117).
+3. **Identity.** `current_user` (`auth/dependencies.py`, #107) hashes the
+   token and loads a session that is not revoked and not expired, together
+   with its user. **Identity is verified here.**
+4. **Ownership.**
+   - The approval is consumed by `id` **and** the caller's `user_id`, in the
+     same transaction (#116).
+   - The connections are loaded by the caller's `user_id`
+     (`connections/service.py`, #111).
+   - **Permissions are checked here.** Nothing is looked up by a client-sent
+     user.
+5. **Secrets.** Provider tokens are decrypted only inside `ConnectionService`
+   (#111), refreshed under the lock if needed, and passed to the per-request
+   providers. They are never logged or returned.
+6. **Providers.** `list_issues` reads the caller's Trello list,
+   `create_events` writes to the caller's Google Calendar, and
+   `write_standup_doc` writes `/standup-<day>.md` in the caller's Dropbox App
+   Folder.
+7. **Records.** `save_plan` stores the plan under `user_id`, and the
+   security log records the actor, the action and the outcome.
+
+### Threat model
+
+Each row has a valid request as its control, so a test that rejected
+everything would fail.
+
+| # | Protected resource | Attacker action | Rule that must hold | Enforced by | Test (control) |
+| --- | --- | --- | --- | --- | --- |
+| 1 | A's pending approval | B confirms with A's `approval_id` | An approval is found only by `id` and the caller's `user_id`; anything else gets 404, with a body identical to a random ID's, and nothing is booked | Approval consume (#116) | Planned in #116 (control: A confirms A's own approval) |
+| 2 | B's plans | A asks issue-status about an issue on a list A cannot see | The issue must be found in the caller's own tracker before any plan is read; otherwise the response is the same as for a nonexistent issue | `issue_status.find_issue` with the caller's Trello connection (#109) | Planned in #109 (control: A and B share a list; A sees B's plan) |
+| 3 | Any user's plans and docs | A sends `assignee`, or B's identity, in a body | The acting user comes only from the session. `assignee` is rejected with 422 | Request models, `current_user` (#109) | Planned in #109 (control: a request without `assignee` books as A) |
+| 4 | A's account | Replaying an access token after sign-out | A revoked session gets 401 on the next request, on every instance | `current_user` session lookup (#107) | Planned in #107 (control: A's other session still works) |
+| 5 | A's account | A stolen refresh token is used after the real client has already refreshed | Reusing a rotated refresh token revokes the whole session | `/auth/refresh` (#107) | Planned in #107 (control: a normal rotation works) |
+| 6 | A's account | An intercepted one-time login code is replayed | A code works once. A second use gets 401 and revokes the session the first use created | `/auth/token` (#107) | Planned in #107 (control: the first exchange succeeds) |
+| 7 | A's account (login CSRF) | A forged or mismatched `state` at sign-in or connect | An unknown, expired, reused or other-provider `state` creates nothing | `/auth/callback`, connection callback (#107, #111) | Planned in #107 and #111 (control: the matching `state` succeeds) |
+| 8 | A's provider account | A connect callback completed after A signed out | A callback whose initiating session was revoked is rejected | Connection callback (#111) | Planned in #111 (control: a callback from a live session connects) |
+| 9 | A's data, with a stolen TUI token | Using A's stolen token | It works for at most 1 hour (access token). With the refresh token as well, it works until A uses "Sign out everywhere" or until reuse detection fires when both parties refresh. Provider tokens can never be extracted, and the rate limits bound use | Sessions (#107), rate limits (#117) | Planned in #107 (control: A's own refresh works) |
+| 10 | A's work | The provider connection is revoked at the provider | The next use marks the connection `reconnect_required` and calls nothing else. There is no fallback to any other account | `ConnectionService` (#111) | Planned in #111 (control: an active connection works) |
+| 11 | A's account | A loses a device or their sign-in method | Recovery is delegated to Google. A lost device is handled with "Sign out everywhere" from another device, or after signing in again | Sessions (#107), account (#110) | Planned in #107 (control: sign-out-all leaves B's sessions working) |
+| 12 | Every user's credentials | A database dump | Session tokens are SHA-256 hashes of 256-bit random values; provider tokens are AES-GCM ciphertext. Plans and display names in the dump are readable | Hashing (#107), encryption (#111) | Planned in #107 and #111 (control: the same rows still authenticate and decrypt in the app) |
+| 13 | A's provider tokens | A ciphertext is copied into the attacker's own row | Associated data binds each ciphertext to its user, provider and field, so decryption fails | `crypto.py` (#111) | Planned in #111 (control: an unmodified row decrypts) |
+| 14 | Availability, sign-in | Flooding or guessing at sign-in or the API | Postgres-backed per-IP and per-user limits shared across instances; a denied request changes nothing | `ratelimit.py` (#117) | Planned in #117 (control: requests under the limit succeed) |
+| 15 | Availability | An oversized body | Bodies over 64 KiB get 413 before parsing | Body-size middleware (#117) | Planned in #117 (control: 64 KiB is accepted) |
+| 16 | Every secret | Secrets leaking through logs or error bodies | No token, code, verifier, `state`, client secret, key, email or display name appears in a log record or response | Security log (#117), handlers | Planned in #117 and #119 (the leak-scan fixture over the whole suite) |
+| 17 | The TUI and docs | Markup in an issue title or an account label | Rendered as text: HTML pages escape values, the Markdown doc and the TUI show the text as it is | Callback pages (#117), `doc.py`, TUI | Planned in #117 (control: plain labels render) |
+| 18 | Every user's data | A developer credential left in the environment | Startup refuses to start, so the service never silently uses one account for everyone | Startup guard (#111) | Planned in #111 (control: startup without those variables succeeds) |
+| 19 | Any user's data, through the agent | The agent passes a user ID in a tool argument (Level 4.2) | The API ignores identity in bodies; the agent carries the user's own session | `current_user` | Level 4.2 |
+
+### Account lifecycle and data removal
+
+- **Account.** A stable internal ID (`users.id`), created at first sign-in
+  and linked to one Clerk `sub`. The display name can be changed only after a
+  recent sign-in (#110).
+- **Deletion** (`DELETE /v1/me`, after a recent sign-in), in this order:
+  1. Delete each provider connection, then revoke it at the provider.
+  2. In one transaction, delete the user's approvals, plans, remaining work,
+     progress log, sessions and the `users` row.
+  3. Delete the Clerk user. If that call fails, the local deletion still
+     stands, and a security event is logged so it can be retried by hand.
+- **What deletion does not remove:** events already in the user's own Google
+  Calendar and docs already in their own Dropbox. Those are theirs, in their
+  accounts.
+- **Recovery:**
+  - Sign-in recovery is Google's.
+  - Lost device: "Sign out everywhere" from another device.
+  - Every device lost: sign in on a new device, then "Sign out everywhere".
+  - Signing in after deleting the account creates a new, empty account.
+- **Data we keep.** Only what the scenarios need: plans with issue IDs,
+  titles, times and event IDs; remaining shares; the completion log; and the
+  connection metadata (account label, scopes, list ID). No issue bodies,
+  calendar contents or doc contents are stored.
+
 ## Known limitations and future work
 
 - The service cannot see the calendar; overlap avoidance depends on `busy`
@@ -560,7 +893,28 @@ faulty release created; they have to be removed by hand
   a run that failed before writing the doc, or two runs at the same time,
   can still book a day twice. A run record in storage (Team 3's
   alternative in 4.2) would close both gaps.
-- No caller authentication until Level 4 (F7).
+- No caller authentication until Level 4.1 lands (F7, [#106](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/106)).
+- **Clerk runs on its development instance.** A production instance needs a
+  domain we own, and `onrender.com` cannot hold Clerk's DNS records
+  ([Clerk: Deploy to production](https://clerk.com/docs/guides/development/deployment/production)).
+  The development instance shows a "Development mode" notice, uses Clerk's
+  shared Google credentials (so Google's consent screen names Clerk), may
+  limit the number of users, and is not meant for production. Moving to
+  production means buying a domain and changing `CLERK_ISSUER`,
+  `CLERK_CLIENT_ID` and `CLERK_CLIENT_SECRET`; no code changes.
+- **Linux without a keychain.** The TUI then keeps its session in memory
+  only, so the user signs in on each launch, unless they opt in to
+  `--store-token-in-file`, which any process running as that user can read.
+- **Signing out of the product does not sign the browser out of Google or
+  Clerk.** Users of shared computers must sign out of Google too.
+- **Trello revocation may be manual.** If Trello's token deletion does not
+  work for OAuth 2.0 tokens (#112), disconnecting deletes our copy and the
+  user revokes the app at trello.com.
+- **The Team 1 storage swap is single-account.** Team 1's package reads one
+  account from the environment, so per-user connections use Team 3's
+  package only (#114).
+- **The Google app is unverified,** so Google shows a warning screen and
+  allows at most 100 users.
 - **The free state database is temporary.** Render's free Postgres
   [expires 30 days after creation](https://render.com/docs/free), and is
   deleted after a further 14-day grace period unless it is upgraded to a
@@ -590,4 +944,4 @@ GitHub issue; the IDs F1 to F7 are used above.
 | F4 | Storage provider errors in `write_standup_doc` are `retryable: true`, since rewriting the doc is safe | `retryable` seems inconsistent with this row | Done |
 | F5 | A run without `replay` checks the doc path first (new step `check_doc`) and returns 412 `precondition_failed` if the doc exists | Cases to add: same request without `replay` | Done |
 | F6 | Report when `list_issues` returned the full 100 (`issues_truncated`), so dropped issues are visible | Cases to add: more than 100 issues | Done |
-| F7 | Caller authentication (Level 4) | Cases to add: no caller authentication | Planned |
+| F7 | Caller authentication (Level 4) | Cases to add: no caller authentication | In progress: [Level 4.1: Security](#level-41-security), #106 |
