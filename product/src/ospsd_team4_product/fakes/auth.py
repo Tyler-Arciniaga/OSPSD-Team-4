@@ -239,3 +239,19 @@ class InMemoryAuthStore:
             for row in list(self._sessions.values()):
                 if row.user_id == user_id:
                     self._revoke(row.id, now)
+
+    def delete_dead_rows(self, now: datetime, *, before: datetime) -> None:
+        with self._lock:
+            for row in list(self._sessions.values()):
+                revoked = row.revoked_at is not None and row.revoked_at <= before
+                expired = (
+                    row.refresh_expires_at <= before and row.access_expires_at <= before
+                )
+                if revoked or expired:
+                    del self._sessions[row.id]
+            for key, code in list(self._codes.items()):
+                guards = (
+                    code.session_id is not None and code.session_id in self._sessions
+                )
+                if code.code.expires_at <= now and not guards:
+                    del self._codes[key]

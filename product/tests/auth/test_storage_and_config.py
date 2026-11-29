@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from ospsd_team4_product.auth.config import load_auth_config
 from ospsd_team4_product.config import ConfigError
 from ospsd_team4_product.main import app
+from ospsd_team4_product.store import UNAVAILABLE, StoreError
 from tests.auth.conftest import Auth
 from tests.helpers import FAKE_AUTH_ENV
 from tests.test_focus_day import FAKES
@@ -78,6 +79,94 @@ def test_logs_hold_no_secret_even_on_failures(auth: Auth) -> None:
     auth.me("fd_at_" + "e" * 43)
     auth.callback(code="leaky-code-value", state="leaky-state-value")
     auth.secrets.update({"leaky-code-value", "leaky-state-value"})
+
+
+# A database outage
+
+
+def fail(auth: Auth, monkeypatch: pytest.MonkeyPatch, method: str) -> None:
+    """Make one store method fail as the database being down does."""
+
+    def unavailable(*_: object, **__: object) -> None:
+        raise StoreError(UNAVAILABLE, cause="OperationalError")
+
+    monkeypatch.setattr(auth.client.app.state.auth.store, method, unavailable)  # type: ignore[attr-defined]
+
+
+def assert_outage_logged_not_as_a_bug(
+    caplog: pytest.LogCaptureFixture, event: str
+) -> None:
+    messages = [record.getMessage() for record in caplog.records]
+    assert any(f'"event": "{event}"' in m and "OperationalError" in m for m in messages)
+    assert not any("unexpected_error" in m for m in messages)
+    assert all(record.exc_info is None for record in caplog.records)
+
+
+STORE_UNAVAILABLE = {
+    "error": {
+        "code": "internal_error",
+        "message": "The service is temporarily unavailable. Try again later.",
+    }
+}
+
+
+@pytest.mark.parametrize(
+    ("method", "call"),
+    [
+        ("authenticate", lambda auth, body: auth.me(body["access_token"])),
+        (
+            "rotate_refresh",
+            lambda auth, body: auth.refresh(body["refresh_token"]),
+        ),
+        (
+            "find_session",
+            lambda auth, body: auth.post("/auth/logout", body["access_token"]),
+        ),
+    ],
+    ids=["me", "refresh", "logout"],
+)
+def test_a_database_outage_is_a_500_not_a_logged_bug(
+    auth: Auth,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    method: str,
+    call: Any,
+) -> None:
+    body = auth.sign_in()
+    fail(auth, monkeypatch, method)
+
+    response = call(auth, body)
+
+    assert response.status_code == 500
+    assert response.json() == STORE_UNAVAILABLE
+    assert response.headers["cache-control"] == "no-store"
+    assert_outage_logged_not_as_a_bug(caplog, "store_unavailable")
+
+
+@pytest.mark.parametrize("method", ["create_auth_request", "consume_auth_request"])
+def test_a_database_outage_in_the_browser_is_a_page(
+    auth: Auth,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    method: str,
+) -> None:
+    tui = auth.tui()
+    started = auth.start(tui)
+    _, state = auth.clerk.approve(
+        started.headers["location"], sub="user_a", email="a@example.com"
+    )
+    fail(auth, monkeypatch, method)
+
+    if method == "create_auth_request":
+        response = auth.start(tui)
+    else:
+        response = auth.callback(code="x", state=state)
+
+    assert response.status_code == 503
+    assert response.headers["content-type"].startswith("text/html")
+    assert "temporarily unavailable" in response.text
+    assert "location" not in response.headers
+    assert_outage_logged_not_as_a_bug(caplog, "sign_in_unavailable")
 
 
 # Startup configuration

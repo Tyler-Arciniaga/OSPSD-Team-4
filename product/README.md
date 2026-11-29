@@ -171,7 +171,7 @@ exact commands.
 | `GET /auth/callback` | Browser: Clerk's redirect back. Redirects to the terminal's `redirect_uri` with a one-time `code` (60 seconds) and its `state` |
 | `POST /auth/token` | `{code, code_verifier, redirect_uri}` → `{access_token, access_expires_in, refresh_token, refresh_expires_in, user: {id, display_name}}`. Access tokens (`fd_at_…`) last 1 hour |
 | `POST /auth/refresh` | `{refresh_token}` → new tokens, same shape. The refresh token (`fd_rt_…`) rotates on every use; reusing an old one revokes the session. Sessions end after 30 days without a refresh, 90 days at most |
-| `POST /auth/logout`, `POST /auth/logout-all` | `Authorization: Bearer <access token>`. Revoke this session, or every session of the user. 204. Signing out this session is idempotent; signing out everywhere needs a valid (unexpired, unrevoked) session, so a revoked token cannot sign the user out elsewhere |
+| `POST /auth/logout`, `POST /auth/logout-all` | `Authorization: Bearer <access token>`. Revoke this session, or every session of the user. 204. Signing out this session is idempotent (for 7 days after the session ends; a sign-in then deletes ended sessions); signing out everywhere needs a valid (unexpired, unrevoked) session, so a revoked token cannot sign the user out elsewhere |
 | `GET /v1/me` | `Authorization: Bearer <access token>` → `{id, display_name}` |
 
 Sign-in errors and the 401 `unauthenticated` response are in
@@ -203,8 +203,8 @@ check against the app in process. The sign-in tests (`tests/auth/`) use a
 fake Clerk (a test RSA key, its JWKS and a token endpoint behind
 `httpx.MockTransport`) and run on both the in-memory and the Postgres store.
 
-The state store and multi-instance tests (`tests/test_store.py`,
-`tests/test_multi_instance.py`, the Postgres half of `tests/auth/`, and a
+The state store, migration and multi-instance tests (`tests/test_store.py`,
+`tests/test_schema.py`, `tests/test_multi_instance.py`, the Postgres half of `tests/auth/`, and a
 few in `tests/test_health.py`) also
 need a Postgres they can wipe. Without `TEST_STATE_DB_URL` they are
 skipped; CI always runs them. To run them locally, use a separate database

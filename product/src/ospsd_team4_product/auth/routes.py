@@ -1,12 +1,15 @@
 """The sign-in endpoints and `GET /v1/me` (#106 "Endpoints", #107).
 
 `/auth/start` and `/auth/callback` are browser pages: a 302 redirect, or a
-minimal HTML page for a problem (never a redirect to an unchecked address).
-The rest are JSON. Every credential problem is the one 401 `unauthenticated`
-response (dependencies.py).
+minimal HTML page for a problem (never a redirect to an unchecked address),
+including a database outage (503). The rest are JSON. Every credential
+problem is the one 401 `unauthenticated` response, and a database outage
+the 500 `internal_error` response (dependencies.py).
 """
 
 import html
+import json
+import logging
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request, Response
@@ -16,8 +19,15 @@ from pydantic import BaseModel, Field
 from ospsd_team4_product.auth.dependencies import bearer_token, current_user
 from ospsd_team4_product.auth.models import CurrentUser
 from ospsd_team4_product.auth.service import AuthService, SignInError, Tokens
+from ospsd_team4_product.store import StoreError
+
+logger = logging.getLogger("ospsd_team4_product.auth")
 
 router = APIRouter()
+
+UNAVAILABLE_PAGE = (
+    "Sign-in is temporarily unavailable. Try again from the terminal in a minute."
+)
 
 NO_STORE = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 # Long enough for any valid value; anything longer is rejected unread.
@@ -61,6 +71,16 @@ def _page(message: str, status_code: int = 400) -> HTMLResponse:
     return HTMLResponse(body, status_code=status_code, headers=NO_STORE)
 
 
+def _unavailable_page(exc: StoreError) -> HTMLResponse:
+    """The database could not be reached: a page, never JSON, in the browser."""
+    logger.error(
+        json.dumps(
+            {"event": "sign_in_unavailable", "cause": exc.cause or "store_error"}
+        )
+    )
+    return _page(UNAVAILABLE_PAGE, status_code=503)
+
+
 def _redirect(url: str) -> RedirectResponse:
     return RedirectResponse(url, status_code=302, headers=NO_STORE)
 
@@ -97,6 +117,8 @@ def auth_start(
         )
     except SignInError as exc:
         return _page(exc.page)
+    except StoreError as exc:
+        return _unavailable_page(exc)
     return _redirect(url)
 
 
@@ -114,6 +136,8 @@ def auth_callback(
         )
     except SignInError as exc:
         return _page(exc.page)
+    except StoreError as exc:
+        return _unavailable_page(exc)
     return _redirect(url)
 
 

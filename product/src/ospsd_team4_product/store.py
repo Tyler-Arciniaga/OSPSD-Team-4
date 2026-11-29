@@ -25,12 +25,12 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
-from typing import Protocol
+from typing import Any, LiteralString, Protocol
 
 import psycopg
 from psycopg_pool import ConnectionPool
 
-from ospsd_team4_product.auth.schema import SCHEMA as AUTH_SCHEMA
+from ospsd_team4_product.schema import MIGRATIONS
 
 # How long to wait for a connection, at startup and per operation, before
 # failing. Short, so an outage fails the request instead of hanging it.
@@ -162,53 +162,39 @@ class StateStore(Protocol):
     def close(self) -> None: ...
 
 
-# Run in one transaction at startup, holding an advisory lock so instances
-# starting together do not race to create the same tables.
-SCHEMA = """
-SELECT pg_advisory_xact_lock(hashtext('ospsd_team4_product.schema'));
+# Held while migrating, so instances starting together apply each migration
+# once. Released when the migrating transaction ends.
+_SCHEMA_LOCK = "SELECT pg_advisory_xact_lock(hashtext('ospsd_team4_product.schema'))"
 
-CREATE TABLE IF NOT EXISTS approved_plans (
-    assignee text NOT NULL,
-    day date NOT NULL,
-    saved_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (assignee, day)
-);
-
-CREATE TABLE IF NOT EXISTS plan_blocks (
-    assignee text NOT NULL,
-    day date NOT NULL,
-    position integer NOT NULL,
-    issue_id text NOT NULL,
-    title text NOT NULL,
-    start_at text NOT NULL,
-    end_at text NOT NULL,
-    event_id text NOT NULL,
-    PRIMARY KEY (assignee, day, position),
-    UNIQUE (assignee, day, issue_id),
-    FOREIGN KEY (assignee, day) REFERENCES approved_plans ON DELETE CASCADE
-);
-
-CREATE INDEX IF NOT EXISTS plan_blocks_issue_id ON plan_blocks (issue_id);
-
-CREATE TABLE IF NOT EXISTS remaining_work (
-    assignee text NOT NULL,
-    issue_id text NOT NULL,
-    remaining_percent integer NOT NULL
-        CHECK (remaining_percent BETWEEN 1 AND 100),
-    PRIMARY KEY (assignee, issue_id)
-);
-
-CREATE TABLE IF NOT EXISTS progress_log (
-    assignee text NOT NULL,
-    day date NOT NULL,
-    issue_id text NOT NULL,
-    remaining_percent integer NOT NULL
-        CHECK (remaining_percent BETWEEN 0 AND 100),
-    recorded_at timestamptz NOT NULL,
-    applied boolean NOT NULL DEFAULT false,
-    PRIMARY KEY (assignee, day, issue_id)
-);
+_MIGRATIONS_TABLE = """
+CREATE TABLE IF NOT EXISTS schema_migrations (
+    version integer PRIMARY KEY,
+    applied_at timestamptz NOT NULL DEFAULT now()
+)
 """
+
+
+def migrate(
+    conn: psycopg.Connection[Any],
+    migrations: Sequence[LiteralString] = MIGRATIONS,
+) -> None:
+    """Apply, in order, each migration (schema.py) the database has not had.
+
+    Runs in the caller's transaction under an advisory lock, so a failure
+    applies none of them and concurrent callers apply each one once. A
+    version the database has but `migrations` lacks (a newer release ran
+    there, then this one was rolled back to) is left alone.
+    """
+    conn.execute(_SCHEMA_LOCK)
+    conn.execute(_MIGRATIONS_TABLE)
+    applied = {row[0] for row in conn.execute("SELECT version FROM schema_migrations")}
+    for version, sql in enumerate(migrations, start=1):
+        if version not in applied:
+            conn.execute(sql)
+            conn.execute(
+                "INSERT INTO schema_migrations (version) VALUES (%s)", (version,)
+            )
+
 
 # Every connection reads and writes timestamps in UTC.
 _CONNECTION_OPTIONS = "-c TimeZone=UTC"
@@ -228,7 +214,7 @@ class PostgresStateStore:
         min_size: int = POOL_MIN_SIZE,
         max_size: int = POOL_MAX_SIZE,
     ) -> PostgresStateStore:
-        """Connect, create any missing tables, and open the pool.
+        """Connect, apply any missing migrations (schema.py), and open the pool.
 
         Raises StoreError if the database cannot be reached.
         """
@@ -238,8 +224,7 @@ class PostgresStateStore:
         }
         try:
             with psycopg.connect(url, **connection_kwargs) as conn:  # type: ignore[arg-type]
-                conn.execute(SCHEMA)
-                conn.execute(AUTH_SCHEMA)
+                migrate(conn)
         except psycopg.Error as exc:
             raise StoreError(UNAVAILABLE, cause=type(exc).__name__) from None
         pool = ConnectionPool(
