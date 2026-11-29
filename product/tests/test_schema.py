@@ -19,6 +19,8 @@ RELEASED = (
     "a5edecc4e0ddd9fc118e48db5340ed81670ef2ffb388e9e8cedddd0a67c9663c",
     # 2. sign-in tables (#107)
     "7fff6399a1b376be477186903d2f1f983da81e2ca6842dedb0bddb52497e7a68",
+    # 3. connection tables (#111)
+    "032fe0c90154d155cfff3d669e3fac5a91a35f39c5d75357b20946de534f94c7",
 )
 
 DAY = date(2026, 11, 30)

@@ -135,8 +135,50 @@ CREATE TABLE IF NOT EXISTS login_codes (
 );
 """
 
+# 3. Per-user provider connections (#111; connections/repository.py).
+#
+# `provider_connections` holds tokens only as ciphertext (`access_ct`,
+# `refresh_ct`, encrypted under key `key_version`); a row whose status is
+# `reconnect_required` has its ciphertext nulled. `connect_requests` holds
+# pending connects, found by `sha256(state)` and consumed once.
+_CONNECTION_TABLES = """
+CREATE TABLE provider_connections (
+    id uuid PRIMARY KEY,
+    user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    provider text NOT NULL
+        CHECK (provider IN ('trello', 'google_calendar', 'dropbox')),
+    status text NOT NULL CHECK (status IN ('active', 'reconnect_required')),
+    external_account_id text NOT NULL,
+    account_label text NOT NULL,
+    scopes text[] NOT NULL DEFAULT '{}',
+    settings jsonb NOT NULL DEFAULT '{}'::jsonb,
+    access_ct bytea,
+    refresh_ct bytea,
+    key_version integer,
+    access_expires_at timestamptz,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (user_id, provider),
+    CHECK (
+        status = 'reconnect_required'
+        OR (access_ct IS NOT NULL AND key_version IS NOT NULL)
+    )
+);
+
+CREATE TABLE connect_requests (
+    state_hash bytea PRIMARY KEY,
+    user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    session_id uuid NOT NULL,
+    provider text NOT NULL
+        CHECK (provider IN ('trello', 'google_calendar', 'dropbox')),
+    pkce_verifier text NOT NULL,
+    expires_at timestamptz NOT NULL
+);
+"""
+
 # Migration N is MIGRATIONS[N - 1]. Append only.
 MIGRATIONS: tuple[LiteralString, ...] = (
     _STATE_TABLES,
     _SIGN_IN_TABLES,
+    _CONNECTION_TABLES,
 )

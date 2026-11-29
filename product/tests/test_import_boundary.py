@@ -4,7 +4,8 @@
   reached only through the *_PROVIDER import paths, which config.py resolves
   with importlib and factories.py calls.
 - Partner contract types (calendar, storage, and the tracker's interface and
-  models) are known only to the adapters, the factories and the fakes. The
+  models) are known only to the adapters, the factories, the fakes and the
+  connector protocol (connections/connector.py), whose `build` returns them. The
   orchestrator, planner, doc and endpoint see StepError and plain values.
   The HW1 error model (`issue_tracker_contract.errors`) is shared by all.
 - The planner and doc renderer are pure: standard library only.
@@ -49,7 +50,7 @@ PARTNER_CONTRACTS = {
     "issue_tracker_contract.models",
 }
 # Modules (relative to the package) allowed to import partner contracts.
-CONTRACT_AWARE = ("adapters/", "fakes/", "factories.py")
+CONTRACT_AWARE = ("adapters/", "fakes/", "factories.py", "connections/connector.py")
 PURE = {"planner.py", "doc.py"}
 STDLIB_FOR_PURE = {"re", "collections", "dataclasses", "datetime", "typing", "zoneinfo"}
 

@@ -9,6 +9,9 @@ and an in-memory state store and sign-in store, selected with
 
 Used by tests and the disposable environment, so neither needs credentials.
 
+`fakes.connectors` has a fake connector per provider, each with an in-memory
+OAuth server (#111), selected by import path like the real connectors.
+
 `calendar_outage_on_second_create` is a calendar with a controlled failure whose
 purpose is to show the documented `create_events` error through a running service.
 """
