@@ -1,0 +1,245 @@
+/* Layout, and the Status screen's result view (#102). Colors are theme
+   variables, so they follow the theme and stay readable in light and dark. */
+
+#tabs {
+    height: 1;
+    padding: 0 1;
+    background: $panel;
+}
+
+#main {
+    height: 1fr;
+}
+
+#form {
+    width: 46;
+    padding: 0 1;
+    border-right: solid $panel-lighten-2;
+}
+
+#right {
+    width: 1fr;
+    padding: 0 1;
+}
+
+.line {
+    height: 1;
+    margin-top: 1;
+}
+
+.field-label {
+    width: 11;
+}
+
+.section {
+    margin-top: 1;
+    text-style: bold;
+}
+
+#form Input {
+    width: 1fr;
+}
+
+#window-start, #window-end, .busy-start, .busy-end {
+    max-width: 9;
+}
+
+.dash {
+    width: 3;
+    content-align: center middle;
+}
+
+#busy-rows, .busy-row {
+    height: auto;
+}
+
+.busy-row .line {
+    margin-top: 0;
+}
+
+.remove-busy {
+    margin-left: 1;
+}
+
+.field-error {
+    height: auto;
+    color: $error;
+}
+
+#add-busy, #submit {
+    margin-top: 1;
+}
+
+#unscheduled {
+    margin-top: 1;
+    color: $warning;
+}
+
+#results {
+    height: auto;
+    max-height: 14;
+    padding: 0 1;
+    border-top: solid $panel-lighten-2;
+}
+
+#loading {
+    height: 1;
+}
+
+#loading LoadingIndicator {
+    width: 6;
+    height: 1;
+}
+
+#messages.error {
+    color: $error;
+}
+
+#messages.ok {
+    color: $success;
+}
+
+/* Status screen (#102) */
+
+#ask {
+    height: auto;
+    padding: 0 1;
+    border-bottom: solid $panel-lighten-2;
+}
+
+#query-label {
+    width: 20;
+}
+
+#query {
+    width: 1fr;
+}
+
+#status-day-label {
+    width: 5;
+    margin-left: 2;
+}
+
+#status-day {
+    width: 12;
+}
+
+#ask .field-error {
+    padding-left: 20;
+}
+
+#answer {
+    height: 1fr;
+    padding: 0 1;
+}
+
+#status-loading {
+    height: 1;
+    margin-top: 1;
+}
+
+#status-loading LoadingIndicator {
+    width: 6;
+    height: 1;
+}
+
+#status-messages {
+    margin-top: 1;
+}
+
+#status-messages.error {
+    color: $error;
+}
+
+#matches-header {
+    margin-top: 1;
+    text-style: bold;
+}
+
+#matches {
+    height: auto;
+    max-height: 12;
+    margin-top: 1;
+}
+
+#result {
+    height: auto;
+    margin-top: 1;
+}
+
+#result.narrow {
+    layout: vertical;
+}
+
+#card {
+    width: 1fr;
+    max-width: 72;
+    height: auto;
+    padding: 0 1;
+    border: round $primary;
+}
+
+#result.narrow #card {
+    max-width: 100%;
+}
+
+#card-head {
+    height: auto;
+}
+
+#card-title {
+    width: 1fr;
+}
+
+#card-id {
+    width: auto;
+    color: $text-muted;
+}
+
+#badge {
+    width: auto;
+    margin: 1 0;
+    padding: 0 1;
+    text-style: bold;
+}
+
+.badge-scheduled {
+    color: $success;
+    background: $success 15%;
+}
+
+.badge-overdue {
+    color: $warning;
+    background: $warning 15%;
+}
+
+.badge-unscheduled, .badge-unplanned {
+    color: $text-muted;
+    background: $panel;
+}
+
+#callout {
+    margin-top: 1;
+    padding: 0 1;
+    color: $warning;
+    background: $warning 10%;
+    border-left: thick $warning;
+}
+
+#status-timeline {
+    width: auto;
+    height: auto;
+    margin-left: 2;
+    padding: 0 1;
+    border: round $panel-lighten-2;
+}
+
+#result.narrow #status-timeline {
+    margin-left: 0;
+    margin-top: 1;
+}
+
+#summary {
+    margin-top: 1;
+    color: $text-muted;
+}
