@@ -16,7 +16,8 @@
 #     calendar token file; the real providers with a placeholder token file
 #     but no Dropbox credentials (this also proves the tracker, Team 5 and
 #     Team 3 packages import and build inside the image); STATE_DB_URL
-#     unset, not a postgresql:// URL, or naming an unreachable database;
+#     unset, not a postgresql:// URL, or naming an unreachable database; no
+#     sign-in configuration (PUBLIC_BASE_URL and the Clerk variables);
 #   - with the in-memory providers (selected through the same variables)
 #     and a throwaway Postgres container as the state store, /healthz and
 #     /readyz answer, /readyz reports the commit, POST /v1/focus-day
@@ -48,20 +49,31 @@ PORT="${DISPOSABLE_PORT:-18100}"
 # Same major version as docker-compose.yml and CI.
 POSTGRES_IMAGE="postgres:17-alpine"
 
-FAKES=(
-  -e TRACKER_PROVIDER=ospsd_team4_product.fakes:InMemoryIssueProvider
-  -e CALENDAR_PROVIDER=ospsd_team4_product.fakes:InMemoryCalendarService
-  -e STORAGE_PROVIDER=ospsd_team4_product.fakes:InMemoryDocumentStorage
-)
-REAL=(
-  -e TRACKER_PROVIDER=team_4_issue_tracker_trello:TrelloIssueProvider
-  -e CALENDAR_PROVIDER=team5_calendar:create_calendar_service
-  -e STORAGE_PROVIDER=dropbox_client_impl:DropboxDocumentStorage
-)
 # Fake values. The checks below prove none of them is ever printed.
 FAKE_TRELLO_KEY="fake-disposable-trello-key-0000"
 FAKE_DROPBOX_KEY="fake-disposable-dropbox-key-0000"
 FAKE_DB_PASSWORD="fake-disposable-db-password-0000"
+FAKE_CLERK_SECRET="fake-disposable-clerk-secret-0000"
+
+# Sign-in configuration (startup requires it). Clerk is never contacted.
+SIGN_IN=(
+  -e PUBLIC_BASE_URL=http://127.0.0.1:8000
+  -e CLERK_ISSUER=https://fake-disposable.clerk.accounts.dev
+  -e CLERK_CLIENT_ID=fake-disposable-clerk-client
+  -e CLERK_CLIENT_SECRET="$FAKE_CLERK_SECRET"
+)
+FAKE_PROVIDERS=(
+  -e TRACKER_PROVIDER=ospsd_team4_product.fakes:InMemoryIssueProvider
+  -e CALENDAR_PROVIDER=ospsd_team4_product.fakes:InMemoryCalendarService
+  -e STORAGE_PROVIDER=ospsd_team4_product.fakes:InMemoryDocumentStorage
+)
+FAKES=("${FAKE_PROVIDERS[@]}" "${SIGN_IN[@]}")
+REAL=(
+  -e TRACKER_PROVIDER=team_4_issue_tracker_trello:TrelloIssueProvider
+  -e CALENDAR_PROVIDER=team5_calendar:create_calendar_service
+  -e STORAGE_PROVIDER=dropbox_client_impl:DropboxDocumentStorage
+  "${SIGN_IN[@]}"
+)
 STATE_DB_URL="postgresql://focus_day:${FAKE_DB_PASSWORD}@${DB_CONTAINER}:5432/focus_day"
 
 TOKEN_DIR="$(mktemp -d)"
@@ -121,7 +133,7 @@ expect_startup_failure() {
   grep -q "$expected" <<<"$output" && pass "${description}: names ${expected}" \
     || fail "${description}: does not name ${expected}"
   grep -qe "$FAKE_TRELLO_KEY" -e "$FAKE_DROPBOX_KEY" -e "fake-disposable-google-token" \
-    -e "$FAKE_DB_PASSWORD" <<<"$output" \
+    -e "$FAKE_DB_PASSWORD" -e "$FAKE_CLERK_SECRET" <<<"$output" \
     && fail "${description}: printed a configured value" \
     || pass "${description}: prints no configured value"
 }
@@ -143,6 +155,8 @@ expect_startup_failure "state database not Postgres" "STATE_DB_URL must be a pos
   "${FAKES[@]}" -e STATE_DB_URL="mysql://focus_day:${FAKE_DB_PASSWORD}@db/focus_day"
 expect_startup_failure "state database unreachable" "Cannot connect to state database" \
   "${FAKES[@]}" -e STATE_DB_URL="postgresql://focus_day:${FAKE_DB_PASSWORD}@127.0.0.1:1/focus_day"
+expect_startup_failure "no sign-in configuration" "Missing required configuration: PUBLIC_BASE_URL" \
+  "${FAKE_PROVIDERS[@]}" -e STATE_DB_URL=memory://
 
 echo "Starting a throwaway state database"
 docker network create "$NETWORK" >/dev/null
@@ -188,7 +202,7 @@ saved="$(docker exec "$DB_CONTAINER" psql -U focus_day -d focus_day -tAc \
   || fail "state database holds '${saved}' blocks for the plan"
 
 logs="$(docker logs "$CONTAINER" 2>&1)"
-grep -qe "$FAKE_TRELLO_KEY" -e "$FAKE_DB_PASSWORD" <<<"$logs" \
+grep -qe "$FAKE_TRELLO_KEY" -e "$FAKE_DB_PASSWORD" -e "$FAKE_CLERK_SECRET" <<<"$logs" \
   && fail "logs contain a credential" || pass "logs contain no credential"
 
 echo

@@ -13,7 +13,7 @@ storage is Team 3's Dropbox package, each chosen by configuration.
 | [docs/DESIGN.md](docs/DESIGN.md) | Architecture, a real request trace, decisions, failure modes |
 | [docs/ERRORS.md](docs/ERRORS.md) | Every error the service can return, and every startup error |
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | The release pipeline, Terraform and the one-time human setup |
-| [docs/evidence/](docs/evidence/) | Partner installs, the Dropbox round trip, a live focus-day run, a storage swap to Team 1's package, a controlled calendar failure, the TUI walkthrough |
+| [docs/evidence/](docs/evidence/) | Partner installs, the Dropbox round trip, a live focus-day run, a storage swap to Team 1's package, a controlled calendar failure, the TUI walkthrough, the Clerk setup |
 | [tui/README.md](tui/README.md) | `focus-day`, the terminal interface: getting started, screens, key bindings |
 
 This service is separate from the HW2 issue service at the repository root:
@@ -52,6 +52,10 @@ a log line naming the variable, never its value (see
 | `DEFAULT_MINUTES` | no, default `90` | Block length when a request has no `default_minutes` (1 to 1440) |
 | `DEFAULT_TIMEZONE` | no, default `America/New_York` | Used when a request has no `timezone` |
 | `GIT_SHA` | no | The commit `/readyz` reports (the image sets it) |
+| `PUBLIC_BASE_URL` | yes | This service's public URL, e.g. `https://<service>.onrender.com`. Must be `https://`, except `http://localhost` or `http://127.0.0.1` for local runs. Clerk redirects to `<PUBLIC_BASE_URL>/auth/callback` |
+| `CLERK_ISSUER` | yes | The Clerk instance's Frontend API URL, e.g. `https://<slug>.clerk.accounts.dev` (`https://` only). Must equal the ID token's `iss` ([evidence/clerk-setup.md](docs/evidence/clerk-setup.md)) |
+| `CLERK_CLIENT_ID` | yes | The Clerk OAuth application's client ID (the ID token's `aud`) |
+| `CLERK_CLIENT_SECRET` | yes | The Clerk OAuth application's client secret. A secret: never logged or printed |
 
 Provider values:
 
@@ -92,6 +96,11 @@ export TRACKER_PROVIDER=ospsd_team4_product.fakes:InMemoryIssueProvider
 export CALENDAR_PROVIDER=ospsd_team4_product.fakes:InMemoryCalendarService
 export STORAGE_PROVIDER=ospsd_team4_product.fakes:InMemoryDocumentStorage
 export STATE_DB_URL=memory://
+# Sign-in: placeholders start the service; signing in needs the real Clerk
+# values (docs/evidence/clerk-setup.md).
+export PUBLIC_BASE_URL=http://127.0.0.1:8000
+export CLERK_ISSUER=https://example.clerk.accounts.dev
+export CLERK_CLIENT_ID=placeholder CLERK_CLIENT_SECRET=placeholder
 uv run uvicorn ospsd_team4_product.main:app --port 8000
 ```
 
@@ -158,6 +167,16 @@ exact commands.
 | `GET /readyz` | Readiness: configuration loaded; reports the deployed commit |
 | `POST /v1/focus-day` | Plan and book a focus day; request, response and errors in [DESIGN.md](docs/DESIGN.md) and [ERRORS.md](docs/ERRORS.md) |
 | `GET /v1/issue-status` | Whether an issue is scheduled, how much is left, and whether its block passed with no report. Read-only; exactly one of `issue_id` and `title`, and an optional `day` ([DESIGN.md](docs/DESIGN.md#issue-status), [ERRORS.md](docs/ERRORS.md#get-v1issue-status)) |
+| `GET /auth/start` | Browser: begins "Continue with Google" through Clerk. Query: `redirect_uri=http://127.0.0.1:<port>/callback`, `state`, `code_challenge`, `code_challenge_method=S256` (the terminal's PKCE). Redirects to Clerk |
+| `GET /auth/callback` | Browser: Clerk's redirect back. Redirects to the terminal's `redirect_uri` with a one-time `code` (60 seconds) and its `state` |
+| `POST /auth/token` | `{code, code_verifier, redirect_uri}` → `{access_token, access_expires_in, refresh_token, refresh_expires_in, user: {id, display_name}}`. Access tokens (`fd_at_…`) last 1 hour |
+| `POST /auth/refresh` | `{refresh_token}` → new tokens, same shape. The refresh token (`fd_rt_…`) rotates on every use; reusing an old one revokes the session. Sessions end after 30 days without a refresh, 90 days at most |
+| `POST /auth/logout`, `POST /auth/logout-all` | `Authorization: Bearer <access token>`. Revoke this session, or every session of the user. 204. Signing out this session is idempotent; signing out everywhere needs a valid (unexpired, unrevoked) session, so a revoked token cannot sign the user out elsewhere |
+| `GET /v1/me` | `Authorization: Bearer <access token>` → `{id, display_name}` |
+
+Sign-in errors and the 401 `unauthenticated` response are in
+[ERRORS.md](docs/ERRORS.md#sign-in-errors). `/v1/focus-day` and
+`/v1/issue-status` do not require sign-in yet (#109).
 
 After the focus-day request above, with the fakes:
 
@@ -180,10 +199,13 @@ The tests use the fakes and need no credentials or network. They include
 the planner, every adapter error mapping, every focus-day failure and
 replay path (including `save_plan`), the startup configuration errors, the
 import boundary (`tests/test_import_boundary.py`) and the post-deploy smoke
-check against the app in process.
+check against the app in process. The sign-in tests (`tests/auth/`) use a
+fake Clerk (a test RSA key, its JWKS and a token endpoint behind
+`httpx.MockTransport`) and run on both the in-memory and the Postgres store.
 
 The state store and multi-instance tests (`tests/test_store.py`,
-`tests/test_multi_instance.py`, and a few in `tests/test_health.py`) also
+`tests/test_multi_instance.py`, the Postgres half of `tests/auth/`, and a
+few in `tests/test_health.py`) also
 need a Postgres they can wipe. Without `TEST_STATE_DB_URL` they are
 skipped; CI always runs them. To run them locally, use a separate database
 on the compose server:

@@ -9,6 +9,9 @@
   The HW1 error model (`issue_tracker_contract.errors`) is shared by all.
 - The planner and doc renderer are pure: standard library only.
 - Only store.py talks to the database; everything else uses StateStore.
+  The sign-in store (auth/store.py) is the one other module that does.
+- httpx is a provider SDK everywhere except auth/clerk.py, where it is this
+  service's own client for Clerk (#107).
 """
 
 import ast
@@ -75,9 +78,15 @@ def relative(path: Path) -> str:
     return path.relative_to(PACKAGE).as_posix()
 
 
+# The service's own HTTP client, for Clerk's token and JWKS endpoints.
+CLERK_CLIENT = "auth/clerk.py"
+CLERK_SDKS = {"httpx"}
+
+
 @pytest.mark.parametrize("path", modules(), ids=relative)
 def test_no_module_imports_an_implementation_or_sdk(path: Path) -> None:
-    assert imported_names(path) & (IMPLEMENTATIONS | SDKS) == set()
+    allowed = CLERK_SDKS if relative(path) == CLERK_CLIENT else set()
+    assert imported_names(path) & (IMPLEMENTATIONS | SDKS) - allowed == set()
 
 
 @pytest.mark.parametrize("path", modules(), ids=relative)
@@ -103,7 +112,7 @@ DATABASE_DRIVERS = {"psycopg", "psycopg_pool", "sqlite3"}
 
 @pytest.mark.parametrize("path", modules(), ids=relative)
 def test_only_the_store_knows_the_database(path: Path) -> None:
-    if relative(path) == "store.py":
+    if relative(path) in ("store.py", "auth/store.py"):
         return
     assert imported_names(path) & DATABASE_DRIVERS == set()
 
@@ -119,7 +128,7 @@ def test_importing_the_app_loads_no_implementation() -> None:
     """At runtime too: only configuration brings a provider in."""
     script = (
         "import sys, ospsd_team4_product.main\n"
-        f"loaded = sorted(m for m in sys.modules if m.split('.')[0] in {sorted(IMPLEMENTATIONS | SDKS)!r})\n"
+        f"loaded = sorted(m for m in sys.modules if m.split('.')[0] in {sorted(IMPLEMENTATIONS | SDKS - CLERK_SDKS)!r})\n"
         "print(','.join(loaded))\n"
     )
     result = subprocess.run(

@@ -28,6 +28,10 @@ dependencies = [
     # The shared state store (store.py). `binary` bundles libpq, which the
     # slim image lacks; `pool` keeps a few connections open per instance.
     "psycopg[binary,pool]>=3.3.9",
+    # Sign-in (auth/): PyJWT verifies Clerk's ID tokens against its JWKS, and
+    # httpx calls Clerk's token and JWKS endpoints.
+    "pyjwt[crypto]>=2.10",
+    "httpx>=0.28",
 ]
 
 [build-system]

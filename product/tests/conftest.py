@@ -17,7 +17,16 @@ from ospsd_team4_product.store import PostgresStateStore
 
 TEST_DB_VARIABLE = "TEST_STATE_DB_URL"
 REQUIRE_VARIABLE = "REQUIRE_POSTGRES_TESTS"
-TABLES = ("progress_log", "remaining_work", "plan_blocks", "approved_plans")
+TABLES = (
+    "progress_log",
+    "remaining_work",
+    "plan_blocks",
+    "approved_plans",
+    "login_codes",
+    "sessions",
+    "auth_requests",
+    "users",
+)
 
 
 def _test_db_url() -> str:
@@ -35,7 +44,8 @@ def postgres_url() -> str:
     url = _test_db_url()
     PostgresStateStore.connect(url, min_size=1, max_size=1).close()
     with psycopg.connect(url) as conn:
-        conn.execute(f"TRUNCATE {', '.join(TABLES)}")
+        # CASCADE: tables added later may reference users.
+        conn.execute(f"TRUNCATE {', '.join(TABLES)} CASCADE")
     return url
 
 
@@ -44,5 +54,5 @@ def empty_postgres_url() -> str:
     """A Postgres URL with none of the store's tables."""
     url = _test_db_url()
     with psycopg.connect(url) as conn:
-        conn.execute(f"DROP TABLE IF EXISTS {', '.join(TABLES)}")
+        conn.execute(f"DROP TABLE IF EXISTS {', '.join(TABLES)} CASCADE")
     return url

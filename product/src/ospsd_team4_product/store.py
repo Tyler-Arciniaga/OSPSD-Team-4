@@ -30,6 +30,8 @@ from typing import Protocol
 import psycopg
 from psycopg_pool import ConnectionPool
 
+from ospsd_team4_product.auth.schema import SCHEMA as AUTH_SCHEMA
+
 # How long to wait for a connection, at startup and per operation, before
 # failing. Short, so an outage fails the request instead of hanging it.
 CONNECT_TIMEOUT_SECONDS = 5
@@ -237,6 +239,7 @@ class PostgresStateStore:
         try:
             with psycopg.connect(url, **connection_kwargs) as conn:  # type: ignore[arg-type]
                 conn.execute(SCHEMA)
+                conn.execute(AUTH_SCHEMA)
         except psycopg.Error as exc:
             raise StoreError(UNAVAILABLE, cause=type(exc).__name__) from None
         pool = ConnectionPool(
@@ -256,6 +259,11 @@ class PostgresStateStore:
             pool.close()
             raise StoreError(UNAVAILABLE, cause=type(exc).__name__) from None
         return cls(pool)
+
+    @property
+    def pool(self) -> ConnectionPool:
+        """The connection pool, shared with the sign-in store (auth/store.py)."""
+        return self._pool
 
     def close(self) -> None:
         self._pool.close()

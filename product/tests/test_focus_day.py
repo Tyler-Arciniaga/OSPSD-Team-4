@@ -30,6 +30,7 @@ from ospsd_team4_product.fakes import (
 )
 from ospsd_team4_product.main import app
 from ospsd_team4_product.store import CalendarBlock, StoreError
+from tests.helpers import FAKE_AUTH_ENV
 
 FAKES = {
     "TRACKER_PROVIDER": "ospsd_team4_product.fakes:InMemoryIssueProvider",
@@ -39,7 +40,7 @@ FAKES = {
     "DEFAULT_WORKING_WINDOW": "09:00-17:00",
     "DEFAULT_MINUTES": "90",
     "STATE_DB_URL": "memory://",
-}
+} | FAKE_AUTH_ENV
 
 REQUEST: dict[str, Any] = {
     "assignee": "tyler",
