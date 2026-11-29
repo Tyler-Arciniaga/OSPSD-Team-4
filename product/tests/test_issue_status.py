@@ -260,7 +260,7 @@ def test_drafts_are_never_reported(service: StatusService) -> None:
         CalendarError(CalendarCode.PROVIDER_UNAVAILABLE, "down", retryable=True),
         on_call=2,
     )
-    draft = service.post(REQUEST).json()
+    draft = service.book(REQUEST).json()
     assert draft["failed_step"] == "create_events"
     assert list(draft["created"]) == ["card-c"]
 

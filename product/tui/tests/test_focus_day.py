@@ -9,8 +9,14 @@ import httpx
 from textual.pilot import Pilot
 from textual.widgets import Input
 
-from focus_day_tui.app import STOPPED_WAITING, WAITING_SUBMIT, FocusDayApp
-from tests.bodies import DAY, OK, PARTIAL, REPLAY_OK, ZONE
+from focus_day_tui.app import (
+    STOPPED_WAITING,
+    WAITING_BOOK,
+    FocusDayApp,
+)
+from focus_day_tui.messages import BOOK_HINT, PLAN_CHANGED, PROPOSAL_DROPPED, PROPOSED
+from tests.bodies import DAY, OK, PARTIAL, REPLAY_OK, ZONE, failed
+from tests.bodies import PROPOSED as PROPOSAL
 from tests.conftest import FakeApi, screen_of, settle, text
 
 MakeApp = Callable[..., FocusDayApp]
@@ -36,8 +42,24 @@ async def add_busy(pilot: Pilot[None], start: str, end: str) -> None:
 
 
 async def submit(pilot: Pilot[None]) -> None:
+    """Submit the form: the service proposes a plan."""
     await pilot.click("#submit")
     await settle(pilot)
+
+
+async def book(pilot: Pilot[None]) -> None:
+    """Press b: confirm the proposed plan."""
+    await pilot.press("b")
+    await settle(pilot)
+
+
+async def submit_and_book(pilot: Pilot[None]) -> None:
+    await submit(pilot)
+    await book(pilot)
+
+
+def bindings(app: FocusDayApp) -> set[str]:
+    return {b.binding.action for b in app.active_bindings.values()}
 
 
 # Inputs
@@ -55,6 +77,7 @@ async def test_form_defaults_to_today_and_the_system_zone(make_app: MakeApp) -> 
 async def test_remembered_fields_come_from_the_last_successful_run(
     make_app: MakeApp, api: FakeApi, state_dir: Path
 ) -> None:
+    api.reply(200, PROPOSAL)
     api.reply(200, OK)
     app = make_app()
     async with app.run_test(size=SIZE) as pilot:
@@ -67,6 +90,8 @@ async def test_remembered_fields_come_from_the_last_successful_run(
             timezone="Europe/Paris",
         )
         await submit(pilot)
+        assert not (state_dir / "preferences.json").exists()  # nothing booked yet
+        await book(pilot)
     saved = json.loads((state_dir / "preferences.json").read_text())
     assert saved == {
         "assignee": "tyler",
@@ -90,7 +115,7 @@ async def test_remembered_fields_come_from_the_last_successful_run(
 async def test_busy_rows_are_sent_as_iso_intervals_on_the_chosen_day(
     make_app: MakeApp, api: FakeApi
 ) -> None:
-    api.reply(200, OK)
+    api.reply(200, PROPOSAL)
     app = make_app()
     async with app.run_test(size=SIZE) as pilot:
         fill(app, assignee="tyler", window_start="09:00", window_end="17:00")
@@ -125,7 +150,7 @@ async def test_busy_rows_are_sent_as_iso_intervals_on_the_chosen_day(
 async def test_blank_window_and_minutes_are_left_to_the_service(
     make_app: MakeApp, api: FakeApi
 ) -> None:
-    api.reply(200, OK)
+    api.reply(200, PROPOSAL)
     app = make_app()
     async with app.run_test(size=SIZE) as pilot:
         fill(app, assignee="tyler")
@@ -197,15 +222,113 @@ async def test_busy_row_problems_are_shown_on_the_row(
 # Results
 
 
-async def test_a_successful_run_shows_steps_timeline_and_doc(
-    make_app: MakeApp, api: FakeApi
+async def test_a_proposal_is_shown_and_nothing_is_booked(
+    make_app: MakeApp, api: FakeApi, state_dir: Path
 ) -> None:
-    api.reply(200, OK)
+    api.reply(200, PROPOSAL)
     app = make_app()
     async with app.run_test(size=SIZE) as pilot:
         fill(app, assignee="tyler")
         await add_busy(pilot, "12:00", "13:00")
         await submit(pilot)
+        shown = text(app, "#timeline")
+        assert text(app, "#steps").splitlines() == [
+            "✓ Checked your request",
+            "✓ Check doc",
+            "✓ Read your issues (3)",
+            "✓ Planned your day",
+            "– Booked calendar blocks (once you book)",
+            "– Wrote standup doc (once you book)",
+            "– Saved plan (once you book)",
+        ]
+        assert "09:00 ▚▚ 09:00–10:30 fix auth bug  proposed" in shown
+        assert "12:00 ▒▒ 12:00–13:00  busy" in shown
+        assert "13:00 ▚▚ 13:00–14:30 fix flaky idempotency test  proposed" in shown
+        assert text(app, "#messages") == f"{PROPOSED}\n{BOOK_HINT}"
+        assert text(app, "#doc") == ""
+        assert "book" in bindings(app)
+    assert "confirm" not in api.posts[0]
+    assert not (state_dir / "preferences.json").exists()
+
+
+async def test_b_books_exactly_the_proposed_plan(
+    make_app: MakeApp, api: FakeApi
+) -> None:
+    api.reply(200, PROPOSAL)
+    api.reply(200, OK)
+    app = make_app()
+    async with app.run_test(size=SIZE) as pilot:
+        fill(app, assignee="tyler")
+        await submit_and_book(pilot)
+        assert "Your focus day is booked." in text(app, "#messages")
+        assert "book" not in bindings(app)
+    proposal, confirm = api.posts
+    assert confirm == proposal | {"confirm": True, "approved_plan": PROPOSAL["plan"]}
+
+
+async def test_a_changed_plan_is_shown_for_approval_again(
+    make_app: MakeApp, api: FakeApi
+) -> None:
+    """ERRORS.md: a 412 on `plan` carries the recomputed plan to review."""
+    newer = json.loads(json.dumps(OK["plan"]))
+    newer["blocks"] = newer["blocks"][:2]
+    api.reply(200, PROPOSAL)
+    api.reply(
+        412,
+        failed(
+            "plan",
+            "precondition_failed",
+            "The plan changed since you reviewed it",
+            plan=newer,
+        ),
+    )
+    api.reply(200, OK | {"plan": newer})
+    app = make_app()
+    async with app.run_test(size=SIZE) as pilot:
+        fill(app, assignee="tyler")
+        await submit_and_book(pilot)
+        messages = text(app, "#messages")
+        assert PLAN_CHANGED in messages
+        assert BOOK_HINT in messages
+        shown = text(app, "#timeline")
+        assert "10:30 ▚▚ 10:30–12:00 update deployment docs  proposed" in shown
+        assert "fix flaky idempotency test" not in shown
+        assert "book" in bindings(app)
+
+        await book(pilot)
+        assert "Your focus day is booked." in text(app, "#messages")
+    assert api.posts[2]["approved_plan"] == newer
+
+
+async def test_editing_the_form_drops_the_proposal(
+    make_app: MakeApp, api: FakeApi
+) -> None:
+    api.reply(200, PROPOSAL)
+    app = make_app()
+    async with app.run_test(size=SIZE) as pilot:
+        fill(app, assignee="tyler")
+        await submit(pilot)
+        fill(app, block_minutes="45")
+        await pilot.pause()
+        assert text(app, "#messages") == PROPOSAL_DROPPED
+        slots = text(app, "#timeline").splitlines()[:-1]  # all but the legend
+        assert not any("proposed" in line for line in slots)
+        assert "book" not in bindings(app)
+        await pilot.press("b")
+        await settle(pilot)
+    assert len(api.posts) == 1
+
+
+async def test_a_successful_run_shows_steps_timeline_and_doc(
+    make_app: MakeApp, api: FakeApi
+) -> None:
+    api.reply(200, PROPOSAL)
+    api.reply(200, OK)
+    app = make_app()
+    async with app.run_test(size=SIZE) as pilot:
+        fill(app, assignee="tyler")
+        await add_busy(pilot, "12:00", "13:00")
+        await submit_and_book(pilot)
         steps = text(app, "#steps")
         shown = text(app, "#timeline")
         assert steps.splitlines() == [
@@ -218,7 +341,7 @@ async def test_a_successful_run_shows_steps_timeline_and_doc(
         assert "10:30 ██ 10:30–12:00 update deployment docs  booked ✓" in shown
         assert "12:00 ▒▒ 12:00–13:00  busy" in shown
         assert "13:00 ██ 13:00–14:30 fix flaky idempotency test  booked ✓" in shown
-        assert "██ booked  ░░ failed  ·· skipped  ▒▒ busy" in shown
+        assert "▚▚ proposed  ██ booked  ░░ failed  ·· skipped  ▒▒ busy" in shown
         assert "Your focus day is booked." in text(app, "#messages")
         assert "/standups/2026-11-19/tyler.md" in text(app, "#doc")
 
@@ -231,11 +354,15 @@ async def test_unscheduled_issues_are_listed_with_the_reason(
 ) -> None:
     body = json.loads(json.dumps(OK))
     body["plan"]["unscheduled"] = [{"issue_id": "demo-4", "reason": "no_free_slot"}]
+    api.reply(200, PROPOSAL | {"plan": body["plan"]})
     api.reply(200, body)
     app = make_app()
     async with app.run_test(size=SIZE) as pilot:
         fill(app, assignee="tyler")
         await submit(pilot)
+        assert text(app, "#unscheduled") == "Not scheduled (no free slot): demo-4"
+        assert "1 issue(s) did not fit; see the list." in text(app, "#messages")
+        await book(pilot)
         assert text(app, "#unscheduled") == "Not scheduled (no free slot): demo-4"
         assert "✓ Read your issues (4)" in text(app, "#steps")
 
@@ -249,20 +376,24 @@ async def test_while_waiting_a_loading_message_shows_and_esc_stops_waiting(
         await release.wait()
         return httpx.Response(200, json=OK)
 
+    api.reply(200, PROPOSAL)
     api.responses.append(slow)
     app = make_app()
     async with app.run_test(size=SIZE) as pilot:
         fill(app, assignee="tyler")
-        await pilot.click("#submit")
+        await submit(pilot)
+        await pilot.press("b")
         await pilot.pause()
         assert screen_of(app).query_one("#loading").display
-        assert text(app, "#loading-text") == WAITING_SUBMIT
-        assert "Planning and booking your focus blocks…" == WAITING_SUBMIT
+        assert text(app, "#loading-text") == WAITING_BOOK
+        assert "book" not in bindings(app)
 
         await pilot.press("escape")
         await pilot.pause()
         assert not screen_of(app).query_one("#loading").display
         assert text(app, "#messages") == STOPPED_WAITING
+        # The confirm may still book, so the same plan is not offered again.
+        assert "book" not in bindings(app)
         release.set()
 
 
@@ -289,11 +420,12 @@ async def test_q_quits_while_waiting(make_app: MakeApp, api: FakeApi) -> None:
 async def test_a_partial_run_shows_what_was_booked_failed_and_skipped(
     make_app: MakeApp, api: FakeApi, state_dir: Path
 ) -> None:
+    api.reply(200, PROPOSAL)
     api.reply(502, PARTIAL)
     app = make_app()
     async with app.run_test(size=SIZE) as pilot:
         fill(app, assignee="tyler")
-        await submit(pilot)
+        await submit_and_book(pilot)
         shown = text(app, "#timeline")
         assert "09:00 ██ 09:00–10:30 fix auth bug  booked ✓" in shown
         assert "10:30 ░░ 10:30–12:00 update deployment docs  failed ✗" in shown
@@ -305,24 +437,26 @@ async def test_a_partial_run_shows_what_was_booked_failed_and_skipped(
             "– Wrote standup doc (skipped)",
         ]
         assert "Press r to finish booking." in text(app, "#messages")
-        bindings = {b.binding.action for b in app.active_bindings.values()}
-        assert "retry" in bindings
+        assert "retry" in bindings(app)
+        assert "book" not in bindings(app)
 
     saved = json.loads((state_dir / "last-focus-day.json").read_text())
     assert saved["plan"] == PARTIAL["plan"]
     assert saved["created"] == PARTIAL["created"]
-    assert saved["request"]["assignee"] == "tyler"
+    # The request as proposed: Retry adds `confirm` and `replay` itself.
+    assert saved["request"] == api.posts[0]
 
 
 async def test_retry_replays_the_saved_run_and_then_deletes_it(
     make_app: MakeApp, api: FakeApi, state_dir: Path
 ) -> None:
+    api.reply(200, PROPOSAL)
     api.reply(502, PARTIAL)
     api.reply(200, REPLAY_OK)
     app = make_app()
     async with app.run_test(size=SIZE) as pilot:
         fill(app, assignee="tyler")
-        await submit(pilot)
+        await submit_and_book(pilot)
         await pilot.press("r")
         await settle(pilot)
         assert "Your focus day is booked." in text(app, "#messages")
@@ -334,9 +468,10 @@ async def test_retry_replays_the_saved_run_and_then_deletes_it(
         await pilot.pause()
         assert text(app, "#messages") == "Nothing to retry."
 
-    first, retry = api.posts
+    first, _, retry = api.posts
     assert retry == {
         **first,
+        "confirm": True,
         "replay": {"plan": PARTIAL["plan"], "created": PARTIAL["created"]},
     }
     assert not (state_dir / "last-focus-day.json").exists()
@@ -345,11 +480,12 @@ async def test_retry_replays_the_saved_run_and_then_deletes_it(
 async def test_retry_works_after_the_app_is_reopened(
     make_app: MakeApp, api: FakeApi, state_dir: Path
 ) -> None:
+    api.reply(200, PROPOSAL)
     api.reply(502, PARTIAL)
     app = make_app()
     async with app.run_test(size=SIZE) as pilot:
         fill(app, assignee="tyler")
-        await submit(pilot)
+        await submit_and_book(pilot)
     first = api.posts[0]
 
     api.reply(200, REPLAY_OK)
@@ -360,8 +496,9 @@ async def test_retry_works_after_the_app_is_reopened(
         await pilot.press("r")
         await settle(pilot)
         assert "Your focus day is booked." in text(reopened, "#messages")
-    assert api.posts[1] == {
+    assert api.posts[2] == {
         **first,
+        "confirm": True,
         "replay": {"plan": PARTIAL["plan"], "created": PARTIAL["created"]},
     }
     assert not (state_dir / "last-focus-day.json").exists()
@@ -370,18 +507,23 @@ async def test_retry_works_after_the_app_is_reopened(
 async def test_a_successful_new_run_deletes_the_saved_run(
     make_app: MakeApp, api: FakeApi, state_dir: Path
 ) -> None:
+    api.reply(200, PROPOSAL)
     api.reply(502, PARTIAL)
+    api.reply(200, PROPOSAL)
     api.reply(200, OK)
     app = make_app()
     async with app.run_test(size=SIZE) as pilot:
         fill(app, assignee="tyler")
-        await submit(pilot)
+        await submit_and_book(pilot)
         assert (state_dir / "last-focus-day.json").exists()
         await submit(pilot)
+        # A proposal books nothing, so the saved run is kept until a booking.
+        assert (state_dir / "last-focus-day.json").exists()
+        assert "retry" in bindings(app)
+        await book(pilot)
         assert "Your focus day is booked." in text(app, "#messages")
-        bindings = {b.binding.action for b in app.active_bindings.values()}
-        assert "retry" not in bindings
-    assert "replay" not in api.posts[1]
+        assert "retry" not in bindings(app)
+    assert "replay" not in api.posts[3]
     assert not (state_dir / "last-focus-day.json").exists()
 
 
@@ -391,8 +533,7 @@ async def test_with_nothing_saved_retry_is_hidden_and_r_says_so(
     app = make_app()
     async with app.run_test(size=SIZE) as pilot:
         await settle(pilot)
-        bindings = {b.binding.action for b in app.active_bindings.values()}
-        assert "retry" not in bindings
+        assert "retry" not in bindings(app)
         await pilot.press("r")
         await pilot.pause()
         assert text(app, "#messages") == "Nothing to retry."
@@ -404,12 +545,13 @@ async def test_a_retry_that_fails_again_keeps_the_newer_run(
 ) -> None:
     again = json.loads(json.dumps(PARTIAL))
     again["created"]["6afbc54ac1bb3fbab0aa7860"] = "fake-event-2"
+    api.reply(200, PROPOSAL)
     api.reply(502, PARTIAL)
     api.reply(502, again)
     app = make_app()
     async with app.run_test(size=SIZE) as pilot:
         fill(app, assignee="tyler")
-        await submit(pilot)
+        await submit_and_book(pilot)
         await pilot.press("r")
         await settle(pilot)
         assert "Press r to finish booking." in text(app, "#messages")

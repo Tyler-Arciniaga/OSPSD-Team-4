@@ -1,9 +1,9 @@
 # focus-day TUI
 
 `focus-day` is the terminal interface to the [product service](../README.md).
-You fill in a form, it plans your focus blocks around your busy times, books
-them in your calendar and writes a standup doc, and it shows the result on a
-day timeline.
+You fill in a form and it proposes focus blocks around your busy times on a
+day timeline. Once you approve that plan, it books the blocks in your
+calendar and writes a standup doc.
 
 It talks to the product API over HTTP only. Every product decision (what to
 plan, book or retry) stays in the API; the TUI turns your input into the
@@ -91,15 +91,24 @@ code 2 before the screen opens.
 7. Press **Submit** (or `Enter` in any field).
 
 The timeline on the right shows your window and busy times while you type.
-While the request runs, the bottom panel says
-`Planning and booking your focus blocks…`; press `Esc` to stop waiting or
-`q` to quit.
+While the request runs, the bottom panel says `Planning your focus blocks…`;
+press `Esc` to stop waiting or `q` to quit.
 
-When it finishes:
+Submit only proposes a plan: nothing is booked yet. The timeline shows each
+proposed block (`▚▚`) and the panel says
+`Press b to book these blocks, or change the form and submit again.`
+Press `b` to book exactly that plan (the API's propose-then-confirm, see
+[ERRORS.md](../docs/ERRORS.md#propose-and-confirm)). Changing any field
+drops the proposal, so you never book a plan for a form you have since
+edited; submit again to see the new one. If the issues changed between the
+two steps, the API refuses to book, and the TUI shows the new plan for you
+to book with `b` instead.
+
+When the booking finishes:
 
 - The **timeline** shows each booked block with its time and issue title.
-  The legend explains the marks: `██` booked, `░░` failed, `··` skipped,
-  `▒▒` busy.
+  The legend explains the marks: `▚▚` proposed, `██` booked, `░░` failed,
+  `··` skipped, `▒▒` busy.
 - Issues that did not fit are listed under the timeline as
   `Not scheduled (no free slot)`.
 - The **step list** shows ✓ done, ✗ failed (with why), or – skipped for
@@ -129,7 +138,7 @@ export CALENDAR_PROVIDER=ospsd_team4_product.fakes:calendar_outage_on_second_cre
 uv run uvicorn ospsd_team4_product.main:app --port 8000
 ```
 
-Submit, then press `r`. The run is recorded in
+Submit, press `b`, then press `r`. The run is recorded in
 [docs/evidence/tui-walkthrough.md](../docs/evidence/tui-walkthrough.md).
 
 ### 6. Ask about an issue (Status)
@@ -181,13 +190,14 @@ matches.
 | `f` | Go to the Focus day form | always |
 | `s` | Go to Status (or back to its box) | always |
 | `Enter` | Submit / ask / pick a match | in a form field or the match list |
+| `b` | Book: approve and book the proposed plan | a plan is proposed |
 | `r` | Retry: finish the last run that stopped partway | a run is saved |
-| `c` | Copy the standup doc path | after a successful run |
+| `c` | Copy the standup doc path | after a successful booking |
 | `Esc` | Stop waiting / leave a text field so single-key shortcuts work / from the match list back to the box | always |
 | `q` | Quit | outside a text field |
 | `Tab` / `Shift+Tab` | Next / previous field | always |
 
-`f`, `s`, `r`, `c` and `q` type into a text field when one is focused; press
+`f`, `s`, `b`, `r`, `c` and `q` type into a text field when one is focused; press
 `Esc` first. The footer always lists the keys that work right now.
 
 ## What it saves
@@ -196,8 +206,8 @@ In `~/.focus-day/` (or `$FOCUS_DAY_STATE_DIR`):
 
 | File | Contents | When |
 | --- | --- | --- |
-| `preferences.json` | assignee, window, block minutes, time zone | after each successful run; used as the form's defaults next time |
-| `last-focus-day.json` | the request, `plan` and `created` of a run that stopped partway | after a run fails at booking or the doc; deleted after any successful run |
+| `preferences.json` | assignee, window, block minutes, time zone | after each successful booking; used as the form's defaults next time |
+| `last-focus-day.json` | the request, `plan` and `created` of a run that stopped partway | after a run fails at booking or the doc; deleted after any successful booking (a proposal keeps it) |
 
 Both are conveniences on your machine; deleting them is safe.
 

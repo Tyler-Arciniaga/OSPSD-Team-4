@@ -54,10 +54,11 @@ class Plan:
 
 @dataclass(frozen=True)
 class FocusDayResult:
-    """A documented focus-day body: success (200) or a step failure."""
+    """A documented focus-day body: a proposal or a booking (200), or a step
+    failure."""
 
     http_status: int
-    status: str  # ok, partial or failed
+    status: str  # proposed, ok, partial or failed
     steps: tuple[Step, ...]
     plan: Plan | None
     created: dict[str, str]
@@ -65,6 +66,20 @@ class FocusDayResult:
     failed_step: str | None
     error: ApiError | None
     trace_id: str | None = None
+
+    @property
+    def proposes(self) -> bool:
+        """Whether `plan` waits for approval: a proposal, or the recomputed
+        plan of a confirm refused because the plan changed (ERRORS.md, 412 on
+        `plan`). Nothing of it is booked."""
+        if self.status == "proposed":
+            return True
+        return (
+            self.plan is not None
+            and self.failed_step == "plan"
+            and self.error is not None
+            and self.error.code == "precondition_failed"
+        )
 
 
 FailureKind = Literal["error", "unreachable", "timeout", "unexpected"]
@@ -183,7 +198,8 @@ def parse_focus_day(
                 )
             raise _Unexpected
         status = _str(data.get("status"))
-        if (http_status == 200) != (status == "ok") or status not in (
+        if (http_status == 200) != (status in ("proposed", "ok")) or status not in (
+            "proposed",
             "ok",
             "partial",
             "failed",
@@ -197,15 +213,18 @@ def parse_focus_day(
             )
             for item in _list(data.get("steps"))
         )
-        created = {
-            _str(key): _str(value) for key, value in _dict(data.get("created")).items()
-        }
+        # A proposal has no `created` or `doc`: nothing was booked.
+        proposed = status == "proposed"
+        raw_created = data.get("created", {}) if proposed else data.get("created")
+        created = {_str(key): _str(value) for key, value in _dict(raw_created).items()}
         plan = None if data.get("plan") is None else parse_plan(data["plan"])
         doc = data.get("doc")
         error = None if data.get("error") is None else parse_error(data["error"])
+        if proposed and (plan is None or created or doc is not None):
+            raise _Unexpected
         if status == "ok" and doc is None:
             raise _Unexpected
-        if status != "ok" and error is None:
+        if status in ("partial", "failed") and error is None:
             raise _Unexpected
         return FocusDayResult(
             http_status=http_status,
@@ -374,6 +393,7 @@ class ApiClient:
         )
 
     async def focus_day(self, body: dict[str, Any]) -> FocusDayResult | RequestFailure:
+        """Propose (no `confirm`), confirm, or replay: the body decides."""
         sent = await self._send("POST", "/v1/focus-day", body)
         if isinstance(sent, RequestFailure):
             return sent

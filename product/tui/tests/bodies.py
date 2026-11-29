@@ -1,6 +1,8 @@
 """Response bodies copied from the product's documentation.
 
 - OK: product/docs/DESIGN.md, 4.1 step 5 (the live run's 200 response).
+- PROPOSED: product/docs/ERRORS.md, "Propose and confirm": the 200 body
+  without `confirm`, for the same plan as OK (#90).
 - PARTIAL and REPLAY_OK: product/docs/evidence/calendar-failure.md, the
   controlled outage on block 2 of 3 and its replay (the ERRORS.md example).
 - Error bodies: product/docs/ERRORS.md, with the code, step and flags each
@@ -50,6 +52,21 @@ OK: dict[str, Any] = {
     },
     "doc": {"path": "/standups/2026-11-19/tyler.md", "id": "id:oinkehfsr60AAAAAAAAADA"},
     "failed_step": None,
+}
+
+PROPOSED: dict[str, Any] = {
+    "status": "proposed",
+    "steps": [
+        {"name": "validate", "status": "ok", "error": None},
+        {"name": "check_doc", "status": "ok", "error": None},
+        {"name": "list_issues", "status": "ok", "error": None},
+        {"name": "plan", "status": "ok", "error": None},
+        {"name": "create_events", "status": "skipped", "error": None},
+        {"name": "write_standup_doc", "status": "skipped", "error": None},
+        {"name": "save_plan", "status": "skipped", "error": None},
+    ],
+    "plan": OK["plan"],
+    "issues_truncated": False,
 }
 
 CALENDAR_OUTAGE = {

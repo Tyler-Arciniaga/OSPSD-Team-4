@@ -4,9 +4,10 @@
 liveness checks nothing, readiness reports that startup configuration was
 validated and which commit is running.
 
-`POST /v1/focus-day` runs the focus-day operation (orchestrator.py) and
-`GET /v1/issue-status` the issue-status one (issue_status.py). Their error
-bodies, including those for a malformed request, are described in
+`POST /v1/focus-day` runs the focus-day operation (orchestrator.py): without
+`confirm` it proposes a plan, with `confirm: true` it books the approved
+one. `GET /v1/issue-status` runs the issue-status one (issue_status.py).
+Their error bodies, including those for a malformed request, are described in
 product/docs/ERRORS.md.
 """
 
@@ -41,6 +42,7 @@ from ospsd_team4_product.issue_status import IssueStatus, invalid_query
 from ospsd_team4_product.models import (
     FocusDayErrorBody,
     FocusDayErrorResponse,
+    FocusDayProposal,
     FocusDayRequest,
     FocusDayResponse,
     IssueStatusErrorResponse,
@@ -169,10 +171,14 @@ _ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
 }
 
 
-@app.post("/v1/focus-day", response_model=FocusDayResponse, responses=_ERROR_RESPONSES)
+@app.post(
+    "/v1/focus-day",
+    response_model=FocusDayProposal | FocusDayResponse,
+    responses=_ERROR_RESPONSES,
+)
 def focus_day(body: FocusDayRequest, request: Request) -> JSONResponse:
-    """List issues, plan focus blocks, book them, write the standup doc, and
-    save the plan."""
+    """Propose a day of focus blocks, or, with `confirm: true` and the
+    approved plan, book them, write the standup doc, and save the plan."""
     operation: FocusDay = request.app.state.focus_day
     outcome = operation.run(body)
     _log_failure(outcome)

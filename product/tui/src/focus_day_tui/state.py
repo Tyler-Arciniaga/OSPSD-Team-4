@@ -1,10 +1,11 @@
 """What the TUI keeps between runs, in `~/.focus-day/` (or `FOCUS_DAY_STATE_DIR`).
 
 - `preferences.json`: assignee, working window, block minutes and time zone
-  from the last successful run, used as the form's defaults.
+  from the last successful booking, used as the form's defaults.
 - `last-focus-day.json`: the request, `plan` and `created` of the last run
   that failed partway, so Retry can send them back as `replay`, even after
-  the app was closed. Deleted after any successful run.
+  the app was closed. Deleted after any successful booking (a proposal
+  books nothing, so it keeps the file).
 
 These are conveniences for one person on one machine. A missing or unreadable
 file is treated as empty; the API holds no state that depends on them.
@@ -58,8 +59,17 @@ class LastRun:
     created: dict[str, str]
 
     def replay_request(self) -> dict[str, Any]:
-        """The original request with `replay` built from this run."""
-        body = {key: value for key, value in self.request.items() if key != "replay"}
+        """The original request, confirmed, with `replay` built from this run.
+
+        A replay needs `confirm: true` and no `approved_plan`: the replayed
+        plan is the approved one (product/docs/ERRORS.md, #90).
+        """
+        body = {
+            key: value
+            for key, value in self.request.items()
+            if key not in ("replay", "confirm", "approved_plan")
+        }
+        body["confirm"] = True
         body["replay"] = {"plan": self.plan, "created": self.created}
         return body
 

@@ -1,5 +1,8 @@
 """The Textual app: the Focus day screen, and the Status screen next to it.
 
+Submit asks the service to propose a plan, which books nothing; `b` books
+that exact plan by confirming it (`confirm` and `approved_plan`, #90).
+
 Every HTTP call runs in a Textual worker, so the screen stays responsive
 (`Esc` stops waiting, `q` quits) while the API works. The screen converts
 the form into the API's request shape and shows what comes back; it never
@@ -10,7 +13,7 @@ switching back keeps the form as it was. Progress is added when its
 endpoint lands.
 """
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import date, time
 from pathlib import Path
 from typing import Any, ClassVar, cast
@@ -26,7 +29,13 @@ from textual.screen import Screen
 from textual.widgets import Button, Footer, Input, Label, LoadingIndicator, Static
 
 from focus_day_tui import timeline
-from focus_day_tui.client import ApiClient, FocusDayResult, RequestFailure, plan_or_none
+from focus_day_tui.client import (
+    ApiClient,
+    FocusDayResult,
+    Plan,
+    RequestFailure,
+    plan_or_none,
+)
 from focus_day_tui.form import (
     BusyRow,
     FormValues,
@@ -37,8 +46,11 @@ from focus_day_tui.form import (
     parse_zone,
 )
 from focus_day_tui.messages import (
+    BOOK_HINT,
     FIX_AND_SUBMIT,
     NOTHING_TO_RETRY,
+    PROPOSAL_DROPPED,
+    PROPOSED,
     RETRY_HINT,
     error_lines,
     failure_lines,
@@ -53,12 +65,27 @@ DEFAULT_API_URL = "http://localhost:8000"
 DEFAULT_TIMEOUT = 60.0
 STATUS_SCREEN = "status"
 
-WAITING_SUBMIT = "Planning and booking your focus blocks…"
+WAITING_PROPOSE = "Planning your focus blocks…"
+WAITING_BOOK = "Booking your focus blocks…"
 WAITING_RETRY = "Finishing your bookings…"
+# Request fields that say what to do with the plan, not what to plan.
+CONFIRM_FIELDS = ("confirm", "approved_plan", "replay")
 STOPPED_WAITING = (
     "Stopped waiting. The service may still finish: "
     "check your calendar before submitting again."
 )
+
+
+@dataclass(frozen=True)
+class Proposal:
+    """A plan shown for approval, and the request that produced it."""
+
+    request: dict[str, Any]
+    plan: Plan
+
+    def confirm_request(self) -> dict[str, Any]:
+        """The same request, booking exactly this plan, sent back as received."""
+        return self.request | {"confirm": True, "approved_plan": self.plan.raw}
 
 
 class BusyRowWidget(Vertical):
@@ -90,6 +117,7 @@ class BusyRowWidget(Vertical):
 
 class FocusDayScreen(Screen[None]):
     BINDINGS: ClassVar[list[BindingType]] = [
+        Binding("b", "book", "Book"),
         Binding("r", "retry", "Retry"),
         # Reached only when Retry is unavailable (check_action hides it).
         Binding("r", "nothing_to_retry", show=False),
@@ -102,6 +130,7 @@ class FocusDayScreen(Screen[None]):
         super().__init__()
         self.loading_text: str | None = None
         self.last_run: LastRun | None = None
+        self.proposal: Proposal | None = None
         self.doc_path: str | None = None
         self.requested = False
         # Blocks of the last result, and the day/zone they were drawn for.
@@ -220,7 +249,18 @@ class FocusDayScreen(Screen[None]):
 
     @on(Input.Changed)
     def _form_changed(self) -> None:
+        self.drop_proposal()
         self.refresh_timeline()
+
+    def drop_proposal(self) -> None:
+        """Forget the proposal once the form no longer says what it planned."""
+        if self.proposal is None:
+            return
+        self.proposal = None
+        self.result_items = []
+        self.query_one("#unscheduled", Static).update("")
+        self.show_messages([PROPOSAL_DROPPED])
+        self.refresh_bindings()
 
     @on(Button.Pressed, "#add-busy")
     async def add_busy_row(self) -> None:
@@ -232,6 +272,7 @@ class FocusDayScreen(Screen[None]):
     async def remove_busy_row(self, event: Button.Pressed) -> None:
         row = event.button.query_ancestor(BusyRowWidget)
         await row.remove()
+        self.drop_proposal()
         self.refresh_timeline()
 
     @on(Button.Pressed, "#submit")
@@ -245,7 +286,7 @@ class FocusDayScreen(Screen[None]):
         if body is None:
             self.show_messages(["Some fields need fixing.", FIX_AND_SUBMIT], "error")
             return
-        self.run_focus_day(body, retry=False, values=values)
+        self.run_focus_day(body, waiting=WAITING_PROPOSE, values=values)
 
     # Timeline
 
@@ -317,10 +358,10 @@ class FocusDayScreen(Screen[None]):
 
     @work(exclusive=True, group="request")
     async def run_focus_day(
-        self, body: dict[str, Any], *, retry: bool, values: FormValues | None
+        self, body: dict[str, Any], *, waiting: str, values: FormValues | None
     ) -> None:
         self.requested = True
-        self.show_waiting(WAITING_RETRY if retry else WAITING_SUBMIT)
+        self.show_waiting(waiting)
         try:
             outcome = await self.focus_app.client.focus_day(body)
         finally:
@@ -368,7 +409,9 @@ class FocusDayScreen(Screen[None]):
         values: FormValues | None,
     ) -> None:
         app = self.focus_app
-        request = {key: value for key, value in body.items() if key != "replay"}
+        request = {
+            key: value for key, value in body.items() if key not in CONFIRM_FIELDS
+        }
         replay = body.get("replay")
         if result.plan is None and isinstance(replay, dict):
             # A replay answers for the plan it was sent.
@@ -393,7 +436,18 @@ class FocusDayScreen(Screen[None]):
             else ""
         )
 
-        if result.error is None:
+        self.proposal = (
+            Proposal(request, result.plan)
+            if result.proposes and result.plan is not None
+            else None
+        )
+        if result.status == "proposed":
+            lines = [PROPOSED]
+            if unscheduled:
+                lines.append(f"{len(unscheduled)} issue(s) did not fit; see the list.")
+            lines.append(BOOK_HINT)
+            self.show_messages(lines, "info")
+        elif result.error is None:
             lines = ["Your focus day is booked."]
             if unscheduled:
                 lines.append(f"{len(unscheduled)} issue(s) did not fit; see the list.")
@@ -416,6 +470,8 @@ class FocusDayScreen(Screen[None]):
                 timeout=app.client.timeout,
                 unplaced_details=unplaced,
             )
+            if self.proposal is not None:
+                lines.append(BOOK_HINT)
             if result.plan is not None and result.failed_step in (
                 "create_events",
                 "write_standup_doc",
@@ -439,6 +495,8 @@ class FocusDayScreen(Screen[None]):
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         waiting = self.loading_text is not None
+        if action == "book":
+            return self.proposal is not None and not waiting
         if action == "retry":
             return self.last_run is not None and not waiting
         if action == "copy_doc":
@@ -449,9 +507,17 @@ class FocusDayScreen(Screen[None]):
             return not waiting
         return True
 
+    def action_book(self) -> None:
+        if self.proposal is not None:
+            self.run_focus_day(
+                self.proposal.confirm_request(), waiting=WAITING_BOOK, values=None
+            )
+
     def action_retry(self) -> None:
         if self.last_run is not None:
-            self.run_focus_day(self.last_run.replay_request(), retry=True, values=None)
+            self.run_focus_day(
+                self.last_run.replay_request(), waiting=WAITING_RETRY, values=None
+            )
 
     def action_nothing_to_retry(self) -> None:
         if self.loading_text is None:
@@ -464,6 +530,8 @@ class FocusDayScreen(Screen[None]):
 
     def action_stop_waiting(self) -> None:
         self.workers.cancel_group(self, "request")
+        # A confirm may still book: do not offer to book the same plan again.
+        self.proposal = None
         self.show_waiting(None)
         self.show_messages([STOPPED_WAITING], "error")
 
