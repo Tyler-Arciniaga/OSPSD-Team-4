@@ -22,9 +22,11 @@ SLOT_MINUTES = 30
 # Shown when the form has no working window (the service then uses its own).
 DISPLAY_WINDOW = (9 * 60, 17 * 60)
 
-Kind = Literal["booked", "failed", "skipped", "busy", "status"]
+Kind = Literal["proposed", "booked", "failed", "skipped", "busy", "status"]
 STYLE: dict[Kind, tuple[str, str, str]] = {
     # glyph, markup style, status shown after the label
+    # A block of a plan waiting for approval: nothing is booked yet.
+    "proposed": ("▚▚", "bold cyan", "proposed"),
     "booked": ("██", "bold green", "booked ✓"),
     "failed": ("░░", "bold red", "failed ✗"),
     "skipped": ("··", "yellow", "skipped"),
@@ -35,9 +37,16 @@ STYLE: dict[Kind, tuple[str, str, str]] = {
 # The legend says what a kind is; most are named by their kind.
 LEGEND_NAME: dict[Kind, str] = {"status": "this issue"}
 # When several items share a slot, the first kind here is shown.
-PRIORITY: tuple[Kind, ...] = ("status", "failed", "booked", "skipped", "busy")
+PRIORITY: tuple[Kind, ...] = (
+    "status",
+    "proposed",
+    "failed",
+    "booked",
+    "skipped",
+    "busy",
+)
 # The kinds a Focus day run draws, and so its legend.
-FOCUS_KINDS: tuple[Kind, ...] = ("booked", "failed", "skipped", "busy")
+FOCUS_KINDS: tuple[Kind, ...] = ("proposed", "booked", "failed", "skipped", "busy")
 
 
 @dataclass(frozen=True)
@@ -76,14 +85,16 @@ def _local_minutes(stamp: str, day: date, zone: ZoneInfo) -> int | None:
 
 
 def block_items(result: FocusDayResult, day: date, zone: ZoneInfo) -> list[Item]:
-    """Each planned block as booked, failed or skipped."""
+    """Each planned block as proposed, booked, failed or skipped."""
     if result.plan is None:
         return []
     items: list[Item] = []
     failed_seen = False
     for block in result.plan.blocks:
-        if block.issue_id in result.created:
-            kind: Kind = "booked"
+        if result.proposes:
+            kind: Kind = "proposed"
+        elif block.issue_id in result.created:
+            kind = "booked"
         elif result.failed_step == "create_events" and not failed_seen:
             kind, failed_seen = "failed", True
         else:

@@ -159,8 +159,8 @@ docker compose down -v   # when done
 ### Real providers
 
 Or use the terminal interface, `focus-day`, which fills in the request
-from a form, shows the result on a day timeline and retries with `replay`
-for you: see [tui/README.md](tui/README.md).
+from a form, shows the proposed plan on a day timeline, books it when you
+press `b` and retries with `replay` for you: see [tui/README.md](tui/README.md).
 
 With the real providers, set the three real `*_PROVIDER` values,
 `CALENDAR_TOKEN_FILE`, `STATE_DB_URL` and the six credentials instead. This books real

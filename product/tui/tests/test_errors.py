@@ -13,7 +13,7 @@ import pytest
 from textual.widgets import Input
 
 from focus_day_tui.app import FocusDayApp
-from tests.bodies import INVALID_INPUT, OK, PARTIAL, failed
+from tests.bodies import INVALID_INPUT, OK, PARTIAL, PROPOSED, failed
 from tests.conftest import API_URL, FakeApi, screen_of, settle, text
 
 MakeApp = Callable[..., FocusDayApp]
@@ -93,12 +93,7 @@ CASES = {
                 created={"6afbc544721ea7f145ad1445": "fake-event-1"},
             ),
         ),
-        [
-            (
-                "Your plan changed since you reviewed it. "
-                "Submit again to see the new proposal."
-            )
-        ],
+        ["The standup doc changed while it was written."],
     ),
     "502 provider_error retryable": Case(
         httpx.Response(502, json=PARTIAL),
@@ -183,6 +178,7 @@ async def test_each_error_shows_what_to_do_next(
     case: Case, make_app: MakeApp, api: FakeApi
 ) -> None:
     api.responses.append(case.answer)
+    api.reply(200, PROPOSED)
     api.reply(200, OK)
     app = make_app()
     async with app.run_test(size=(120, 50)) as pilot:
@@ -196,8 +192,10 @@ async def test_each_error_shows_what_to_do_next(
         for widget_id, message in case.fields.items():
             assert message in text(app, f"#{widget_id}")
 
-        # Fix and submit again, no restart.
+        # Fix and submit again, no restart, then book the proposal.
         await pilot.click("#submit")
+        await settle(pilot)
+        await pilot.press("b")
         await settle(pilot)
         assert "Your focus day is booked." in text(app, "#messages")
         for widget_id in case.fields:

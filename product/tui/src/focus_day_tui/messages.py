@@ -38,6 +38,10 @@ CHECK_FOR_STEP = {
 FIX_AND_SUBMIT = "Fix these and submit again."
 NOTHING_TO_RETRY = "Nothing to retry."
 RETRY_HINT = "Press r to finish booking."
+PROPOSED = "Here is the plan. Nothing is booked yet."
+BOOK_HINT = "Press b to book these blocks, or change the form and submit again."
+PLAN_CHANGED = "The plan changed since you reviewed it: here is the new one."
+PROPOSAL_DROPPED = "The form changed. Submit again to see a new plan."
 CHECK_QUERY = "Check the spelling, or search by ID with id:<issue id>."
 # An ID is also looked up only among the newest 100 issues (DESIGN.md,
 # Issue status), so id: does not help when the list was truncated.
@@ -55,7 +59,8 @@ def step_label(name: str) -> str:
 
 
 def step_lines(result: FocusDayResult) -> list[str]:
-    """One line per step: ✓ done, ✗ failed (with why), – skipped."""
+    """One line per step: ✓ done, ✗ failed (with why), – skipped (or, for a
+    plan waiting for approval, not run until it is booked)."""
     lines = []
     for step in result.steps:
         lines.append(_step_line(step, result))
@@ -72,6 +77,8 @@ def _step_line(step: Step, result: FocusDayResult) -> str:
     if step.status == "failed":
         error = step.error or result.error
         return f"✗ {label}: {error.message}" if error else f"✗ {label}"
+    if result.proposes:
+        return f"– {label} (once you book)"
     return f"– {label} (skipped)"
 
 
@@ -159,13 +166,11 @@ def error_lines(
                 f"The {service} is not configured.",
                 "Ask the operator to re-authorize or configure it.",
             ]
+        case "precondition_failed" if error.step == "plan":
+            lines = [PLAN_CHANGED]
         case "precondition_failed":
-            lines = [
-                (
-                    "Your plan changed since you reviewed it. "
-                    "Submit again to see the new proposal."
-                )
-            ]
+            # For example check_doc: the day already has a standup doc.
+            lines = [_sentence(error.message)]
         case "provider_error" if error.retryable:
             lines = [_naming(service, error.message), TRY_AGAIN]
         case "provider_error":
