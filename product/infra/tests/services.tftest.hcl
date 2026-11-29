@@ -48,6 +48,17 @@ run "production_starts_on_the_bootstrap_digest_with_the_real_providers" {
     error_message = "STATE_DB_URL must be listed as a secret set by hand in the env group."
   }
   assert {
+    condition     = render_web_service.product.env_vars["PUBLIC_BASE_URL"].value == "https://ospsd-team4-product.onrender.com"
+    error_message = "PUBLIC_BASE_URL must default to the service's onrender.com URL."
+  }
+  assert {
+    condition = alltrue([
+      for name in ["CLERK_ISSUER", "CLERK_CLIENT_ID", "CLERK_CLIENT_SECRET"] :
+      contains(output.required_secrets.env_vars, name) && !contains(keys(render_web_service.product.env_vars), name)
+    ])
+    error_message = "Production's Clerk values must come from the env group, set by hand, never from Terraform."
+  }
+  assert {
     condition     = length(render_web_service.disposable) == 0 && output.disposable_service_id == null
     error_message = "The disposable service must be off by default."
   }
@@ -91,6 +102,17 @@ run "disposable_service_runs_the_fakes_without_secrets" {
     error_message = "The disposable service needs no calendar token."
   }
   assert {
+    condition = alltrue([
+      for name in ["PUBLIC_BASE_URL", "CLERK_ISSUER", "CLERK_CLIENT_ID", "CLERK_CLIENT_SECRET"] :
+      contains(keys(render_web_service.disposable[0].env_vars), name)
+    ])
+    error_message = "The disposable service must have every sign-in variable, or it refuses to start."
+  }
+  assert {
+    condition     = render_web_service.disposable[0].env_vars["PUBLIC_BASE_URL"].value == "https://ospsd-team4-product-disposable.onrender.com"
+    error_message = "The disposable service's PUBLIC_BASE_URL must be its own URL."
+  }
+  assert {
     condition     = render_web_service.disposable[0].env_vars["STATE_DB_URL"].value == "memory://"
     error_message = "The disposable service must use the in-memory state store, never production's database."
   }
@@ -102,6 +124,26 @@ run "disposable_service_runs_the_fakes_without_secrets" {
     condition     = render_web_service.product.runtime_source.image.digest == "sha256:1111111111111111111111111111111111111111111111111111111111111111"
     error_message = "Creating the disposable service must not touch production's digest."
   }
+}
+
+run "public_base_url_can_be_overridden" {
+  command = plan
+  variables {
+    public_base_url = "https://focus-day.onrender.com"
+  }
+
+  assert {
+    condition     = render_web_service.product.env_vars["PUBLIC_BASE_URL"].value == "https://focus-day.onrender.com"
+    error_message = "A given public_base_url must replace the default."
+  }
+}
+
+run "rejects_a_public_base_url_with_a_trailing_slash" {
+  command = plan
+  variables {
+    public_base_url = "https://focus-day.onrender.com/"
+  }
+  expect_failures = [var.public_base_url]
 }
 
 run "rejects_a_tag_as_the_digest" {

@@ -403,9 +403,15 @@ Contract quotes are from `calendar-contract` `v0.1.0`
   approved plans"). The plan saved is the one the owner confirmed
   ([Propose, then confirm](#propose-then-confirm)). Every write is an upsert in one
   transaction, and uniqueness and ranges are database constraints, so
-  concurrent requests on different instances converge on one row. Tables
-  are created at startup if missing (under an advisory lock, so instances
-  starting together do not race). The in-memory `InMemoryStateStore`
+  concurrent requests on different instances converge on one row. Every
+  table, the sign-in tables included, is defined in `schema.py` as an
+  ordered, append-only list of migrations; at startup the store applies
+  the ones the database has not had, records them in
+  `schema_migrations`, and does it in one transaction under an advisory
+  lock, so instances starting together do not race. A change to a table
+  is a new migration, never an edit of a released one
+  (`tests/test_schema.py` pins their text), and stays additive while the
+  previous release can still be rolled back to. The in-memory `InMemoryStateStore`
   (`STATE_DB_URL=memory://`) follows the same rules for tests and the
   disposable service; `tests/test_store.py` runs the same tests on both.
 - **Alternatives:**
@@ -657,8 +663,9 @@ Error bodies: [ERRORS.md](ERRORS.md#get-v1issue-status).
 | Implementations | Trello, Team 5, Team 3 packages | Reached only through the contract interfaces; never imported by name |
 
 The state store sits beside the adapters: the operations use the
-`StateStore` protocol and `StoreError`, and only `store.py` imports the
-database driver.
+`StateStore` protocol and `StoreError`, and only `store.py` and the
+sign-in store (`auth/store.py`) import the database driver. `schema.py`
+is plain SQL that only `store.py` runs.
 
 `tests/test_import_boundary.py` fails the build if any module imports an
 implementation or SDK, if anything other than the adapters, factories and

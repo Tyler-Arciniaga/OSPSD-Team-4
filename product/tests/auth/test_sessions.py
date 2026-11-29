@@ -193,3 +193,66 @@ def test_logout_needs_a_known_bearer_token(auth: Auth, path: str) -> None:
     assert_unauthenticated(auth.client.post(path))
     assert_unauthenticated(auth.post(path, "fd_at_" + "c" * 43))
     assert auth.me(body["access_token"]).status_code == 200
+
+
+# Cleanup of ended sessions and spent login codes (on each sign-in)
+
+
+def session_ids(auth: Auth) -> set[object]:
+    return {row["id"] for row in auth.rows("sessions")}
+
+
+def assert_codes_only_guard_kept_sessions(auth: Auth) -> None:
+    """Every login code left is the one that created a session still kept."""
+    codes = auth.rows("login_codes")
+    assert {row["session_id"] for row in codes} == session_ids(auth)
+    assert len(codes) == len(session_ids(auth))
+
+
+def test_a_sign_in_deletes_sessions_revoked_over_a_week_ago(auth: Auth) -> None:
+    signed_out = auth.sign_in()
+    live = auth.sign_in()
+    assert auth.post("/auth/logout", signed_out["access_token"]).status_code == 204
+    before = session_ids(auth)
+
+    auth.clock.advance(days=6)
+    auth.sign_in()
+    # Still kept, so signing out of it again still succeeds.
+    assert before <= session_ids(auth)
+    assert auth.post("/auth/logout", signed_out["access_token"]).status_code == 204
+
+    auth.clock.advance(days=1, seconds=1)
+    newest = auth.sign_in()
+
+    assert len(session_ids(auth)) == 3  # live, the one 6 days ago and newest
+    assert auth.refresh(live["refresh_token"]).status_code == 200
+    assert auth.me(newest["access_token"]).status_code == 200
+    assert_codes_only_guard_kept_sessions(auth)
+    # Gone, so its token is now unknown.
+    assert_unauthenticated(auth.post("/auth/logout", signed_out["access_token"]))
+
+
+def test_a_sign_in_deletes_sessions_expired_over_a_week_ago(auth: Auth) -> None:
+    auth.sign_in()  # never refreshed: its refresh token expires after 30 days
+    auth.clock.advance(days=30 + 7, seconds=-1)
+    auth.sign_in()
+    assert len(session_ids(auth)) == 2  # expired less than a week ago: kept
+
+    auth.clock.advance(seconds=1)
+    auth.sign_in()
+
+    assert len(session_ids(auth)) == 2  # the two recent ones
+    assert_codes_only_guard_kept_sessions(auth)
+
+
+def test_a_spent_login_code_of_a_kept_session_still_revokes_it(auth: Auth) -> None:
+    """Cleanup keeps a live session's code, so reusing it is still caught."""
+    tui = auth.tui()
+    query = auth.browser_sign_in(tui, sub="user_alice", email="alice@example.com")
+    first = auth.remember(auth.token(query["code"], tui.verifier, tui.redirect_uri))
+    auth.clock.advance(minutes=5)  # the code has expired
+    auth.sign_in()  # runs the cleanup
+
+    assert_unauthenticated(auth.token(query["code"], tui.verifier, tui.redirect_uri))
+
+    assert_unauthenticated(auth.me(first.json()["access_token"]))

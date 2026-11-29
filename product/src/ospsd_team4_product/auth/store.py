@@ -100,6 +100,14 @@ class AuthStore(Protocol):
 
     def revoke_user_sessions(self, user_id: uuid.UUID, now: datetime) -> None: ...
 
+    def delete_dead_rows(self, now: datetime, *, before: datetime) -> None:
+        """Delete sessions that ended (revoked, or both tokens expired) at or
+        before `before`, and login codes that expired at or before `now`
+        without a session to guard (unused, rejected, or whose session was
+        deleted). A login code of a live session is kept, so using it again
+        still revokes that session."""
+        ...
+
 
 class PostgresAuthStore:
     def __init__(self, pool: ConnectionPool) -> None:
@@ -157,10 +165,6 @@ class PostgresAuthStore:
 
     def create_login_code(self, code: LoginCode) -> None:
         with self._transaction() as conn:
-            conn.execute(
-                "DELETE FROM login_codes WHERE expires_at <= %s AND used_at IS NULL",
-                (code.created_at,),
-            )
             conn.execute(
                 "INSERT INTO login_codes (code_hash, user_id, challenge_t,"
                 " redirect_uri, created_at, expires_at)"
@@ -344,4 +348,18 @@ class PostgresAuthStore:
                 "UPDATE sessions SET revoked_at = %s"
                 " WHERE user_id = %s AND revoked_at IS NULL",
                 (now, user_id),
+            )
+
+    def delete_dead_rows(self, now: datetime, *, before: datetime) -> None:
+        with self._transaction() as conn:
+            # Deleting a session sets its login codes' session_id to NULL
+            # (schema.py), so the next statement deletes those codes too.
+            conn.execute(
+                "DELETE FROM sessions WHERE revoked_at <= %s"
+                " OR (refresh_expires_at <= %s AND access_expires_at <= %s)",
+                (before, before, before),
+            )
+            conn.execute(
+                "DELETE FROM login_codes WHERE expires_at <= %s AND session_id IS NULL",
+                (now,),
             )

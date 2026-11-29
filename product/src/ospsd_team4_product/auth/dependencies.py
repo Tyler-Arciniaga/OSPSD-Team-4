@@ -5,7 +5,9 @@ token only (never from a request field).
     def thing(user: Annotated[CurrentUser, Depends(current_user)]) -> ...
 
 Every failure raises Unauthenticated, which the app turns into the one 401
-`unauthenticated` response (`unauthenticated_response`).
+`unauthenticated` response (`unauthenticated_response`). A database failure
+raises StoreError, which becomes a 500 `internal_error`
+(`store_unavailable_response`).
 """
 
 import json
@@ -16,10 +18,12 @@ from fastapi.responses import JSONResponse
 
 from ospsd_team4_product.auth.models import CurrentUser
 from ospsd_team4_product.auth.service import AuthService, Unauthenticated
+from ospsd_team4_product.store import StoreError
 
 logger = logging.getLogger("ospsd_team4_product.auth")
 
 UNAUTHENTICATED_MESSAGE = "Sign in again."
+STORE_UNAVAILABLE_MESSAGE = "The service is temporarily unavailable. Try again later."
 
 
 def bearer_token(request: Request) -> str:
@@ -48,4 +52,21 @@ def unauthenticated_response(request: Request, exc: Exception) -> JSONResponse:
             "error": {"code": "unauthenticated", "message": UNAUTHENTICATED_MESSAGE}
         },
         headers={"WWW-Authenticate": "Bearer", "Cache-Control": "no-store"},
+    )
+
+
+def store_unavailable_response(request: Request, exc: Exception) -> JSONResponse:
+    """A StoreError no operation handled itself: the sign-in endpoints and
+    `current_user` (every signed-in request). A database outage, not a bug,
+    so it is logged by `cause` only, without a trace (ERRORS.md)."""
+    cause = exc.cause if isinstance(exc, StoreError) else None
+    logger.error(
+        json.dumps({"event": "store_unavailable", "cause": cause or "store_error"})
+    )
+    return JSONResponse(
+        status_code=500,
+        content={
+            "error": {"code": "internal_error", "message": STORE_UNAVAILABLE_MESSAGE}
+        },
+        headers={"Cache-Control": "no-store"},
     )

@@ -57,6 +57,17 @@ Each failure logs `sign_in_rejected` (or `sign_in_denied`) with a fixed
 `reason`, never a code, token, nonce or email. A malformed JSON body on
 `POST /auth/token` or `/auth/refresh` is 422 `invalid_input`.
 
+If the state database cannot be reached (a `StoreError`):
+
+| Where | Response | Logged |
+| ----- | -------- | ------ |
+| `GET /auth/start`, `GET /auth/callback` | 503 HTML page `Sign-in is temporarily unavailable. Try again from the terminal in a minute.`, no redirect | `sign_in_unavailable` with the database error's class as `cause` |
+| `POST /auth/token`, `/auth/refresh`, `/auth/logout`, `/auth/logout-all`, and every request that checks the bearer token (`GET /v1/me`) | 500 `internal_error`, `The service is temporarily unavailable. Try again later.`, `Cache-Control: no-store` | `store_unavailable` with `cause` |
+
+Both are retryable: nothing was changed. They are logged as an outage,
+without a stack trace, not as `unexpected_error`. A login code whose
+exchange failed this way can be retried within its 60 seconds.
+
 ## Step errors
 
 Every failure inside an operation is a `StepError`
@@ -608,7 +619,8 @@ the service instead of failing each request with `service_not_configured`.
 Likewise the service connects to the state database (and creates any
 missing tables) before serving, so a wrong or unreachable `STATE_DB_URL`
 stops startup. If the database goes down later, requests can fail at steps
-that access the state store, and the pool reconnects once it is back.
+that access the state store and in sign-in ([Sign-in
+errors](#sign-in-errors)), and the pool reconnects once it is back.
 
 ## Other HTTP errors
 

@@ -46,6 +46,9 @@ ACCESS_LIFETIME = timedelta(hours=1)
 REFRESH_SLIDING_LIFETIME = timedelta(days=30)
 SESSION_ABSOLUTE_LIFETIME = timedelta(days=90)
 LAST_USED_GRANULARITY = timedelta(minutes=1)
+# How long an ended session (revoked or expired) is kept before a sign-in
+# deletes it. Until then, signing out of it again still succeeds.
+DEAD_ROW_RETENTION = timedelta(days=7)
 
 ACCESS_PREFIX = "fd_at_"
 REFRESH_PREFIX = "fd_rt_"
@@ -220,6 +223,10 @@ class AuthService:
         user = self.store.upsert_user(
             identity.sub, default_display_name(identity.name, identity.email)
         )
+        # Opportunistic cleanup, once per sign-in (like expired pending
+        # sign-ins in create_auth_request), so ended sessions and spent
+        # login codes do not pile up.
+        self.store.delete_dead_rows(now, before=now - DEAD_ROW_RETENTION)
         login_code = secrets.token_urlsafe(32)
         self.store.create_login_code(
             LoginCode(
@@ -321,7 +328,9 @@ class AuthService:
         """Revoke the token's session, or every session of its user.
 
         Signing out this session is idempotent: an expired or already revoked
-        access token still names its session, so repeating it succeeds.
+        access token still names its session, so repeating it succeeds, for
+        DEAD_ROW_RETENTION after the session ended (then a sign-in may delete
+        the session and the token becomes unknown).
 
         Signing out everywhere needs a valid session (current, unexpired and
         not revoked), exactly like any protected request. Otherwise a stolen

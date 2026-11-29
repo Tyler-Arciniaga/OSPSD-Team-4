@@ -40,7 +40,10 @@ from ospsd_team4_product.adapters.storage import StorageAdapter
 from ospsd_team4_product.adapters.tracker import TrackerAdapter
 from ospsd_team4_product.auth.clerk import ClerkClient, new_http_client
 from ospsd_team4_product.auth.config import load_auth_config
-from ospsd_team4_product.auth.dependencies import unauthenticated_response
+from ospsd_team4_product.auth.dependencies import (
+    store_unavailable_response,
+    unauthenticated_response,
+)
 from ospsd_team4_product.auth.routes import router as auth_router
 from ospsd_team4_product.auth.service import AuthService, Unauthenticated
 from ospsd_team4_product.config import ConfigError, load_config
@@ -71,6 +74,7 @@ from ospsd_team4_product.progress import (
     ProgressOutcome,
     progress_failure,
 )
+from ospsd_team4_product.store import StoreError
 
 logger = logging.getLogger("ospsd_team4_product")
 
@@ -168,6 +172,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(title="OSPSD Team 4 Product Service", lifespan=lifespan)
 app.include_router(auth_router)
 app.add_exception_handler(Unauthenticated, unauthenticated_response)
+# The operations turn their own store failures into step errors; this
+# catches the rest (sign-in, current_user) so an outage is not logged as a bug.
+app.add_exception_handler(StoreError, store_unavailable_response)
 
 
 @app.get("/healthz", response_model=LivenessResponse)
