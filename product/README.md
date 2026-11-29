@@ -13,6 +13,7 @@ storage is Team 3's Dropbox package, each chosen by configuration.
 | [docs/DESIGN.md](docs/DESIGN.md) | Architecture, a real request trace, decisions, failure modes |
 | [docs/ERRORS.md](docs/ERRORS.md) | Every error the service can return, and every startup error |
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | The release pipeline, Terraform and the one-time human setup |
+| [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md) | For users: sign in, connect Trello, Google Calendar and Dropbox, plan a day, disconnect (draft until #106 lands) |
 | [docs/evidence/](docs/evidence/) | Partner installs, the Dropbox round trip, a live focus-day run, a storage swap to Team 1's package, a controlled calendar failure, the TUI walkthrough |
 | [tui/README.md](tui/README.md) | `focus-day`, the terminal interface: getting started, screens, key bindings |
 
