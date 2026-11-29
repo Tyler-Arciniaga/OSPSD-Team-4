@@ -58,6 +58,8 @@ from the Dropbox test account when they pile up.
 | `google-calendar-token.json` (Team 5's OAuth token) | Secret file | Product Render environment group, by hand; mounted at `/etc/secrets/google-calendar-token.json` |
 | `STATE_DB_URL` (production) | Secret | Product Render environment group, by hand: the state database's Internal Database URL ([State database](#state-database)) |
 | `STATE_DB_URL` (disposable) | Configuration | `product/infra/main.tf`: `memory://`, the in-memory store |
+| `PUBLIC_BASE_URL`, `CLERK_ISSUER`, `CLERK_CLIENT_ID` (#107) | Configuration | **Not wired yet.** The service refuses to start without them. Production: the service URL and the Clerk instance ([evidence/clerk-setup.md](evidence/clerk-setup.md)); disposable: placeholders. To be added to `product/infra/main.tf` before the next release |
+| `CLERK_CLIENT_SECRET` (#107) | Secret | **Not wired yet.** Product Render environment group, by hand (production); a placeholder for the disposable service |
 | `PRODUCT_SECRETS_ENV_GROUP_ID` | Configuration | GitHub repository variable |
 | `RENDER_SERVICE_ID`, `SERVICE_URL` | Configuration | Variables of `product-production` and `product-disposable` |
 | `RENDER_API_KEY`, `TF_API_TOKEN`, `RENDER_OWNER_ID` | Secret / configuration | GitHub, as for HW2 |

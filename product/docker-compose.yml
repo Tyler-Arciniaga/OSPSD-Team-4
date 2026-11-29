@@ -41,6 +41,12 @@ services:
       CALENDAR_PROVIDER: ospsd_team4_product.fakes:InMemoryCalendarService
       STORAGE_PROVIDER: ospsd_team4_product.fakes:InMemoryDocumentStorage
       STATE_DB_URL: postgresql://focus_day:focus_day@db:5432/focus_day
+      # Placeholders so the instances start; signing in needs a real Clerk
+      # instance (docs/evidence/clerk-setup.md).
+      PUBLIC_BASE_URL: http://127.0.0.1:8001
+      CLERK_ISSUER: https://placeholder.clerk.accounts.dev
+      CLERK_CLIENT_ID: placeholder
+      CLERK_CLIENT_SECRET: placeholder
       PORT: "8000"
     ports:
       - "127.0.0.1:8001:8000"

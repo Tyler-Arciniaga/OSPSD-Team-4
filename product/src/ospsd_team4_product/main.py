@@ -9,6 +9,8 @@ validated and which commit is running.
 one. `GET /v1/issue-status` runs the issue-status one (issue_status.py).
 Their error bodies, including those for a malformed request, are described in
 product/docs/ERRORS.md.
+
+Sign-in (`/auth/*`) and `GET /v1/me` are in auth/routes.py.
 """
 
 import json
@@ -35,9 +37,18 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from ospsd_team4_product.adapters.calendar import CalendarAdapter
 from ospsd_team4_product.adapters.storage import StorageAdapter
 from ospsd_team4_product.adapters.tracker import TrackerAdapter
+from ospsd_team4_product.auth.clerk import ClerkClient, new_http_client
+from ospsd_team4_product.auth.config import load_auth_config
+from ospsd_team4_product.auth.dependencies import unauthenticated_response
+from ospsd_team4_product.auth.routes import router as auth_router
+from ospsd_team4_product.auth.service import AuthService, Unauthenticated
 from ospsd_team4_product.config import ConfigError, load_config
 from ospsd_team4_product.errors import StepError
-from ospsd_team4_product.factories import build_providers, build_store
+from ospsd_team4_product.factories import (
+    build_auth_store,
+    build_providers,
+    build_store,
+)
 from ospsd_team4_product.issue_status import IssueStatus, invalid_query
 from ospsd_team4_product.models import (
     FocusDayErrorBody,
@@ -68,6 +79,7 @@ COMMIT_PATTERN = r"[0-9a-f]{7,40}"
 
 ISSUE_STATUS_PATH = "/v1/issue-status"
 PROGRESS_PATH = "/v1/progress"
+AUTH_PATH_PREFIX = "/auth/"
 
 
 class LivenessResponse(BaseModel):
@@ -106,6 +118,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """
     try:
         config = load_config()
+        auth_config = load_auth_config()
         providers = build_providers(config)
         store = build_store(config)
     except ConfigError as exc:
@@ -115,6 +128,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         raise
     app.state.providers = providers
     app.state.store = store
+    clerk_http = new_http_client()
+    # Its `clerk.http` may be replaced after startup, like the clock.
+    app.state.auth = AuthService(
+        store=build_auth_store(config, store),
+        clerk=ClerkClient(auth_config, clerk_http),
+    )
     # Read on every request, so it can be replaced after startup.
     app.state.clock = utc_now
     tracker = TrackerAdapter(providers.tracker)
@@ -136,10 +155,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        clerk_http.close()
         store.close()
 
 
 app = FastAPI(title="OSPSD Team 4 Product Service", lifespan=lifespan)
+app.include_router(auth_router)
+app.add_exception_handler(Unauthenticated, unauthenticated_response)
 
 
 @app.get("/healthz", response_model=LivenessResponse)
@@ -328,6 +350,9 @@ def handle_validation_error(
                 )
             )
         )
+
+    if request.url.path.startswith(AUTH_PATH_PREFIX):
+        return _plain_error(422, ErrorCode.INVALID_INPUT, "Request body is not valid")
 
     outcome = rejected_request(details)
     _log_failure(outcome)
