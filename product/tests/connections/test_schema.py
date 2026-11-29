@@ -34,6 +34,20 @@ def add_user(conn: psycopg.Connection[tuple[object, ...]]) -> uuid.UUID:
     return user_id
 
 
+def add_session(
+    conn: psycopg.Connection[tuple[object, ...]], user_id: uuid.UUID
+) -> uuid.UUID:
+    session_id = uuid.uuid4()
+    conn.execute(
+        "INSERT INTO sessions (id, user_id, access_hash, access_expires_at,"
+        " refresh_hash, refresh_expires_at, authenticated_at, created_at,"
+        " last_used_at) VALUES (%s, %s, %s, now() + interval '1 hour', %s,"
+        " now() + interval '30 days', now(), now(), now())",
+        (session_id, user_id, uuid.uuid4().bytes * 2, uuid.uuid4().bytes * 2),
+    )
+    return session_id
+
+
 def add_connection(
     conn: psycopg.Connection[tuple[object, ...]],
     user_id: uuid.UUID,
@@ -50,6 +64,7 @@ def add_connection(
 
 
 def test_startup_creates_the_tables_and_is_repeatable(postgres_url: str) -> None:
+    PostgresStateStore.connect(postgres_url, min_size=1, max_size=1).close()
     PostgresStateStore.connect(postgres_url, min_size=1, max_size=1).close()
     with psycopg.connect(postgres_url) as conn:
         rows = conn.execute(
@@ -120,22 +135,61 @@ def test_connect_requests_belong_to_a_user_and_a_known_provider(
     conn: psycopg.Connection[tuple[object, ...]],
 ) -> None:
     alice = add_user(conn)
+    session = add_session(conn, alice)
     insert = (
         "INSERT INTO connect_requests"
         " (state_hash, user_id, session_id, provider, pkce_verifier, expires_at)"
         " VALUES (%s, %s, %s, %s, 'verifier', now() + interval '10 minutes')"
     )
-    conn.execute(insert, (b"hash-1", alice, uuid.uuid4(), "google_calendar"))
+    conn.execute(insert, (b"hash-1", alice, session, "google_calendar"))
 
     with pytest.raises(psycopg.errors.UniqueViolation), conn.transaction():
-        conn.execute(insert, (b"hash-1", alice, uuid.uuid4(), "dropbox"))
+        conn.execute(insert, (b"hash-1", alice, session, "dropbox"))
     with pytest.raises(psycopg.errors.CheckViolation), conn.transaction():
-        conn.execute(insert, (b"hash-2", alice, uuid.uuid4(), "github"))
+        conn.execute(insert, (b"hash-2", alice, session, "github"))
     with pytest.raises(psycopg.errors.ForeignKeyViolation), conn.transaction():
-        conn.execute(insert, (b"hash-3", uuid.uuid4(), uuid.uuid4(), "trello"))
+        conn.execute(insert, (b"hash-3", uuid.uuid4(), session, "trello"))
 
     conn.execute("DELETE FROM users WHERE id = %s", (alice,))
     remaining = conn.execute(
         "SELECT count(*) FROM connect_requests WHERE user_id = %s", (alice,)
     ).fetchone()
     assert remaining == (0,)
+
+
+def test_a_connect_request_needs_an_existing_session(
+    conn: psycopg.Connection[tuple[object, ...]],
+) -> None:
+    alice = add_user(conn)
+    insert = (
+        "INSERT INTO connect_requests"
+        " (state_hash, user_id, session_id, provider, pkce_verifier, expires_at)"
+        " VALUES (%s, %s, %s, 'trello', 'verifier', now() + interval '10 minutes')"
+    )
+
+    with pytest.raises(psycopg.errors.ForeignKeyViolation), conn.transaction():
+        conn.execute(insert, (b"hash-1", alice, uuid.uuid4()))
+
+    # Control: with a real session it is stored.
+    conn.execute(insert, (b"hash-2", alice, add_session(conn, alice)))
+
+
+def test_deleting_a_session_deletes_only_its_connect_requests(
+    conn: psycopg.Connection[tuple[object, ...]],
+) -> None:
+    alice = add_user(conn)
+    laptop, phone = add_session(conn, alice), add_session(conn, alice)
+    insert = (
+        "INSERT INTO connect_requests"
+        " (state_hash, user_id, session_id, provider, pkce_verifier, expires_at)"
+        " VALUES (%s, %s, %s, 'trello', 'verifier', now() + interval '10 minutes')"
+    )
+    conn.execute(insert, (b"from-laptop", alice, laptop))
+    conn.execute(insert, (b"from-phone", alice, phone))
+
+    conn.execute("DELETE FROM sessions WHERE id = %s", (laptop,))
+
+    rows = conn.execute(
+        "SELECT state_hash FROM connect_requests WHERE user_id = %s", (alice,)
+    ).fetchall()
+    assert rows == [(b"from-phone",)]

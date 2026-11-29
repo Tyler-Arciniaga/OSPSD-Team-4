@@ -168,7 +168,10 @@ CREATE TABLE provider_connections (
 CREATE TABLE connect_requests (
     state_hash bytea PRIMARY KEY,
     user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    session_id uuid NOT NULL,
+    -- The session that started the connect. Signing out deletes nothing here
+    -- (sessions are revoked, not deleted), so the callback also checks
+    -- revoked_at; deleting a session (or its user) removes its requests.
+    session_id uuid NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
     provider text NOT NULL
         CHECK (provider IN ('trello', 'google_calendar', 'dropbox')),
     pkce_verifier text NOT NULL,

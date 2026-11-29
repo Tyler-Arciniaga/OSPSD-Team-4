@@ -1,9 +1,9 @@
 """Per-user provider access (#111, steps 5 and 6).
 
-Every operation gets its providers from `ConnectionService.providers_for`,
-built per request from the calling user's own tokens. Nothing is built at
-startup, and a user with no connection gets `ReconnectRequired`, never
-another account's provider.
+Every operation gets the providers it needs from
+`ConnectionService.providers_for(user_id, needs)`, built per request from
+the calling user's own tokens. Nothing is built at startup, and a user with
+no connection gets `ReconnectRequired`, never another account's provider.
 
 Part 1 (this module): the interface, and `RepositoryConnectionService` over a
 `ConnectionRepository`, refreshing an access token that expires within
@@ -20,7 +20,7 @@ TODO(#111 part 2):
 
 import logging
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Literal, Protocol
 
@@ -47,12 +47,17 @@ ConnectionStatus = Literal["connected", "reconnect_required", "not_connected"]
 
 
 class ConnectionService(Protocol):
-    def providers_for(self, user_id: uuid.UUID) -> ProviderSet:
-        """The user's three providers, built now from the user's own tokens.
+    def providers_for(
+        self, user_id: uuid.UUID, needs: Collection[Provider]
+    ) -> ProviderSet:
+        """The providers an operation needs, built now from the user's own
+        tokens. Only those in `needs` are built: issue-status needs only
+        `trello`, so it works without a calendar or storage connection.
 
-        Raises ReconnectRequired for the first provider (in PROVIDERS order)
-        that is not usable, or ProviderTemporarilyUnavailable if a needed
-        refresh failed transiently.
+        Every needed connection is checked before any provider is built.
+        Raises ReconnectRequired for the first needed provider (in PROVIDERS
+        order) that is not usable, or ProviderTemporarilyUnavailable if a
+        needed refresh failed transiently. An empty `needs` is a ValueError.
         """
         ...
 
@@ -94,12 +99,26 @@ class RepositoryConnectionService:
         self._connectors = connectors
         self._now = now
 
-    def providers_for(self, user_id: uuid.UUID) -> ProviderSet:
-        built = {provider: self._build(user_id, provider) for provider in PROVIDERS}
+    def providers_for(
+        self, user_id: uuid.UUID, needs: Collection[Provider]
+    ) -> ProviderSet:
+        needed = [provider for provider in PROVIDERS if provider in needs]
+        if not needed or len(set(needs)) != len(needed):
+            raise ValueError(f"needs must name providers from {PROVIDERS}")
+        # Every needed connection's tokens first, so nothing is built when one
+        # of them is unusable.
+        ready = {provider: self._build(user_id, provider) for provider in needed}
+        connectors = self._connectors
         return ProviderSet(
-            tracker=self._connectors.trello.build(*built["trello"]),
-            calendar=self._connectors.google_calendar.build(*built["google_calendar"]),
-            storage=self._connectors.dropbox.build(*built["dropbox"]),
+            _tracker=connectors.trello.build(*ready["trello"])
+            if "trello" in ready
+            else None,
+            _calendar=connectors.google_calendar.build(*ready["google_calendar"])
+            if "google_calendar" in ready
+            else None,
+            _storage=connectors.dropbox.build(*ready["dropbox"])
+            if "dropbox" in ready
+            else None,
         )
 
     def _build(

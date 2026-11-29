@@ -140,13 +140,69 @@ class ConnectorSet:
         return connector
 
 
+class ProviderNotRequested(LookupError):
+    """An operation read a provider it did not list in `needs`: a bug in that
+    operation, not a user or provider problem."""
+
+
 @dataclass(frozen=True)
 class ProviderSet:
-    """One user's three providers, built for one request."""
+    """The providers one operation needs, built for one request from one
+    user's tokens.
 
-    tracker: IssueProvider
-    calendar: CalendarService
-    storage: DocumentStorage
+    Only the providers named in `ConnectionService.providers_for(..., needs)`
+    are built. Reading any other raises ProviderNotRequested, so an operation
+    can never use a provider it did not check the user's connection for.
+    """
+
+    _tracker: IssueProvider | None = None
+    _calendar: CalendarService | None = None
+    _storage: DocumentStorage | None = None
+
+    @property
+    def tracker(self) -> IssueProvider:
+        if self._tracker is None:
+            raise ProviderNotRequested("trello")
+        return self._tracker
+
+    @property
+    def calendar(self) -> CalendarService:
+        if self._calendar is None:
+            raise ProviderNotRequested("google_calendar")
+        return self._calendar
+
+    @property
+    def storage(self) -> DocumentStorage:
+        if self._storage is None:
+            raise ProviderNotRequested("dropbox")
+        return self._storage
+
+
+# The variable naming each provider's connector as a `module:attr` import
+# path, like the `*_PROVIDER` variables do for implementations today. Read
+# with `connector_paths_from_env`; startup reads them from #111 part 2 on,
+# when they replace TRACKER_PROVIDER, CALENDAR_PROVIDER and STORAGE_PROVIDER.
+CONNECTOR_VARIABLES: Mapping[Provider, str] = {
+    "trello": "TRELLO_CONNECTOR",
+    "google_calendar": "GOOGLE_CALENDAR_CONNECTOR",
+    "dropbox": "DROPBOX_CONNECTOR",
+}
+
+
+def connector_paths_from_env(environ: Mapping[str, str]) -> dict[Provider, str]:
+    """Each provider's connector import path, from CONNECTOR_VARIABLES.
+
+    Raises ConfigError naming the first variable that is missing or blank
+    (never a value), for `load_connectors`.
+    """
+    paths: dict[Provider, str] = {}
+    for provider in PROVIDERS:
+        variable = CONNECTOR_VARIABLES[provider]
+        value = environ.get(variable, "").strip()
+        if not value:
+            raise ConfigError(f"{variable} is not set")
+        paths[provider] = value
+    return paths
 
 
 _CONNECTOR_OPERATIONS = (
@@ -164,7 +220,9 @@ def load_connectors(import_paths: Mapping[Provider, str]) -> ConnectorSet:
     a no-argument callable, the same way the `*_PROVIDER` variables select an
     implementation (config.py). Raises ConfigError naming the provider.
 
-    TODO(#111 part 2): read the import paths from configuration.
+    The paths come from `connector_paths_from_env` (TRELLO_CONNECTOR,
+    GOOGLE_CALENDAR_CONNECTOR, DROPBOX_CONNECTOR).
+    TODO(#111 part 2): call both at startup.
     """
     paths = {str(provider): path for provider, path in import_paths.items()}
     connectors: dict[Provider, object] = {}

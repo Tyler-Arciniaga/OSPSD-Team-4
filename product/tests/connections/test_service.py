@@ -10,11 +10,14 @@ from calendar_contract import CreateEvent
 
 from ospsd_team4_product.config import ConfigError
 from ospsd_team4_product.connections.connector import (
+    CONNECTOR_VARIABLES,
     PROVIDERS,
     Provider,
+    ProviderNotRequested,
     ProviderTemporarilyUnavailable,
     ReconnectRequired,
     TokenSet,
+    connector_paths_from_env,
     load_connectors,
 )
 from ospsd_team4_product.connections.service import REFRESH_MARGIN
@@ -26,6 +29,8 @@ from ospsd_team4_product.fakes.connectors import (
 )
 from tests.connections.support import ALICE, BOB, START, World, complete_oauth
 
+ALL = PROVIDERS
+
 # Puts the trello access token (1 hour) inside the refresh margin.
 INTO_MARGIN = timedelta(hours=1) - REFRESH_MARGIN + timedelta(seconds=1)
 
@@ -34,7 +39,7 @@ def test_providers_for_returns_each_users_own_accounts(world: World) -> None:
     world.connect_all(ALICE, "alice")
     world.connect_all(BOB, "bob")
 
-    bob = world.service.providers_for(BOB)
+    bob = world.service.providers_for(BOB, ALL)
     card = bob.tracker.create_issue("Bob's private card")
     event = bob.calendar.create(
         CreateEvent(
@@ -45,7 +50,7 @@ def test_providers_for_returns_each_users_own_accounts(world: World) -> None:
     )
     bob.storage.create("/standups/bob.md", b"bob")
 
-    alice = world.service.providers_for(ALICE)
+    alice = world.service.providers_for(ALICE, ALL)
     assert card.id not in {issue.id for issue in alice.tracker.list_issues(limit=50)}
     assert card.id in {issue.id for issue in bob.tracker.list_issues(limit=50)}
     calendars = world.fakes.google_calendar.server.accounts
@@ -60,7 +65,7 @@ def test_providers_for_without_a_connection_builds_nothing(world: World) -> None
     trello_calls = world.fakes.trello.server.calls("introspect")
 
     with pytest.raises(ReconnectRequired) as raised:
-        world.service.providers_for(ALICE)
+        world.service.providers_for(ALICE, ALL)
 
     assert raised.value.details == {
         "provider": "google_calendar",
@@ -233,3 +238,75 @@ def test_a_missing_connector_path_names_the_provider() -> None:
 
     with pytest.raises(ConfigError, match="trello"):
         load_connectors(paths)
+
+
+def test_providers_for_builds_only_what_the_operation_needs(world: World) -> None:
+    """Issue-status needs only the tracker, so it works with only Trello."""
+    world.connect(ALICE, "trello", "alice-trello")
+
+    providers = world.service.providers_for(ALICE, {"trello"})
+
+    # The tracker is built and answers (each fake account starts with demo issues).
+    assert providers.tracker.list_issues(limit=50)
+    with pytest.raises(ProviderNotRequested):
+        providers.calendar  # noqa: B018  (reading it is the point)
+    with pytest.raises(ProviderNotRequested):
+        providers.storage  # noqa: B018
+    # Nothing was looked up for the providers that were not needed.
+    assert world.fakes.google_calendar.server.calls("introspect") == 0
+    assert world.fakes.dropbox.server.calls("introspect") == 0
+
+
+def test_a_missing_needed_connection_builds_nothing(world: World) -> None:
+    world.connect(ALICE, "trello", "alice-trello")
+    world.connect(ALICE, "dropbox", "alice-dropbox")
+    builds_before = world.fakes.trello.server.calls("introspect")
+
+    with pytest.raises(ReconnectRequired) as raised:
+        world.service.providers_for(ALICE, {"trello", "google_calendar"})
+
+    assert raised.value.details == {
+        "provider": "google_calendar",
+        "reason": "not_connected",
+    }
+    # Building a fake provider looks its account up; Trello was not built.
+    assert world.fakes.trello.server.calls("introspect") == builds_before
+
+
+@pytest.mark.parametrize("needs", [set(), {"github"}, {"trello", "linear"}])
+def test_needs_must_name_known_providers(world: World, needs: set[str]) -> None:
+    world.connect_all(ALICE, "alice")
+
+    with pytest.raises(ValueError, match="needs"):
+        world.service.providers_for(ALICE, needs)  # type: ignore[arg-type]
+
+
+def test_connector_paths_come_from_the_connector_variables() -> None:
+    environ = {
+        "TRELLO_CONNECTOR": "pkg.trello:make",
+        "GOOGLE_CALENDAR_CONNECTOR": " pkg.calendar:make ",
+        "DROPBOX_CONNECTOR": "pkg.dropbox:make",
+        "TRELLO_TOKEN": "never read",
+    }
+
+    assert connector_paths_from_env(environ) == {
+        "trello": "pkg.trello:make",
+        "google_calendar": "pkg.calendar:make",
+        "dropbox": "pkg.dropbox:make",
+    }
+    assert dict(CONNECTOR_VARIABLES) == {
+        "trello": "TRELLO_CONNECTOR",
+        "google_calendar": "GOOGLE_CALENDAR_CONNECTOR",
+        "dropbox": "DROPBOX_CONNECTOR",
+    }
+
+
+@pytest.mark.parametrize("missing", list(CONNECTOR_VARIABLES.values()))
+def test_a_missing_connector_variable_is_named(missing: str) -> None:
+    environ = {variable: "pkg.module:make" for variable in CONNECTOR_VARIABLES.values()}
+    environ[missing] = "  "
+
+    with pytest.raises(ConfigError) as raised:
+        connector_paths_from_env(environ)
+
+    assert str(raised.value) == f"{missing} is not set"
