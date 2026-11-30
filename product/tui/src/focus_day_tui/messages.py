@@ -98,6 +98,9 @@ def _service(step: str | None) -> str:
     return SERVICE_FOR_STEP.get(step or "", "service")
 
 
+SIGNED_OUT_LINE = "You are signed out. Sign in again, then repeat this."
+
+
 def error_lines(
     error: ApiError | None,
     *,
@@ -115,6 +118,8 @@ def error_lines(
     """
     if kind == "unreachable":
         return [f"Cannot reach the service at {api_url}. Is it running?"]
+    if kind == "signed_out":
+        return [SIGNED_OUT_LINE]
     if kind == "timeout":
         return [
             (

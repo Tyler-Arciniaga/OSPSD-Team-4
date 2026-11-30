@@ -64,7 +64,7 @@ class StatusScreen(Screen[None]):
     # Layout
 
     def compose(self) -> ComposeResult:
-        yield Static(tab_line("status"), id="tabs")
+        yield Static(tab_line("status", self.focus_app.display_name), id="tabs")
         with Vertical(id="ask"):
             with Horizontal(classes="line"):
                 yield Label("Ask about an issue", id="query-label")

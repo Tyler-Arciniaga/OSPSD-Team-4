@@ -1,6 +1,9 @@
-"""The tab line at the top of each screen; the active one is highlighted."""
+"""The tab line at the top of each screen; the active one is highlighted,
+and who is signed in is shown after the tabs."""
 
 from typing import Literal
+
+from textual.markup import escape
 
 Tab = Literal["focus_day", "status"]
 TABS: tuple[tuple[Tab, str, str], ...] = (
@@ -9,11 +12,15 @@ TABS: tuple[tuple[Tab, str, str], ...] = (
 )
 
 
-def tab_line(active: Tab) -> str:
+def tab_line(active: Tab, display_name: str | None = None) -> str:
     parts = []
     for tab, key, label in TABS:
         if tab == active:
             parts.append(f"[b reverse] {key} [/] [b]{label}[/b]")
         else:
             parts.append(f"[dim] {key}  {label}[/dim]")
-    return "   ".join(parts)
+    line = "   ".join(parts)
+    if display_name:
+        # The name comes from the API (the person can change it): no markup.
+        line += f"   [dim]│[/dim] Signed in as [b]{escape(display_name)}[/b]"
+    return line

@@ -11,17 +11,27 @@ decides what to plan, book or retry.
 Status (`status_screen.py`) is an installed screen pushed over Focus day, so
 switching back keeps the form as it was. Progress is added when its
 endpoint lands.
+
+Sign-in (#108): with no credential, the sign-in screen (`signin_screen.py`)
+is pushed over Focus day at start. When the session ends mid-run, the
+client awaits `request_sign_in`, which pushes the same screen over the
+current one and returns once signed in; the request is then retried and no
+form loses its values. Sign out and Sign out everywhere are in the command
+palette (Ctrl+P).
 """
 
+import asyncio
+import webbrowser
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
-from datetime import date, time
+from datetime import date, datetime, time
 from pathlib import Path
 from typing import Any, ClassVar, cast
 from zoneinfo import ZoneInfo
 
 import httpx
 from textual import on, work
-from textual.app import App, ComposeResult
+from textual.app import App, ComposeResult, SystemCommand
 from textual.binding import Binding, BindingType
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.markup import escape
@@ -36,6 +46,7 @@ from focus_day_tui.client import (
     RequestFailure,
     plan_or_none,
 )
+from focus_day_tui.credentials import CredentialStore
 from focus_day_tui.form import (
     BusyRow,
     FormValues,
@@ -56,6 +67,8 @@ from focus_day_tui.messages import (
     failure_lines,
     step_lines,
 )
+from focus_day_tui.signin import SIGN_IN_TIMEOUT, OpenBrowser
+from focus_day_tui.signin_screen import SignInScreen
 from focus_day_tui.state import LastRun, LocalStateStore, Preferences
 from focus_day_tui.status_screen import StatusScreen
 from focus_day_tui.tabs import tab_line
@@ -146,7 +159,7 @@ class FocusDayScreen(Screen[None]):
     def compose(self) -> ComposeResult:
         app = self.focus_app
         saved = app.store.load_preferences()
-        yield Static(tab_line("focus_day"), id="tabs")
+        yield Static(tab_line("focus_day", app.display_name), id="tabs")
         with Horizontal(id="main"):
             with VerticalScroll(id="form"):
                 yield from self._field("Assignee", "assignee", saved.assignee)
@@ -540,6 +553,11 @@ class FocusDayScreen(Screen[None]):
         self.set_focus(None)
 
 
+async def open_in_browser(url: str) -> bool:
+    """`webbrowser.open` off the event loop (it may start a process)."""
+    return await asyncio.to_thread(webbrowser.open, url)
+
+
 class FocusDayApp(App[None]):
     TITLE = "focus-day"
     CSS_PATH = "app.tcss"
@@ -558,12 +576,30 @@ class FocusDayApp(App[None]):
         transport: httpx.AsyncBaseTransport | None = None,
         today: date | None = None,
         system_zone: str | None = None,
+        credentials: CredentialStore | None = None,
+        notice: str | None = None,
+        open_browser: OpenBrowser = open_in_browser,
+        sign_in_timeout: float = SIGN_IN_TIMEOUT,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
+        """`credentials` defaults to memory only (sign in at every start);
+        `notice` is shown once at start (credentials.open_store)."""
         super().__init__()
-        self.client = ApiClient(api_url, timeout, transport)
+        self.client = ApiClient(
+            api_url,
+            timeout,
+            transport,
+            credentials=credentials,
+            **({"clock": clock} if clock else {}),
+        )
+        self.client.sign_in_needed = self._sign_in_needed
         self.store = LocalStateStore(state_dir)
         self.today = today or date.today()
         self.system_zone = system_zone or system_timezone()
+        self.notice = notice
+        self.open_browser = open_browser
+        self.sign_in_timeout = sign_in_timeout
+        self._signing_in: asyncio.Future[None] | None = None
 
     def get_default_screen(self) -> Screen[Any]:
         # The default screen, not an app mode: with MODES, a screen whose
@@ -574,6 +610,86 @@ class FocusDayApp(App[None]):
 
     def on_mount(self) -> None:
         self.install_screen(StatusScreen(), name=STATUS_SCREEN)
+        if self.notice:
+            self.notify(self.notice, severity="warning", timeout=20)
+        if self.client.credential is None:
+            self.request_sign_in(None)
+
+    # Signing in and out
+
+    @property
+    def display_name(self) -> str | None:
+        credential = self.client.credential
+        return None if credential is None else credential.display_name
+
+    def request_sign_in(self, message: str | None) -> asyncio.Future[None]:
+        """Show the sign-in screen (once, however many ask); the future is
+        done when the person has signed in."""
+        if self._signing_in is not None and not self._signing_in.done():
+            screen = self.screen
+            if isinstance(screen, SignInScreen) and message:
+                screen.show_message(message)
+            return self._signing_in
+        future: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        self._signing_in = future
+
+        def signed_in(_: None) -> None:
+            self.refresh_account()
+            if not future.done():
+                future.set_result(None)
+
+        self.push_screen(SignInScreen(message), signed_in)
+        return future
+
+    async def _sign_in_needed(self, message: str) -> None:
+        self.refresh_account()
+        await self.request_sign_in(message)
+
+    def refresh_account(self) -> None:
+        """Show who is signed in on every open screen's tab line."""
+        screens: list[Screen[Any]] = list(self.screen_stack)
+        status = self.get_screen(STATUS_SCREEN)
+        if status not in screens and status.is_mounted:
+            screens.append(status)
+        for screen in screens:
+            if isinstance(screen, FocusDayScreen):
+                line = tab_line("focus_day", self.display_name)
+            elif isinstance(screen, StatusScreen):
+                line = tab_line("status", self.display_name)
+            else:
+                continue
+            for widget in screen.query("#tabs"):
+                cast(Static, widget).update(line)
+
+    def get_system_commands(self, screen: Screen[Any]) -> Iterable[SystemCommand]:
+        yield from super().get_system_commands(screen)
+        if self.client.credential is not None and not isinstance(screen, SignInScreen):
+            yield SystemCommand(
+                "Sign out", "End this session on this device", self.action_sign_out
+            )
+            yield SystemCommand(
+                "Sign out everywhere",
+                "End every session of your account, on every device",
+                self.action_sign_out_everywhere,
+            )
+
+    def action_sign_out(self) -> None:
+        self.run_sign_out(everywhere=False)
+
+    def action_sign_out_everywhere(self) -> None:
+        self.run_sign_out(everywhere=True)
+
+    @work(exclusive=True, group="sign-out")
+    async def run_sign_out(self, *, everywhere: bool) -> None:
+        message = await self.client.sign_out(everywhere=everywhere)
+        self.refresh_account()
+        self.request_sign_in(message)
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        # Sign in first: no switching screens from the sign-in screen.
+        return not (
+            action in ("focus_day", "status") and isinstance(self.screen, SignInScreen)
+        )
 
     def action_focus_day(self) -> None:
         if isinstance(self.screen, StatusScreen):
