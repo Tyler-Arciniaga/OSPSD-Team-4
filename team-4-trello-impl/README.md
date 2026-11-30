@@ -14,7 +14,7 @@ library. Its only dependency is the contract, which brings pydantic.
 | --- | --- |
 | Distribution | `team-4-issue-tracker-trello` |
 | Import name | `team_4_issue_tracker_trello` |
-| Current version | 1.1.0, tag `team-4-issue-tracker-trello-v1.1.0` |
+| Current version | 1.2.0 (tag `team-4-issue-tracker-trello-v1.2.0` is not published yet; the last tag is `team-4-issue-tracker-trello-v1.1.0`) |
 | Implements | `issue-tracker-contract` 1.1.0 (installed automatically) |
 | Python | 3.11.5 or newer |
 
@@ -101,6 +101,30 @@ bob = TrelloIssueProvider(api_key=b_key, token=b_token, list_id=b_list)
 
 Do not switch users by changing environment variables per request; one
 user's call could then pick up another user's credentials.
+
+**OAuth 2.0 access tokens (1.2.0).** A service that obtains tokens through
+Trello's OAuth 2.0 (3LO) flow passes the access token instead of a key and
+token:
+
+```python
+TrelloIssueProvider(access_token=access_token, list_id=list_id)
+```
+
+- Every request sends `Authorization: Bearer <access_token>` to
+  `https://trello.com/1` (the constant `BEARER_API_BASE`). No `key=` or
+  `token=` goes in the URL, and `TRELLO_API_KEY` and `TRELLO_TOKEN` are never
+  read. Key and token mode still uses `https://api.trello.com/1`.
+- Passing `access_token` together with `api_key` or `token` raises
+  `ValueError` at construction. An empty `access_token` fails like a missing
+  key, with `missing_credentials`.
+- The package does not obtain or refresh tokens; the caller does. A rejected
+  token (401) is `access_denied` with cause `provider_status=401`, which a
+  caller can use to ask the user to reconnect.
+- The bearer host is the only one the Trello documentation shows for bearer
+  requests and has not yet been confirmed against the live service.
+
+The HW2 service in `app/` is unchanged: it is single-account and has no OAuth
+flow, so it keeps using key and token mode.
 
 Use your own dedicated test account and test list. Keep these values out of
 your repository, for example in a gitignored `.env` file or your deployment

@@ -30,6 +30,12 @@ from team_4_issue_tracker_trello._tracing import provider_span
 # card before contacting Trello, and to check the ID of a created card.
 CARD_ID_PATTERN = r"[0-9a-f]{24}"
 
+# Where requests go. The OAuth 2.0 (bearer) host is the only one the Trello
+# docs show for `Authorization: Bearer`; it is unconfirmed against the live
+# service (see the product's docs/evidence/trello-oauth.md).
+KEY_TOKEN_API_BASE = "https://api.trello.com/1"
+BEARER_API_BASE = "https://trello.com/1"
+
 
 def _setting(given: str | None, variable: str) -> str | None:
     """Return a constructor argument, or its environment variable if omitted.
@@ -86,6 +92,19 @@ def _trello_headers(key: str | None, token: str | None) -> dict[str, str]:
     return {
         "Accept": "application/json",
         "Authorization": f'OAuth oauth_consumer_key="{key}", oauth_token="{token}"',
+    }
+
+
+def _bearer_headers(access_token: str | None) -> dict[str, str]:
+    """Return request headers carrying an OAuth 2.0 access token.
+
+    Fails with `missing_credentials` if the token is empty.
+    """
+    if not access_token:
+        raise credentials_not_configured()
+    return {
+        "Accept": "application/json",
+        "Authorization": f"Bearer {access_token}",
     }
 
 
@@ -167,6 +186,11 @@ class TrelloIssueProvider:
     call runs (`missing_credentials`), and a missing list when a
     list-dependent call runs (`missing_target_list`).
 
+    `access_token` is an OAuth 2.0 access token, used instead of the key and
+    token: every request then carries `Authorization: Bearer <token>` and goes
+    to `BEARER_API_BASE`, and the key and token variables are never read.
+    Passing it together with `api_key` or `token` raises `ValueError`.
+
     Providers built with different arguments share no state, so one process
     can serve several Trello accounts and lists at once.
     """
@@ -177,13 +201,24 @@ class TrelloIssueProvider:
         api_key: str | None = None,
         token: str | None = None,
         list_id: str | None = None,
+        access_token: str | None = None,
     ) -> None:
+        if access_token is not None and (api_key is not None or token is not None):
+            raise ValueError("Pass either access_token or api_key and token, not both")
+        self._access_token = access_token
         self._api_key = api_key
         self._token = token
         self._list_id = list_id
 
+    @property
+    def _base(self) -> str:
+        """The API base for this provider's authentication mode."""
+        return KEY_TOKEN_API_BASE if self._access_token is None else BEARER_API_BASE
+
     def _headers(self) -> dict[str, str]:
         """Request headers for this provider's account, or fail if unconfigured."""
+        if self._access_token is not None:
+            return _bearer_headers(self._access_token)
         return _trello_headers(
             _setting(self._api_key, "TRELLO_API_KEY"),
             _setting(self._token, "TRELLO_TOKEN"),
@@ -203,7 +238,7 @@ class TrelloIssueProvider:
         """Read the configured list's ID; True only if Trello answers with it."""
         try:
             request = Request(
-                f"https://api.trello.com/1/lists/{self._target_list_id()}?fields=id",
+                f"{self._base}/lists/{self._target_list_id()}?fields=id",
                 headers=self._headers(),
                 method="GET",
             )
@@ -304,7 +339,7 @@ class TrelloIssueProvider:
         list_id = self._target_list_id()
         params = urlencode({"fields": fields, "filter": card_filter})
         request = Request(
-            f"https://api.trello.com/1/lists/{list_id}/cards?{params}",
+            f"{self._base}/lists/{list_id}/cards?{params}",
             headers=headers,
             method="GET",
         )
@@ -333,7 +368,7 @@ class TrelloIssueProvider:
         params = urlencode(fields)
 
         request = Request(
-            f"https://api.trello.com/1/cards?{params}",
+            f"{self._base}/cards?{params}",
             headers=headers,
             method="POST",
         )
@@ -368,7 +403,7 @@ class TrelloIssueProvider:
         _require_card_id(issue_id)
         headers = self._headers()
 
-        url = f"https://api.trello.com/1/cards/{issue_id}"
+        url = f"{self._base}/cards/{issue_id}"
         if params:
             url += f"?{urlencode(params)}"
         request = Request(url, headers=headers, method=method)
