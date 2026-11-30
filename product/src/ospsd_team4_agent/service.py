@@ -1,6 +1,7 @@
 """Run the tools requested by Gemini."""
 
 import httpx
+from pydantic import ValidationError
 
 from ospsd_team4_agent.gemini import ask_gemini
 from ospsd_team4_agent.tools import get_issue_status
@@ -11,11 +12,23 @@ async def run_tool_call(
     client: httpx.AsyncClient,
     call: dict[str, object],
 ) -> dict[str, object]:
-    """Validate a Gemini tool call and run it against the product API."""
+    """Run a valid lookup or tell Gemini how to correct its tool call."""
     if call.get("name") != "get_issue_status":
-        raise ValueError(f"Unknown tool: {call.get('name')}")
+        return {"error": "Unknown tool. Use get_issue_status."}
 
-    query = IssueStatusQuery.model_validate(call.get("args"))
+    try:
+        query = IssueStatusQuery.model_validate(call.get("args"))
+    except ValidationError as exc:
+        return {
+            "error": "Invalid arguments for get_issue_status.",
+            "details": exc.errors(
+                include_input=False, include_url=False, include_context=False
+            ),
+        }
+
+    if (query.issue_id is None) == (query.title is None):
+        return {"error": "Provide exactly one of issue_id or title."}
+
     return await get_issue_status(client, query)
 
 
@@ -76,8 +89,14 @@ async def run_agent(
 
             call = part.get("functionCall")
             if isinstance(call, dict):
+                name = call.get("name")
+                if not isinstance(name, str) or not name.strip():
+                    raise ValueError(
+                        "Gemini returned a function call without a tool name."
+                    )
+
                 result = await run_tool_call(product_client, call)
-                response = {"name": call["name"], "response": result}
+                response = {"name": name, "response": result}
                 if "id" in call:
                     response["id"] = call["id"]
                 tool_responses.append({"functionResponse": response})

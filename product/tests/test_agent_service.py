@@ -8,7 +8,10 @@ from ospsd_team4_agent.service import run_agent
 
 def test_agent_sends_lookup_result_back_to_gemini() -> None:
     question = "When am I working on the login bug?"
-    lookup_result = {"status": "no_plan", "issue": {"id": "42", "title": "login bug"}}
+    lookup_result = {
+        "status": "no_approved_plan",
+        "issue": {"issue_id": "42", "title": "login bug"},
+    }
     answer = "There is no approved plan for the login bug."
     calls: list[str] = []
 
@@ -58,3 +61,63 @@ def test_agent_sends_lookup_result_back_to_gemini() -> None:
 
     assert asyncio.run(run()) == answer
     assert calls == ["gemini", "product", "gemini"]
+
+
+def test_agent_recovers_from_invalid_lookup() -> None:
+    calls: list[str] = []
+    answer = "There is no approved plan for demo-1."
+
+    def fake_gemini(request: httpx.Request) -> httpx.Response:
+        calls.append("gemini")
+        contents = json.loads(request.content)["contents"]
+        part: dict[str, object]
+
+        if len(contents) == 1:
+            # First attempt: Gemini supplies both fields.
+            part = {
+                "functionCall": {
+                    "name": "get_issue_status",
+                    "args": {"issue_id": "demo-1", "title": "Draft the design doc"},
+                }
+            }
+        else:
+            feedback = contents[-1]["parts"][0]["functionResponse"]["response"]
+            if "error" in feedback:
+                # Gemini sees the validation error and retries using only the ID.
+                assert feedback["error"] == "Provide exactly one of issue_id or title."
+                part = {
+                    "functionCall": {
+                        "name": "get_issue_status",
+                        "args": {"issue_id": "demo-1"},
+                    }
+                }
+            else:
+                assert feedback["status"] == "no_approved_plan"
+                part = {"text": answer}
+
+        content = {"role": "model", "parts": [part]}
+        return httpx.Response(200, json={"candidates": [{"content": content}]})
+
+    def fake_product_api(request: httpx.Request) -> httpx.Response:
+        calls.append("product")
+        assert dict(request.url.params) == {"issue_id": "demo-1"}
+        return httpx.Response(200, json={"status": "no_approved_plan"})
+
+    async def run() -> str:
+        async with (
+            httpx.AsyncClient(transport=httpx.MockTransport(fake_gemini)) as gemini,
+            httpx.AsyncClient(
+                base_url="http://product",
+                transport=httpx.MockTransport(fake_product_api),
+            ) as product,
+        ):
+            return await run_agent(
+                "When is demo-1 scheduled?",
+                gemini_client=gemini,
+                product_client=product,
+                model="test-model",
+                api_key="test-key",
+            )
+
+    assert asyncio.run(run()) == answer
+    assert calls == ["gemini", "gemini", "product", "gemini"]

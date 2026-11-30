@@ -1,5 +1,7 @@
 import asyncio
 import json
+from datetime import UTC, datetime
+from unittest.mock import patch
 
 import httpx
 
@@ -22,6 +24,10 @@ def test_ask_gemini_sends_question_and_tool() -> None:
         assert request.method == "POST"
         assert request.url.path == "/v1beta/models/test-model:generateContent"
         body = json.loads(request.content)
+        instruction = body["systemInstruction"]["parts"][0]["text"]
+        assert "Today is 2026-11-30 in America/New_York" in instruction
+        assert "name that person" in instruction
+        assert "titles and IDs" in instruction
         assert body["contents"] == conversation
         tool = body["tools"][0]["functionDeclarations"][0]
         assert tool["name"] == "get_issue_status"
@@ -35,4 +41,10 @@ def test_ask_gemini_sends_question_and_tool() -> None:
                 client, model="test-model", api_key="test-key", contents=conversation
             )
 
-    assert asyncio.run(send_question()) == reply
+    instant = datetime(2026, 12, 1, 2, 0, tzinfo=UTC)
+    with (
+        patch.dict("os.environ", {"DEFAULT_TIMEZONE": "America/New_York"}),
+        patch("ospsd_team4_agent.gemini.datetime") as clock,
+    ):
+        clock.now.side_effect = instant.astimezone
+        assert asyncio.run(send_question()) == reply

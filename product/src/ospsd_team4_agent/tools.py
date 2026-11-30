@@ -17,7 +17,8 @@ async def get_issue_status(
         "/v1/issue-status",
         params=query.model_dump(exclude_none=True),
     )
-    response.raise_for_status()
+    if not response.is_client_error:
+        response.raise_for_status()
 
     result = response.json()
     if not isinstance(result, dict):
