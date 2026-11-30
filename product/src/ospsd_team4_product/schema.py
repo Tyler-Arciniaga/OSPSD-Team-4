@@ -189,10 +189,25 @@ ALTER TABLE approved_plans
 CREATE INDEX approved_plans_user_id ON approved_plans (user_id);
 """
 
+# 5. Rate limits shared by every instance (#117; ratelimit.py): one counter
+# per key and one-minute window. `window_start` comes from the service's
+# clock. Rows older than an hour are deleted at startup and on 1% of checks.
+_RATE_LIMIT_TABLES = """
+CREATE TABLE rate_limits (
+    key text NOT NULL,
+    window_start timestamptz NOT NULL,
+    count integer NOT NULL,
+    PRIMARY KEY (key, window_start)
+);
+
+CREATE INDEX rate_limits_window_start ON rate_limits (window_start);
+"""
+
 # Migration N is MIGRATIONS[N - 1]. Append only.
 MIGRATIONS: tuple[LiteralString, ...] = (
     _STATE_TABLES,
     _SIGN_IN_TABLES,
     _CONNECTION_TABLES,
     _PLAN_OWNER,
+    _RATE_LIMIT_TABLES,
 )

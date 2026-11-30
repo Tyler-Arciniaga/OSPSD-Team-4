@@ -16,6 +16,7 @@ from ospsd_team4_product.auth.models import (
     CurrentUser,
     LoginCode,
     NewSession,
+    ReuseDetected,
     Rotation,
     SessionInfo,
     User,
@@ -153,7 +154,7 @@ class InMemoryAuthStore:
         *,
         sliding: timedelta,
         absolute: timedelta,
-    ) -> SessionInfo | None:
+    ) -> SessionInfo | ReuseDetected | None:
         with self._lock:
             row = next(
                 (
@@ -167,7 +168,7 @@ class InMemoryAuthStore:
                 return None
             if row.refresh_hash != refresh_hash:
                 self._revoke(row.id, now)
-                return None
+                return ReuseDetected(session_id=row.id, user_id=row.user_id)
             if row.refresh_expires_at <= now or row.created_at + absolute <= now:
                 return None
             refresh_expires = min(now + sliding, row.created_at + absolute)
@@ -217,6 +218,13 @@ class InMemoryAuthStore:
                 session_id=row.id,
                 authenticated_at=row.authenticated_at,
             )
+
+    def find_refresh_session(self, refresh_hash: bytes) -> uuid.UUID | None:
+        with self._lock:
+            for row in self._sessions.values():
+                if refresh_hash in (row.refresh_hash, row.previous_refresh_hash):
+                    return row.id
+            return None
 
     def find_session(self, access_hash: bytes) -> tuple[uuid.UUID, uuid.UUID] | None:
         with self._lock:

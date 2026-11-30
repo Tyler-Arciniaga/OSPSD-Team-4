@@ -24,7 +24,13 @@ from ospsd_team4_product.config import (
 from ospsd_team4_product.connections.crypto import TokenCipher
 from ospsd_team4_product.connections.repository import ConnectionRepository
 from ospsd_team4_product.connections.store import PostgresConnectionRepository
-from ospsd_team4_product.store import PostgresStateStore, StateStore, StoreError
+from ospsd_team4_product.ratelimit import RateCounter
+from ospsd_team4_product.store import (
+    PostgresRateCounter,
+    PostgresStateStore,
+    StateStore,
+    StoreError,
+)
 
 
 def build_store(config: ProductConfig) -> StateStore:
@@ -70,3 +76,12 @@ def build_connection_repository(
             fakes.InMemoryConnectionRepository(delete_plans=store.delete_plans),
         )
     return PostgresConnectionRepository(_postgres(store).pool, cipher)
+
+
+def build_rate_counter(config: ProductConfig, store: StateStore) -> RateCounter:
+    """The rate-limit counter: `rate_limits` in the state database, on
+    `store`'s pool, or in memory for MEMORY_STORE_URL (one process only)."""
+    if config.state_db_url == MEMORY_STORE_URL:
+        fakes = importlib.import_module("ospsd_team4_product.fakes")
+        return cast(RateCounter, fakes.InMemoryRateCounter())
+    return PostgresRateCounter(_postgres(store).pool)

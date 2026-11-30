@@ -54,7 +54,8 @@ ENV GIT_SHA="${GIT_SHA}" \
     PATH="/app/.venv/bin:${PATH}" \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PORT=8000
+    PORT=8000 \
+    FORWARDED_ALLOW_IPS=10.0.0.0/8
 
 RUN useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin app
 
@@ -65,4 +66,4 @@ USER app
 EXPOSE 8000
 
 # The platform sets PORT; exec makes uvicorn PID 1 so it receives SIGTERM.
-CMD ["sh", "-c", "exec uvicorn ospsd_team4_product.main:app --host 0.0.0.0 --port \"${PORT}\""]
+CMD ["sh", "-c", "exec uvicorn ospsd_team4_product.main:app --host 0.0.0.0 --port \"${PORT}\" --proxy-headers --forwarded-allow-ips \"${FORWARDED_ALLOW_IPS}\""]

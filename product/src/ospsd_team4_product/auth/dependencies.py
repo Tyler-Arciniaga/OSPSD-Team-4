@@ -4,6 +4,10 @@ token only (never from a request field).
     @app.get("/v1/thing")
     def thing(user: Annotated[CurrentUser, Depends(current_user)]) -> ...
 
+Each authenticated `/v1/*` request also counts against the user's `api`
+rate limit (ratelimit.py), which fails open. `write_user` adds the `write`
+limit, which fails closed, for operations that change data.
+
 Every failure raises Unauthenticated, which the app turns into the one 401
 `unauthenticated` response (`unauthenticated_response`). A database failure
 raises StoreError, which becomes a 500 `internal_error`
@@ -16,6 +20,7 @@ import logging
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
+from ospsd_team4_product import ratelimit
 from ospsd_team4_product.auth.models import CurrentUser
 from ospsd_team4_product.auth.service import AuthService, Unauthenticated
 from ospsd_team4_product.store import StoreError
@@ -39,7 +44,21 @@ def bearer_token(request: Request) -> str:
 
 def current_user(request: Request) -> CurrentUser:
     service: AuthService = request.app.state.auth
-    return service.authenticate(bearer_token(request), request.app.state.clock())
+    user = service.authenticate(bearer_token(request), request.app.state.clock())
+    if request.url.path.startswith("/v1/"):
+        ratelimit.enforce(
+            request, ratelimit.Scope.API, f"user:{user.id}", actor=str(user.id)
+        )
+    return user
+
+
+def write_user(request: Request) -> CurrentUser:
+    """`current_user`, plus the user's `write` limit (fails closed)."""
+    user = current_user(request)
+    ratelimit.enforce(
+        request, ratelimit.Scope.WRITE, f"user:{user.id}", actor=str(user.id)
+    )
+    return user
 
 
 def unauthenticated_response(request: Request, exc: Exception) -> JSONResponse:

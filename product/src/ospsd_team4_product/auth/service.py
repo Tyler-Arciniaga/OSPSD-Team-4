@@ -27,16 +27,19 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from urllib.parse import urlencode
 
+from ospsd_team4_product import security_log
 from ospsd_team4_product.auth.clerk import ClerkClient, ClerkError
 from ospsd_team4_product.auth.models import (
     AuthRequest,
     CurrentUser,
     LoginCode,
     NewSession,
+    ReuseDetected,
     Rotation,
     User,
 )
 from ospsd_team4_product.auth.store import AuthStore
+from ospsd_team4_product.security_log import Event
 
 logger = logging.getLogger("ospsd_team4_product.auth")
 
@@ -136,6 +139,25 @@ def _log(event: str, reason: str) -> None:
     logger.warning(json.dumps({"event": event, "reason": reason}))
 
 
+# The `action` of each security event (security_log.py).
+START_ACTION = "GET /auth/start"
+CALLBACK_ACTION = "GET /auth/callback"
+TOKEN_ACTION = "POST /auth/token"
+REFRESH_ACTION = "POST /auth/refresh"
+LOGOUT_ACTION = "POST /auth/logout"
+LOGOUT_ALL_ACTION = "POST /auth/logout-all"
+
+
+def _sign_in_failed(action: str, reason: str, *, denied: bool = True) -> None:
+    security_log.emit(
+        Event.SIGN_IN_FAILED,
+        actor=None,
+        action=action,
+        outcome="denied" if denied else "failed",
+        reason=reason,
+    )
+
+
 def _seconds(delta: timedelta) -> int:
     return max(0, int(delta.total_seconds()))
 
@@ -167,6 +189,7 @@ class AuthService:
             and code_challenge_method == "S256"
         ):
             _log("sign_in_rejected", "invalid_start_request")
+            _sign_in_failed(START_ACTION, "invalid_start_request")
             raise SignInError(INVALID_REQUEST_PAGE, "invalid_start_request")
         state_c = secrets.token_urlsafe(32)
         nonce = secrets.token_urlsafe(32)
@@ -200,25 +223,32 @@ class AuthService:
         request = self.store.consume_auth_request(digest(state)) if state else None
         if request is None or request.expires_at <= now:
             _log("sign_in_rejected", "unknown_or_expired_state")
+            _sign_in_failed(CALLBACK_ACTION, "unknown_or_expired_state")
             raise SignInError(EXPIRED_PAGE, "unknown_or_expired_state")
         if error is not None:
             _log("sign_in_denied", "provider_error")
+            _sign_in_failed(CALLBACK_ACTION, "provider_access_denied")
             return self._tui_url(
                 request.redirect_uri, error="access_denied", state=request.state_t
             )
         if not code:
             _log("sign_in_rejected", "missing_code")
+            _sign_in_failed(CALLBACK_ACTION, "missing_code")
             raise SignInError(FAILED_PAGE, "missing_code")
         try:
             identity = self.clerk.verify(self.clerk.exchange(code, request.verifier_c))
         except ClerkError as exc:
             _log("sign_in_rejected", str(exc))
+            # ClerkError's message is a fixed reason word (clerk.py).
+            _sign_in_failed(CALLBACK_ACTION, str(exc), denied=False)
             raise SignInError(FAILED_PAGE, str(exc)) from None
         if not hmac.compare_digest(digest(identity.nonce), request.nonce_hash):
             _log("sign_in_rejected", "nonce_mismatch")
+            _sign_in_failed(CALLBACK_ACTION, "nonce_mismatch")
             raise SignInError(FAILED_PAGE, "nonce_mismatch")
         if not identity.email_verified:
             _log("sign_in_rejected", "email_not_verified")
+            _sign_in_failed(CALLBACK_ACTION, "email_not_verified")
             raise SignInError(FAILED_PAGE, "email_not_verified")
         user = self.store.upsert_user(
             identity.sub, default_display_name(identity.name, identity.email)
@@ -259,6 +289,7 @@ class AuthService:
     ) -> Tokens:
         """Redeem a one-time login code for a new session."""
         if not (LOGIN_CODE.fullmatch(code) and _VERIFIER.fullmatch(code_verifier)):
+            self._token_exchange_failed("malformed_login_code")
             raise Unauthenticated("malformed_login_code")
 
         def accept(row: LoginCode) -> bool:
@@ -277,7 +308,11 @@ class AuthService:
         )
         user = self.store.exchange_login_code(digest(code), now, accept, session)
         if user is None:
+            self._token_exchange_failed("login_code_rejected")
             raise Unauthenticated("login_code_rejected")
+        security_log.emit(
+            Event.SIGN_IN, actor=str(user.id), action=TOKEN_ACTION, outcome="success"
+        )
         return Tokens(
             access_token=access,
             access_expires_in=_seconds(ACCESS_LIFETIME),
@@ -302,8 +337,23 @@ class AuthService:
             sliding=REFRESH_SLIDING_LIFETIME,
             absolute=SESSION_ABSOLUTE_LIFETIME,
         )
+        if isinstance(info, ReuseDetected):
+            security_log.emit(
+                Event.REFRESH_REUSE_DETECTED,
+                actor=str(info.user_id),
+                action=REFRESH_ACTION,
+                outcome="denied",
+                reason="session_revoked",
+            )
+            raise Unauthenticated("refresh_reuse_detected")
         if info is None:
             raise Unauthenticated("refresh_rejected")
+        security_log.emit(
+            Event.SESSION_REFRESHED,
+            actor=str(info.user.id),
+            action=REFRESH_ACTION,
+            outcome="success",
+        )
         return Tokens(
             access_token=access,
             access_expires_in=_seconds(ACCESS_LIFETIME),
@@ -311,6 +361,23 @@ class AuthService:
             refresh_expires_in=_seconds(info.refresh_expires_at - now),
             user=info.user,
         )
+
+    @staticmethod
+    def _token_exchange_failed(reason: str) -> None:
+        security_log.emit(
+            Event.TOKEN_EXCHANGE_FAILED,
+            actor=None,
+            action=TOKEN_ACTION,
+            outcome="denied",
+            reason=reason,
+        )
+
+    def refresh_session(self, refresh_token: str) -> uuid.UUID | None:
+        """The session a refresh token belongs to (current or replaced), for
+        its rate limit. A read only; None for an unknown or malformed token."""
+        if not REFRESH_TOKEN.fullmatch(refresh_token):
+            return None
+        return self.store.find_refresh_session(digest(refresh_token))
 
     # Bearer credentials
 
@@ -344,9 +411,18 @@ class AuthService:
         if everywhere:
             user = self.authenticate(access_token, now)
             self.store.revoke_user_sessions(user.id, now)
+            security_log.emit(
+                Event.SIGN_OUT_ALL,
+                actor=str(user.id),
+                action=LOGOUT_ALL_ACTION,
+                outcome="success",
+            )
             return
         found = self.store.find_session(digest(access_token))
         if found is None:
             raise Unauthenticated("unknown_access_token")
-        session_id, _ = found
+        session_id, user_id = found
         self.store.revoke_session(session_id, now)
+        security_log.emit(
+            Event.SIGN_OUT, actor=str(user_id), action=LOGOUT_ACTION, outcome="success"
+        )

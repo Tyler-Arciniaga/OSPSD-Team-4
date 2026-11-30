@@ -3,14 +3,18 @@
 Every test taking `auth` runs twice: on the in-memory store and on Postgres
 (TEST_STATE_DB_URL, skipped without it, as in tests/test_store.py).
 
-Every test also scans the captured log records at the end for any secret
-the test generated or saw (tokens, codes, verifiers, nonces, the client
-secret, emails), so the whole module proves nothing secret is logged.
+Every test also scans every log record at the end (`leak_scan`,
+tests/conftest.py) for any secret the test generated or saw (tokens, codes,
+verifiers, `state`, the client secret, emails, display names), so the whole
+module proves nothing secret is logged.
+
+`running_auth` is the fixture's body, for test modules outside tests/auth
+(test_hardening.py, test_security_log.py) to build the same fixture.
 """
 
 import logging
 import secrets
-from collections.abc import Iterator
+from collections.abc import Generator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -23,6 +27,7 @@ from fastapi.testclient import TestClient
 from ospsd_team4_product.fakes import InMemoryAuthStore
 from ospsd_team4_product.main import app
 from tests.auth.fake_clerk import FakeClerk, s256
+from tests.conftest import LeakScanner
 from tests.test_focus_day import FAKES
 
 START = datetime(2026, 11, 30, 15, 0, tzinfo=UTC)
@@ -70,6 +75,9 @@ class Auth:
     clock: Clock
     db_url: str | None
     secrets: set[str] = field(default_factory=set)
+    # Not secrets, but private: no log may hold them, while the database
+    # does by design (display names, the TUI's own `state`).
+    private: set[str] = field(default_factory=set)
 
     # Database rows, the same way for both stores
 
@@ -95,6 +103,7 @@ class Auth:
             verifier=secrets.token_urlsafe(48),
         )
         self.secrets.add(tui.verifier)
+        self.private.add(tui.state)
         return tui
 
     def start(self, tui: Tui, **overrides: str | None) -> Any:
@@ -111,6 +120,7 @@ class Auth:
         self, tui: Tui, *, sub: str, email: str, **claims: Any
     ) -> dict[str, str]:
         """/auth/start, Clerk, /auth/callback: the query the TUI receives."""
+        self.secrets.add(email)
         started = self.start(tui)
         assert started.status_code == 302, started.text
         code, state = self.clerk.approve(
@@ -141,6 +151,7 @@ class Auth:
         if response.status_code == 200:
             body = response.json()
             self.secrets.update({body["access_token"], body["refresh_token"]})
+            self.private.add(body["user"]["display_name"])
         return response
 
     def sign_in(
@@ -173,12 +184,14 @@ class Auth:
         )
 
 
-@pytest.fixture(params=["memory", "postgres"])
-def auth(
+def running_auth(
     request: pytest.FixtureRequest,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
-) -> Iterator[Auth]:
+    leak_scan: LeakScanner,
+) -> Generator[Auth]:
+    """The app with a fake Clerk and a frozen clock, on `request.param`'s
+    store ("memory" or "postgres"); the leak scan covers its secrets."""
     db_url = (
         request.getfixturevalue("postgres_url") if request.param == "postgres" else None
     )
@@ -196,19 +209,15 @@ def auth(
         state.auth.clerk.http = clerk.client()
         harness = Auth(client=client, clerk=clerk, clock=clock, db_url=db_url)
         yield harness
-    assert_no_secret_logged(caplog, harness.secrets | clerk.secrets_seen)
+    # Checked by leak_scan when the test ends.
+    leak_scan.add(harness.secrets, harness.private, clerk.secrets_seen)
 
 
-def assert_no_secret_logged(caplog: pytest.LogCaptureFixture, values: set[str]) -> None:
-    """No log record holds any of `values`.
-
-    The test client's own request lines (httpx, `http://testserver/...`) are
-    skipped: they are the test harness, not the service. The service's
-    requests to Clerk are scanned.
-    """
-    for record in caplog.records:
-        text = record.getMessage() + (record.exc_text or "")
-        if record.name == "httpx" and "http://testserver" in text:
-            continue
-        for value in values:
-            assert value not in text, f"{record.name} logged a secret"
+@pytest.fixture(params=["memory", "postgres"])
+def auth(
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    leak_scan: LeakScanner,
+) -> Generator[Auth]:
+    yield from running_auth(request, monkeypatch, caplog, leak_scan)

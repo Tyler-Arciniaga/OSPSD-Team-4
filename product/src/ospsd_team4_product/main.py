@@ -11,14 +11,21 @@ one. `GET /v1/issue-status` runs the issue-status one (issue_status.py) and
 including those for a malformed request, are described in
 product/docs/ERRORS.md.
 
-All three need a session (`current_user`) and use the caller's own providers,
-built per request from their connections (`ConnectionService.providers_for`,
-#111); nothing is built at startup. A connection the operation needs that is
+All three need a session and use the caller's own providers, built per
+request from their connections (`ConnectionService.providers_for`, #111);
+nothing is built at startup. A connection the operation needs that is
 missing, expired or revoked fails the first step with 409
-`reconnect_required` before any provider call.
+`reconnect_required` before any provider call. Issue-status counts against
+the user's `api` rate limit (`current_user`); focus-day and progress change
+data, so they also count against `write` (`write_user`).
 
 Sign-in (`/auth/*`) and `GET /v1/me` are in auth/routes.py, and the
 connection endpoints (`/v1/connections`) in connections/routes.py.
+
+Hardening (#117): request-size limits and security headers (hardening.py),
+rate limits shared through the state database (ratelimit.py), the security
+event log (security_log.py), and no interactive API docs unless
+ENVIRONMENT=development.
 """
 
 import json
@@ -33,7 +40,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import Depends, FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from issue_tracker_contract.errors import (
     ErrorBody,
     ErrorCode,
@@ -43,7 +50,7 @@ from issue_tracker_contract.errors import (
 from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from ospsd_team4_product import access_log
+from ospsd_team4_product import access_log, pages
 from ospsd_team4_product.adapters.calendar import CalendarAdapter
 from ospsd_team4_product.adapters.storage import StorageAdapter
 from ospsd_team4_product.adapters.tracker import TrackerAdapter
@@ -53,11 +60,17 @@ from ospsd_team4_product.auth.dependencies import (
     current_user,
     store_unavailable_response,
     unauthenticated_response,
+    write_user,
 )
 from ospsd_team4_product.auth.models import CurrentUser
 from ospsd_team4_product.auth.routes import router as auth_router
 from ospsd_team4_product.auth.service import AuthService, Unauthenticated
-from ospsd_team4_product.config import ConfigError, load_config
+from ospsd_team4_product.config import (
+    ConfigError,
+    docs_enabled,
+    load_config,
+    load_environment,
+)
 from ospsd_team4_product.connections.connector import (
     Provider,
     ProviderSet,
@@ -77,8 +90,10 @@ from ospsd_team4_product.errors import ProductErrorCode, Step, StepError
 from ospsd_team4_product.factories import (
     build_auth_store,
     build_connection_repository,
+    build_rate_counter,
     build_store,
 )
+from ospsd_team4_product.hardening import RequestLimits, SecurityHeaders
 from ospsd_team4_product.issue_status import IssueStatus, invalid_query
 from ospsd_team4_product.models import (
     FocusDayErrorBody,
@@ -105,6 +120,13 @@ from ospsd_team4_product.progress import (
     ProgressOutcome,
     progress_failure,
 )
+from ospsd_team4_product.ratelimit import (
+    RateLimited,
+    RateLimiter,
+    RateLimitUnavailable,
+    load_rate_limits,
+)
+from ospsd_team4_product.security_log import RequestContextMiddleware
 from ospsd_team4_product.store import StoreError
 
 logger = logging.getLogger("ospsd_team4_product")
@@ -121,6 +143,13 @@ COMMIT_PATTERN = r"[0-9a-f]{7,40}"
 ISSUE_STATUS_PATH = "/v1/issue-status"
 PROGRESS_PATH = "/v1/progress"
 AUTH_PATH_PREFIX = "/auth/"
+# The browser pages: their errors are HTML, never JSON.
+BROWSER_PATHS = ("/auth/start", "/auth/callback")
+
+RATE_LIMITED_MESSAGE = "Too many requests. Try again later."
+RATE_LIMIT_UNAVAILABLE_MESSAGE = (
+    "The service is temporarily unavailable. Try again later."
+)
 
 # The connections each operation needs (providers_for builds only these).
 FOCUS_DAY_NEEDS: frozenset[Provider] = frozenset(
@@ -170,10 +199,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     A failure stops startup, naming the variable concerned.
     """
     try:
+        load_environment()
         config = load_config()
         auth_config = load_auth_config()
         connectors = load_connectors(connector_paths_from_env(os.environ))
         cipher = load_cipher()
+        limits = load_rate_limits()
         store = build_store(config)
     except ConfigError as exc:
         logger.critical(
@@ -191,6 +222,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
     # Read on every request, so it can be replaced after startup.
     app.state.clock = utc_now
+    app.state.rate_limiter = RateLimiter(build_rate_counter(config, store), limits)
+    app.state.rate_limiter.cleanup(utc_now())
     repository = build_connection_repository(config, store, cipher)
     connections = RepositoryConnectionService(
         repository, connectors, now=lambda: app.state.clock()
@@ -210,13 +243,63 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         store.close()
 
 
-app = FastAPI(title="OSPSD Team 4 Product Service", lifespan=lifespan)
+# Interactive docs only with ENVIRONMENT=development (read here, at import;
+# startup rejects an invalid value). None of them in production.
+_DOCS = docs_enabled()
+app = FastAPI(
+    title="OSPSD Team 4 Product Service",
+    lifespan=lifespan,
+    docs_url="/docs" if _DOCS else None,
+    redoc_url="/redoc" if _DOCS else None,
+    openapi_url="/openapi.json" if _DOCS else None,
+)
+# Outermost last: the request context, then headers, then the size limits.
+app.add_middleware(RequestLimits)
+app.add_middleware(SecurityHeaders)
+app.add_middleware(RequestContextMiddleware)
 app.include_router(auth_router)
 app.include_router(connections_router)
 app.add_exception_handler(Unauthenticated, unauthenticated_response)
 # The operations turn their own store failures into step errors; this
 # catches the rest (sign-in, current_user) so an outage is not logged as a bug.
 app.add_exception_handler(StoreError, store_unavailable_response)
+
+
+def _limit_response(
+    request: Request, status: int, code: str, message: str, retry_after: int | None
+) -> Response:
+    headers = {"Cache-Control": "no-store"}
+    if retry_after is not None:
+        headers["Retry-After"] = str(retry_after)
+    if request.url.path in BROWSER_PATHS:
+        return pages.html_page(message, status_code=status, headers=headers)
+    return JSONResponse(
+        status_code=status,
+        content={"error": {"code": code, "message": message}},
+        headers=headers,
+    )
+
+
+@app.exception_handler(RateLimited)
+def handle_rate_limited(request: Request, exc: RateLimited) -> Response:
+    """Over a rate limit (ratelimit.py): 429 with Retry-After."""
+    return _limit_response(
+        request, 429, "rate_limited", RATE_LIMITED_MESSAGE, exc.retry_after
+    )
+
+
+@app.exception_handler(RateLimitUnavailable)
+def handle_rate_limit_unavailable(
+    request: Request, exc: RateLimitUnavailable
+) -> Response:
+    """The rate-limit counter is down on a fail-closed route: 503."""
+    return _limit_response(
+        request,
+        503,
+        "service_not_configured",
+        RATE_LIMIT_UNAVAILABLE_MESSAGE,
+        None,
+    )
 
 
 @app.get("/healthz", response_model=LivenessResponse)
@@ -316,11 +399,12 @@ def _providers(
 def focus_day(
     body: FocusDayRequest,
     request: Request,
-    user: Annotated[CurrentUser, Depends(current_user)],
+    user: Annotated[CurrentUser, Depends(write_user)],
 ) -> JSONResponse:
     """Propose a day of focus blocks, or, with `confirm: true` and the
     approved plan, book them, write the standup doc, and save the plan, with
-    the caller's own providers."""
+    the caller's own providers. The user's `api` and `write` rate limits
+    apply first (#117)."""
     state = request.app.state
     try:
         providers = _providers(request, user.id, FOCUS_DAY_NEEDS, "validate")
@@ -379,10 +463,10 @@ def _progress_response(outcome: ProgressOutcome) -> JSONResponse:
 def report_progress(
     body: ProgressRequest,
     request: Request,
-    user: Annotated[CurrentUser, Depends(current_user)],
+    user: Annotated[CurrentUser, Depends(write_user)],
 ) -> JSONResponse:
     """Propose or apply an approved progress report, with the caller's own
-    providers."""
+    providers. The user's `api` and `write` rate limits apply first (#117)."""
     state = request.app.state
     try:
         providers = _providers(request, user.id, PROGRESS_NEEDS, "validate")
@@ -443,7 +527,7 @@ def issue_status(
     user: Annotated[CurrentUser, Depends(current_user)],
 ) -> JSONResponse:
     """Find an issue in the caller's own tracker and report on it from its
-    owner's approved plan."""
+    owner's approved plan. The user's `api` rate limit applies first (#117)."""
     state = request.app.state
     try:
         providers = _providers(request, user.id, ISSUE_STATUS_NEEDS, "find_issue")

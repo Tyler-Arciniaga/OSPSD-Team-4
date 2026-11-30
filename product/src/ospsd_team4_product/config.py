@@ -43,6 +43,13 @@ DEFAULT_WORKING_WINDOW = "DEFAULT_WORKING_WINDOW"
 DEFAULT_MINUTES = "DEFAULT_MINUTES"
 DEFAULT_TIMEZONE = "DEFAULT_TIMEZONE"
 STATE_DB_URL = "STATE_DB_URL"
+ENVIRONMENT = "ENVIRONMENT"
+
+# ENVIRONMENT values. Production (the default) serves no interactive API
+# docs (`/docs`, `/redoc`, `/openapi.json`).
+PRODUCTION = "production"
+DEVELOPMENT = "development"
+ENVIRONMENTS = (PRODUCTION, DEVELOPMENT)
 
 # STATE_DB_URL value that selects the in-memory store (fakes/state.py): one
 # process only, for tests and the disposable environment.
@@ -199,6 +206,21 @@ def check_no_shared_credentials(environ: Mapping[str, str]) -> None:
                 f"{variable} is no longer used; set the *_CONNECTOR variables"
                 " instead and remove it"
             )
+
+
+def docs_enabled(environ: Mapping[str, str] = os.environ) -> bool:
+    """Whether to serve the interactive API docs: only when ENVIRONMENT is
+    exactly `development`. Read when the app is created; anything else
+    (including an invalid value, which startup then rejects) means none."""
+    return environ.get(ENVIRONMENT, "").strip() == DEVELOPMENT
+
+
+def load_environment(environ: Mapping[str, str] = os.environ) -> str:
+    """ENVIRONMENT, `production` when unset; raises ConfigError otherwise."""
+    value = environ.get(ENVIRONMENT, "").strip() or PRODUCTION
+    if value not in ENVIRONMENTS:
+        raise ConfigError(f"{ENVIRONMENT} must be {PRODUCTION} or {DEVELOPMENT}")
+    return value
 
 
 def load_config(environ: Mapping[str, str] = os.environ) -> ProductConfig:
