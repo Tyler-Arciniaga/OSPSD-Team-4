@@ -323,8 +323,7 @@ Contract quotes are from `calendar-contract` `v0.1.0`
   a proposal leaves the fake calendar, storage and state store empty; an
   edited time, a removed block, an edited title, a reordering and an issue
   added or closed on the tracker are each rejected with 412 and write
-  nothing. The release smoke check confirms an edited plan against the
-  deployed service and expects 412.
+  nothing.
 - **Revisit when:** blocks can be edited before approval; then the
   confirm step must accept the owner's edits instead of an exact match.
 
