@@ -2,8 +2,9 @@ import asyncio
 import json
 
 import httpx
+import pytest
 
-from ospsd_team4_agent.service import run_agent
+from ospsd_team4_agent.service import run_agent, run_tool_call
 
 
 def test_agent_sends_lookup_result_back_to_gemini() -> None:
@@ -58,3 +59,43 @@ def test_agent_sends_lookup_result_back_to_gemini() -> None:
 
     assert asyncio.run(run()) == answer
     assert calls == ["gemini", "product", "gemini"]
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "expected_path", "extra_args"),
+    [
+        ("propose_focus_day", "/v1/focus-day", {}),
+        (
+            "propose_progress",
+            "/v1/progress",
+            {"reports": [{"issue_id": "demo-1", "remaining_percent": 25}]},
+        ),
+    ],
+)
+def test_preview_tool_routes(
+    tool_name: str,
+    expected_path: str,
+    extra_args: dict[str, object],
+) -> None:
+    args = {"assignee": "alice", "day": "2026-12-01", **extra_args}
+    call: dict[str, object] = {"name": tool_name, "args": args}
+
+    def fake_product_api(request: httpx.Request) -> httpx.Response:
+        assert request.method == "POST"
+        assert request.url.path == expected_path
+
+        body = json.loads(request.content)
+        assert body["confirm"] is False
+        for key, value in args.items():
+            assert body[key] == value
+
+        return httpx.Response(200, json={"status": "proposed"})
+
+    async def run() -> dict[str, object]:
+        async with httpx.AsyncClient(
+            base_url="http://product",
+            transport=httpx.MockTransport(fake_product_api),
+        ) as client:
+            return await run_tool_call(client, call)
+
+    assert asyncio.run(run()) == {"status": "proposed"}

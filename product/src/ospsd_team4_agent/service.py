@@ -1,22 +1,57 @@
 """Run the tools requested by Gemini."""
 
+from datetime import date
+
 import httpx
+from pydantic import BaseModel, ConfigDict, Field
 
 from ospsd_team4_agent.gemini import ask_gemini
-from ospsd_team4_agent.tools import get_issue_status
+from ospsd_team4_agent.tools import (
+    ProgressReportInput,
+    get_issue_status,
+    propose_focus_day,
+    propose_progress,
+)
 from ospsd_team4_product.models import IssueStatusQuery
+
+
+class FocusDayArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    assignee: str = Field(min_length=1)
+    day: date
+
+
+class ProgressArgs(FocusDayArgs):
+    reports: list[ProgressReportInput] = Field(min_length=1)
 
 
 async def run_tool_call(
     client: httpx.AsyncClient,
     call: dict[str, object],
 ) -> dict[str, object]:
-    """Validate a Gemini tool call and run it against the product API."""
-    if call.get("name") != "get_issue_status":
-        raise ValueError(f"Unknown tool: {call.get('name')}")
+    """Validate Gemini's arguments and run the requested tool."""
+    name = call.get("name")
+    args = call.get("args")
 
-    query = IssueStatusQuery.model_validate(call.get("args"))
-    return await get_issue_status(client, query)
+    if name == "get_issue_status":
+        query = IssueStatusQuery.model_validate(args)
+        return await get_issue_status(client, query)
+
+    if name == "propose_focus_day":
+        plan = FocusDayArgs.model_validate(args)
+        return await propose_focus_day(client, assignee=plan.assignee, day=plan.day)
+
+    if name == "propose_progress":
+        progress = ProgressArgs.model_validate(args)
+        return await propose_progress(
+            client,
+            assignee=progress.assignee,
+            day=progress.day,
+            reports=progress.reports,
+        )
+
+    raise ValueError(f"Unknown tool: {name}")
 
 
 def get_model_turn(reply: dict[str, object]) -> dict[str, object]:
