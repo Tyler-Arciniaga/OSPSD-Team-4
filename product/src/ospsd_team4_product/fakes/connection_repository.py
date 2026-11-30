@@ -8,7 +8,7 @@ per (user, provider) within this process.
 
 import threading
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -38,7 +38,9 @@ class _Locked:
 
 
 class InMemoryConnectionRepository:
-    def __init__(self) -> None:
+    def __init__(self, delete_plans: Callable[[uuid.UUID], None] | None = None) -> None:
+        """`delete_plans`: the in-memory state store's, for `delete`."""
+        self._delete_plans = delete_plans
         self._rows: dict[tuple[uuid.UUID, Provider], ConnectionRecord] = {}
         self._requests: dict[bytes, ConnectRequest] = {}
         self._lock = threading.Lock()
@@ -89,9 +91,17 @@ class InMemoryConnectionRepository:
             # to discard, because the service only writes after it succeeds.
             yield _Locked(self, user_id, provider)
 
-    def delete(self, user_id: uuid.UUID, provider: Provider) -> ConnectionRecord | None:
+    def delete(
+        self, user_id: uuid.UUID, provider: Provider, *, delete_plans: bool = False
+    ) -> ConnectionRecord | None:
         with self._lock:
-            return self._rows.pop((user_id, provider), None)
+            if (user_id, provider) not in self._rows:
+                return None
+            if delete_plans and self._delete_plans is not None:
+                # First: if it fails, the connection stays for a retry, as
+                # the Postgres transaction rolls back.
+                self._delete_plans(user_id)
+            return self._rows.pop((user_id, provider))
 
     def create_connect_request(self, request: ConnectRequest, now: datetime) -> None:
         with self._lock:

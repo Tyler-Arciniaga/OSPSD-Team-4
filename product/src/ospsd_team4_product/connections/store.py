@@ -41,7 +41,7 @@ from ospsd_team4_product.connections.repository import (
     ConnectRequest,
     RowStatus,
 )
-from ospsd_team4_product.store import UNAVAILABLE, StoreError
+from ospsd_team4_product.store import UNAVAILABLE, StoreError, delete_user_plans
 
 logger = logging.getLogger("ospsd_team4_product.connections")
 
@@ -316,13 +316,19 @@ class PostgresConnectionRepository:
             record = None if row is None else self._codec.record(row)
             yield _Locked(conn, self._codec, user_id, provider, record)
 
-    def delete(self, user_id: uuid.UUID, provider: Provider) -> ConnectionRecord | None:
+    def delete(
+        self, user_id: uuid.UUID, provider: Provider, *, delete_plans: bool = False
+    ) -> ConnectionRecord | None:
+        # One transaction: the connection and the plans go together or not at
+        # all, so a failure leaves the connection for a retry to finish.
         with self._transaction() as conn:
             row = conn.execute(
                 "DELETE FROM provider_connections"
                 f" WHERE user_id = %s AND provider = %s RETURNING {_COLUMNS}",
                 (user_id, provider),
             ).fetchone()
+            if row is not None and delete_plans:
+                delete_user_plans(conn, user_id)
         return None if row is None else self._codec.record(row)
 
     def create_connect_request(self, request: ConnectRequest, now: datetime) -> None:

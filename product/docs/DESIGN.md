@@ -647,12 +647,15 @@ Error mappings and response bodies:
     the same transaction. `invalid_grant` marks the row
     `reconnect_required`, deletes its ciphertext and logs a security event.
     A transient failure changes nothing and is retryable.
-  - **Disconnect:** the row is deleted first, so new work stops at once.
-    Then the user's saved plans are deleted if the provider was the
-    calendar or the tracker (decision 12: their events and issues belong to
-    those accounts), and only then is the grant revoked, best effort. A
-    failed revoke still returns 200, with a `revoke_url` for doing it by
-    hand.
+  - **Disconnect:** the row is deleted first, so new work stops at once,
+    together with the user's saved plans if the provider was the calendar
+    or the tracker (decision 12: their events and issues belong to those
+    accounts), in one transaction. If that fails, nothing is deleted and
+    nothing is revoked, so the user's retry does all of it; a partial
+    disconnect would otherwise answer the retry with 204 and leave the
+    plans and the grant behind. Only then is the grant revoked, best
+    effort. A failed revoke still returns 200, with a `revoke_url` for
+    doing it by hand.
   - No endpoint takes a connection or user ID, so a user can only name
     their own connections.
 - **Until #109:** plans are still keyed by `assignee`. Focus-day records the

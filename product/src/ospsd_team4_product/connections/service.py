@@ -38,6 +38,10 @@ logger = logging.getLogger(__name__)
 # An access token expiring sooner than this is refreshed before it is used.
 REFRESH_MARGIN = timedelta(seconds=120)
 
+# Disconnecting these deletes the user's saved plans (#106 decision 12): a
+# plan's events and issues belong to the calendar and tracker accounts.
+PLAN_PROVIDERS: frozenset[Provider] = frozenset({"trello", "google_calendar"})
+
 # As GET /v1/connections reports it.
 ConnectionStatus = Literal["connected", "reconnect_required", "not_connected"]
 
@@ -215,8 +219,12 @@ class RepositoryConnectionService:
         self, user_id: uuid.UUID, provider: Provider
     ) -> ConnectionRecord | None:
         """Delete the connection, so new work stops at once, and return it
-        (with its tokens, for `revoke`), or None if there was none."""
-        return self._repository.delete(user_id, provider)
+        (with its tokens, for `revoke`), or None if there was none. For
+        PLAN_PROVIDERS the user's saved plans are deleted in the same
+        transaction, so a failure deletes neither and a retry finishes."""
+        return self._repository.delete(
+            user_id, provider, delete_plans=provider in PLAN_PROVIDERS
+        )
 
     def save_if_changed(
         self, user_id: uuid.UUID, provider: Provider, tokens: TokenSet

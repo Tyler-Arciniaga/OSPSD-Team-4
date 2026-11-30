@@ -13,9 +13,10 @@ Connect is a browser round trip bound to the user who started it:
    `required_scopes`. Otherwise it exchanges the code and stores the tokens
    under the user who started the connect, whoever's browser finished it.
 
-Disconnect deletes the connection first, so new work stops at once, then
+Disconnect deletes the connection first, so new work stops at once, with
 the user's saved plans if the provider was the calendar or the tracker
-(decision 12), and only then revokes at the provider, best effort.
+(decision 12) in the same transaction, and only then revokes at the
+provider, best effort.
 """
 
 import hashlib
@@ -45,10 +46,6 @@ from ospsd_team4_product.connections.service import RepositoryConnectionService
 logger = logging.getLogger("ospsd_team4_product.connections")
 
 CONNECT_REQUEST_LIFETIME = timedelta(minutes=10)
-
-# Disconnecting these deletes the user's saved plans (decision 12): a plan's
-# events and issues belong to the calendar and tracker accounts.
-PLAN_PROVIDERS: frozenset[Provider] = frozenset({"trello", "google_calendar"})
 
 EXPIRED_PAGE = (
     "This connect link has expired or was already used. Start again from the terminal."
@@ -104,14 +101,12 @@ class ConnectFlow:
         repository: ConnectionRepository,
         connectors: ConnectorSet,
         session_active: Callable[[uuid.UUID], bool],
-        delete_plans: Callable[[uuid.UUID], None],
         now: Callable[[], datetime],
     ) -> None:
         self.service = service
         self._repository = repository
         self._connectors = connectors
         self._session_active = session_active
-        self._delete_plans = delete_plans
         self._now = now
 
     def start(
@@ -204,12 +199,13 @@ class ConnectFlow:
             return False
 
     def disconnect(self, user_id: uuid.UUID, provider: Provider) -> Disconnected | None:
-        """None if there was no connection (idempotent)."""
+        """None if there was no connection (idempotent). The connection (and,
+        for the calendar and tracker, the saved plans) is deleted in one
+        transaction before revoking, so a failure there leaves everything
+        for a retry, and revoking never stops the delete."""
         record = self.service.disconnect(user_id, provider)
         if record is None:
             return None
-        if provider in PLAN_PROVIDERS:
-            self._delete_plans(user_id)
         revoked = record.tokens is not None and self._revoke_quietly(
             provider, record.tokens
         )

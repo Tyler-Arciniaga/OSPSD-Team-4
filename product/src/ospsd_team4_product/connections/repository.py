@@ -102,9 +102,13 @@ class ConnectionRepository(Protocol):
         change made through the lock."""
         ...
 
-    def delete(self, user_id: uuid.UUID, provider: Provider) -> ConnectionRecord | None:
+    def delete(
+        self, user_id: uuid.UUID, provider: Provider, *, delete_plans: bool = False
+    ) -> ConnectionRecord | None:
         """Delete the user's connection, returning it (with its tokens, for
-        revoking at the provider), or None if there was none."""
+        revoking at the provider), or None if there was none. With
+        `delete_plans`, the user's saved plans are deleted with it, atomically:
+        on a failure neither is deleted."""
         ...
 
     def create_connect_request(self, request: ConnectRequest, now: datetime) -> None:

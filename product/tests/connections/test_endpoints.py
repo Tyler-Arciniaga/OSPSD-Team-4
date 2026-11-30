@@ -5,9 +5,12 @@ criteria: connect flow, isolation, disconnect)."""
 from datetime import date
 from typing import Any
 
+import psycopg
 import pytest
 
+from ospsd_team4_product.connections import store as connection_store
 from ospsd_team4_product.main import app
+from ospsd_team4_product.store import UNAVAILABLE, StoreError
 from tests import app_support
 from tests.connections.api import Api
 
@@ -340,6 +343,53 @@ def test_disconnect_deletes_saved_plans_for_the_calendar_and_tracker(
     assert both.delete("alice", provider).status_code == 200
 
     assert plans(both) == {"alice": not deletes_plans, "bob": True}
+
+
+def fail_deleting_plans(api: Api, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The next plan delete fails as the state database would."""
+    if api.db_url is None:
+        api.app.state.store.failures.fail(
+            "delete_plans", StoreError(UNAVAILABLE, cause="OperationalError")
+        )
+        return
+
+    real = connection_store.delete_user_plans
+    failed: list[bool] = []
+
+    def fails_once(conn: Any, user_id: Any) -> None:
+        if not failed:
+            failed.append(True)
+            raise psycopg.OperationalError("connection lost")
+        real(conn, user_id)
+
+    monkeypatch.setattr(connection_store, "delete_user_plans", fails_once)
+
+
+def test_a_failed_disconnect_deletes_nothing_and_a_retry_finishes(
+    alice: Api, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The connection and the plans are deleted in one transaction: if the
+    plans cannot be deleted, the connection stays, nothing is revoked, and
+    the retry deletes both and revokes."""
+    alice.connect_all("alice")
+    assert alice.focus_day("alice").status_code == 200
+    server = alice.connector("trello").server
+    fail_deleting_plans(alice, monkeypatch)
+
+    with pytest.raises(StoreError):  # a 500 to a real client
+        alice.delete("alice", "trello")
+
+    assert alice.record("alice", "trello") is not None
+    assert plans(alice)["alice"] is True
+    assert server.calls("revoke") == 0
+
+    retry = alice.delete("alice", "trello")
+
+    assert retry.status_code == 200
+    assert retry.json() == {"revoked_at_provider": True}
+    assert alice.record("alice", "trello") is None
+    assert plans(alice)["alice"] is False
+    assert server.calls("revoke") == 1
 
 
 def provider_calls() -> int:

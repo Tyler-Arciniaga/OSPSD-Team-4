@@ -215,6 +215,14 @@ def migrate(
 _CONNECTION_OPTIONS = "-c TimeZone=UTC"
 
 
+def delete_user_plans(conn: psycopg.Connection, user_id: uuid.UUID) -> None:
+    """Delete every plan `user_id` booked, in the caller's transaction, so
+    disconnecting can delete the connection and the plans together
+    (connections/store.py). plan_blocks go with their plan (ON DELETE
+    CASCADE)."""
+    conn.execute("DELETE FROM approved_plans WHERE user_id = %s", (user_id,))
+
+
 class PostgresStateStore:
     """The shared store. Build it with `connect`."""
 
@@ -320,8 +328,7 @@ class PostgresStateStore:
 
     def delete_plans(self, user_id: uuid.UUID) -> None:
         with self._transaction() as conn:
-            # plan_blocks go with their plan (ON DELETE CASCADE).
-            conn.execute("DELETE FROM approved_plans WHERE user_id = %s", (user_id,))
+            delete_user_plans(conn, user_id)
 
     def get_plan(self, assignee: str, day: date) -> tuple[CalendarBlock, ...] | None:
         with self._transaction() as conn:

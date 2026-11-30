@@ -198,7 +198,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         repository=repository,
         connectors=connectors,
         session_active=auth_store.session_active,
-        delete_plans=store.delete_plans,
         now=lambda: app.state.clock(),
     )
     try:

@@ -65,5 +65,8 @@ def build_connection_repository(
     MEMORY_STORE_URL."""
     if config.state_db_url == MEMORY_STORE_URL:
         fakes = importlib.import_module("ospsd_team4_product.fakes")
-        return cast(ConnectionRepository, fakes.InMemoryConnectionRepository())
+        return cast(
+            ConnectionRepository,
+            fakes.InMemoryConnectionRepository(delete_plans=store.delete_plans),
+        )
     return PostgresConnectionRepository(_postgres(store).pool, cipher)
