@@ -23,7 +23,8 @@ Terraform state or its GitHub environments.
 Release stages: `resolve`, `ci` (product checks on the exact commit),
 `build` (push once, then check that image by digest in a disposable
 container), `deploy` (Render runs `<image>@<digest>`, `/readyz` must report
-the commit), `smoke` (`POST /v1/focus-day` against the deployed service),
+the commit), `smoke` (readiness, and signed-out requests to the user
+endpoints must get 401 `unauthenticated`),
 `record` (a GitHub Deployment, `success` only if the smoke check passed).
 
 The release runs on pushes to `main` that change `product/` or the product
@@ -35,27 +36,26 @@ HW2 image (accepted).
 
 | | Production (`ospsd-team4-product`) | Disposable (`ospsd-team4-product-disposable`) |
 | --- | --- | --- |
-| Providers | Our Trello package, Team 5's calendar, Team 3's Dropbox storage | The in-memory fakes, through the same `*_PROVIDER` variables |
+| Connectors | The fake connectors (`*_CONNECTOR`) until the real ones land (#112, #113, #114); each user connects their own accounts | The fake connectors |
 | Credentials | The linked environment group | None; not linked to the group |
-| Smoke check | A fully booked day: reads the tracker, writes `/standups/2000-01-03-release-smoke-<commit>-<UTC time>.md` (a new doc each run, since an existing doc stops a run, F5), creates no calendar event | A full run, the same request again (must be 412 at `check_doc`), and a replay of the first |
+| Smoke check | Ready on the commit; signed-out `POST /v1/focus-day`, `GET /v1/connections` and `GET /v1/me` get 401 `unauthenticated` | The same |
 | Created by | Always | `disposable` ticked on the apply workflow |
 
-The production smoke check cannot exercise the calendar without creating an
-event the service has no way to remove, so it books no block. The calendar
-is checked live only by a real request.
-
-Each production smoke run leaves one small doc in `/standups`
-(`2000-01-03-release-smoke-*.md`). They are harmless; remove them by hand
-from the Dropbox test account when they pile up.
+Since sign-in (#107) and per-user connections (#111) every focus-day run
+belongs to a signed-in user and uses that user's connected accounts. The
+release has neither, so the smoke check cannot run a focus day: the
+propose, confirm and replay flow is tested in process
+(`tests/test_focus_day.py`). After a release that changes it, sign in on
+the deployed service and run one focus day by hand.
 
 ### Configuration and secrets
 
 | Value | Kind | Where it is set |
 | --- | --- | --- |
-| `TRACKER_PROVIDER`, `CALENDAR_PROVIDER`, `STORAGE_PROVIDER`, `CALENDAR_TOKEN_FILE`, `DEFAULT_TIMEZONE` | Configuration | `product/infra/main.tf` |
-| `TRELLO_API_KEY`, `TRELLO_TOKEN`, `TRELLO_LIST_ID` | Secret | Product Render environment group, by hand |
-| `DROPBOX_APP_KEY`, `DROPBOX_APP_SECRET`, `DROPBOX_REFRESH_TOKEN` | Secret | Product Render environment group, by hand |
-| `google-calendar-token.json` (Team 5's OAuth token) | Secret file | Product Render environment group, by hand; mounted at `/etc/secrets/google-calendar-token.json` |
+| `TRELLO_CONNECTOR`, `GOOGLE_CALENDAR_CONNECTOR`, `DROPBOX_CONNECTOR`, `DEFAULT_TIMEZONE` | Configuration | `product/infra/main.tf` |
+| `TOKEN_ENCRYPTION_KEYS` (#111) | Secret | Production: product Render environment group, by hand (product README, "Configuration", for how to generate one). Disposable: a throwaway key in `product/infra/main.tf` |
+| `TRELLO_API_KEY`, `DROPBOX_APP_KEY`, `DROPBOX_APP_SECRET` | Secret | Product Render environment group, by hand; for the real connectors (#112, #114) |
+| `TRELLO_TOKEN`, `TRELLO_LIST_ID`, `DROPBOX_REFRESH_TOKEN`, `CALENDAR_TOKEN_FILE`, `*_PROVIDER` | Removed (#111) | Nowhere: the service refuses to start if any is set |
 | `STATE_DB_URL` (production) | Secret | Product Render environment group, by hand: the state database's Internal Database URL ([State database](#state-database)) |
 | `STATE_DB_URL` (disposable) | Configuration | `product/infra/main.tf`: `memory://`, the in-memory store |
 | `PUBLIC_BASE_URL` (#107) | Configuration | `product/infra/main.tf`. Production: `https://<service_name>.onrender.com`, or `public_base_url` in `infra/variables.tf` if Render gave the service another URL. It must match the Clerk OAuth application's redirect URI, `<PUBLIC_BASE_URL>/auth/callback`. Disposable: its own onrender.com URL |
@@ -136,11 +136,11 @@ token without printing it: `jq -r .refresh_token ~/.config/ospsd-team4/dropbox_t
 ### 5. Render environment group
 
 - [ ] **Dashboard, Environment Groups, New**: `ospsd-team4-product-secrets`.
-- [ ] Add the six variables: `TRELLO_API_KEY`, `TRELLO_TOKEN`,
-      `TRELLO_LIST_ID` (the product list), `DROPBOX_APP_KEY`,
-      `DROPBOX_APP_SECRET`, `DROPBOX_REFRESH_TOKEN`.
-- [ ] Add a **secret file** named `google-calendar-token.json` with the token
-      file's contents.
+- [ ] Add `TOKEN_ENCRYPTION_KEYS` (product README, "Configuration", for how
+      to generate one) and the app credentials `TRELLO_API_KEY`,
+      `DROPBOX_APP_KEY`, `DROPBOX_APP_SECRET`. Never add `TRELLO_TOKEN`,
+      `TRELLO_LIST_ID`, `DROPBOX_REFRESH_TOKEN` or `CALENDAR_TOKEN_FILE`:
+      since #111 the service refuses to start with any of them set.
 - [ ] Create the state database and add `STATE_DB_URL`
       ([State database](#state-database), steps 1 and 2).
 - [ ] Note the group's `evg-...` ID.
@@ -181,18 +181,25 @@ ID: the first release therefore stops after pushing the image.
    `RENDER_SERVICE_ID` and `SERVICE_URL` of `product-production` (and
    `product-disposable`).
 5. [ ] **First release.** Re-run the failed jobs of step 1's run. Expected:
-   `deploy` goes live, `/readyz` reports the commit, `smoke` passes (live
-   mode), `record` records `success`.
+   `deploy` goes live, `/readyz` reports the commit, `smoke` passes,
+   `record` records `success`.
 6. [ ] **Idempotency.** Run the apply again with nothing filled in: both plans
    show *No changes*.
 7. [ ] **Disposable** (if created): Actions, **Release (product)**, target
-   `disposable`. The smoke check runs a full focus day and a replay on the
-   in-memory providers.
+   `disposable`. The smoke check runs as for production.
 
-If step 5 fails at startup with `CALENDAR_TOKEN_FILE does not name a
-readable file`, the secret file is missing, misnamed, or not readable by the
-image's non-root user (uid 10001). That last case is not yet verified on
-Render; the service log names the variable, never its value.
+If step 5's deploy ends as `update_failed`, read the service log on Render:
+a `startup_config_invalid` line names the variable at fault (never its
+value), e.g. `TRELLO_TOKEN is set` or `Missing required configuration:
+TOKEN_ENCRYPTION_KEYS`.
+
+**Upgrading a deployment from before #111.** The release with per-user
+connections refuses to start while the old variables are set. Before
+re-running it: in the environment group, add `TOKEN_ENCRYPTION_KEYS` and
+delete `TRELLO_TOKEN`, `TRELLO_LIST_ID` and `DROPBOX_REFRESH_TOKEN` (the
+`google-calendar-token.json` secret file may be deleted too); then run
+**Terraform apply (product)**, which replaces the `*_PROVIDER` and
+`CALENDAR_TOKEN_FILE` service variables with the `*_CONNECTOR` ones.
 
 ## State database
 
@@ -222,10 +229,9 @@ release runs on the newer tables, which is why migrations stay additive.
    `ospsd-team4-product-secrets` as `STATE_DB_URL`. Do not use the External
    URL: it goes over the internet and is not needed.
 3. [ ] **Check it.** After the next deploy, the service log has no
-   `startup_config_invalid` line, and a `POST /v1/focus-day` response ends
-   with `{"name": "save_plan", "status": "ok", ...}`. The release's smoke
-   check does this: it saves an empty plan for `release-smoke` on
-   2000-01-03 each time, replacing the previous one.
+   `startup_config_invalid` line (startup refuses an unreachable database),
+   and a signed-in `POST /v1/focus-day` confirm then ends with
+   `{"name": "save_plan", "status": "ok", ...}`.
 
 **Order for an existing deployment.** The release that adds the store (#85)
 refuses to start without `STATE_DB_URL`. Do steps 1 and 2 **before** merging

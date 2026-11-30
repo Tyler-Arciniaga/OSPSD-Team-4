@@ -28,21 +28,6 @@ variable "region" {
   default     = "virginia"
 }
 
-variable "calendar_token_file_name" {
-  description = <<-EOT
-    File name of the Google OAuth token secret file in the environment group.
-    Render mounts secret files at /etc/secrets/<name>; CALENDAR_TOKEN_FILE
-    points there.
-  EOT
-  type        = string
-  default     = "google-calendar-token.json"
-
-  validation {
-    condition     = can(regex("^[A-Za-z0-9._-]+$", var.calendar_token_file_name))
-    error_message = "calendar_token_file_name must be a plain file name."
-  }
-}
-
 variable "default_timezone" {
   description = "IANA time zone used when a request gives none."
   type        = string

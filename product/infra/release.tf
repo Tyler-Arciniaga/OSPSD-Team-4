@@ -38,8 +38,7 @@ variable "disposable_enabled" {
 variable "secrets_env_group_id" {
   description = <<-EOT
     ID of the Render Environment Group, created by hand, that holds the
-    product's provider credentials and the calendar token secret file
-    (local.secret_names in main.tf). Only the ID is here: the values never
+    product's secrets (local.secret_names in main.tf). Only the ID is here: the values never
     enter Terraform or its state. The workflows read it from the repository
     variable PRODUCT_SECRETS_ENV_GROUP_ID.
   EOT
