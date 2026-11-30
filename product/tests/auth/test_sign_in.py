@@ -206,7 +206,7 @@ ID_TOKEN_PROBLEMS = {
         headers={"kid": clerk.kid},
     ),
     "wrong_iss": lambda c, clerk: clerk.sign(_claims(c, iss="https://evil.example")),
-    "wrong_aud": lambda c, clerk: clerk.sign(_claims(c, aud="another-client")),
+    "wrong_aud": lambda c, clerk: clerk.sign(_claims(c, aud=["another-client"])),
     "expired": lambda c, clerk: clerk.sign(
         _claims(c, iat=int(time.time()) - 7200, exp=int(time.time()) - 61)
     ),

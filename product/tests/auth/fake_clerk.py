@@ -105,7 +105,8 @@ class FakeClerk:
         now = int(time.time())
         claims: dict[str, Any] = {
             "iss": ISSUER,
-            "aud": CLIENT_ID,
+            # Clerk sends aud as a list (docs/evidence/clerk-setup.md, question 4).
+            "aud": [CLIENT_ID],
             "sub": sub,
             "email": email,
             "email_verified": email_verified,
