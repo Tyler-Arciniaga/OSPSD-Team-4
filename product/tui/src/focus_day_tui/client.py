@@ -12,7 +12,12 @@ refreshed ahead of time when it expires within a minute, and once after a
 its result. When the session has ended (the refresh is refused too), the
 stored credential is deleted and `sign_in_needed` is awaited: the app shows
 the sign-in screen and returns once the person is signed in again, and the
-request is retried once. A 403 `reauthentication_required` does the same.
+request is retried once, unless another account signed in. A 403
+`reauthentication_required` does the same.
+
+Before refreshing, the stored entry is read again: another focus-day on the
+same device shares it, and if it has already refreshed, its tokens are used
+instead (replaying the replaced refresh token would revoke the session).
 """
 
 import asyncio
@@ -27,6 +32,7 @@ from focus_day_tui.credentials import (
     Credential,
     CredentialStore,
     CredentialStoreError,
+    InsecureCredentialFile,
     MemoryStore,
 )
 
@@ -454,6 +460,13 @@ class ApiClient:
             return str(exc)
         return None
 
+    def _stored(self) -> Credential | None:
+        """What the store holds now; None when it cannot be read."""
+        try:
+            return self.credentials.load()
+        except InsecureCredentialFile:
+            return None
+
     def forget(self) -> None:
         self.credential = None
         self.credentials.clear()
@@ -500,10 +513,18 @@ class ApiClient:
         """A signed request: refreshed or signed in again as needed, and
         retried once after that. `prompt=False` never asks to sign in."""
         retried = False
+        sender: str | None = None
         while True:
             token = await self._access_token(prompt)
             if isinstance(token, RequestFailure):
                 return token
+            assert self.credential is not None
+            if sender is None:
+                sender = self.credential.user_id
+            elif self.credential.user_id != sender:
+                # Another account signed in meanwhile: the request was made
+                # as `sender`, so it is not repeated as someone else.
+                return RequestFailure("signed_out", 401)
             sent = await self._raw(method, path, body, params, token)
             if retried or isinstance(sent, RequestFailure):
                 return sent
@@ -544,6 +565,17 @@ class ApiClient:
             if credential is not None and credential.access_token != stale:
                 return None  # another request already refreshed it
             if credential is not None:
+                # Another focus-day on this device shares the stored entry and
+                # may have refreshed it: refreshing again with our replaced
+                # refresh token would make the API revoke the session.
+                stored = self._stored()
+                if (
+                    stored is not None
+                    and stored.user_id == credential.user_id
+                    and stored.refresh_token != credential.refresh_token
+                ):
+                    self.credential = stored
+                    return None
                 sent = await self._raw(
                     "POST",
                     "/auth/refresh",
@@ -575,7 +607,9 @@ class ApiClient:
         if not prompt or self.sign_in_needed is None:
             return RequestFailure("signed_out", 401)
         await self.sign_in_needed(SESSION_ENDED)
-        return None if self.credential is not None else RequestFailure("signed_out")
+        if self.credential is not None:
+            return None
+        return RequestFailure("signed_out", 401)
 
     async def _sign_in_again(self, message: str, *, revoke: str) -> None:
         assert self.sign_in_needed is not None
