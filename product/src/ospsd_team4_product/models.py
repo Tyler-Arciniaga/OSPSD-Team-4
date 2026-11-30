@@ -252,3 +252,69 @@ class IssueStatusErrorResponse(BaseModel):
     status: Literal["failed"]
     failed_step: Step
     error: FocusDayErrorBody
+
+
+class ProgressReport(_Strict):
+    issue_id: NonBlank
+    remaining_percent: int = Field(strict=True, ge=0, le=99)
+
+
+class MarkBlockDoneAction(_Strict):
+    type: Literal["mark_block_done"]
+    issue_id: str
+    event_id: str
+
+
+class DeleteIssueAction(_Strict):
+    type: Literal["delete_issue"]
+    issue_id: str
+
+
+class RecordRemainingAction(_Strict):
+    type: Literal["record_remaining"]
+    issue_id: str
+    remaining_percent: int = Field(strict=True, ge=1, le=99)
+
+
+ProgressAction = Annotated[
+    MarkBlockDoneAction | DeleteIssueAction | RecordRemainingAction,
+    Field(discriminator="type"),
+]
+
+
+class ProgressRequest(_Strict):
+    assignee: NonBlank
+    day: IsoDay
+    reports: list[ProgressReport] = Field(min_length=1)
+    confirm: StrictBool = False
+    actions: list[ProgressAction] | None = None
+
+    @field_validator("day")
+    @classmethod
+    def _real_day(cls, value: str) -> str:
+        date.fromisoformat(value)
+        return value
+
+    def parsed_day(self) -> date:
+        return date.fromisoformat(self.day)
+
+
+class ProgressProposal(BaseModel):
+    status: Literal["proposed"]
+    steps: list[StepModel]
+    actions: list[ProgressAction]
+
+
+class ProgressResponse(BaseModel):
+    status: Literal["ok"]
+    steps: list[StepModel]
+    actions: list[ProgressAction]
+    failed_step: None = None
+
+
+class ProgressErrorResponse(BaseModel):
+    status: Literal["partial", "failed"]
+    steps: list[StepModel]
+    actions: list[ProgressAction] | None = None
+    failed_step: Step
+    error: FocusDayErrorBody
