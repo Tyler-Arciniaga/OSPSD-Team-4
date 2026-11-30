@@ -150,8 +150,9 @@ absent, so the configured default, 90, applies. The planner checks its
 inputs with no issues: `America/New_York` is a valid zone, 09:00 is before
 17:00, and the busy interval is RFC 3339 with whole seconds, an offset, and
 start before end. The assignee `tyler` is lowercase, as required (F1). The
-doc path is built now, `/standups/2026-11-19/tyler.md`, from the validated
-`day` and `assignee`. There is no `replay`.
+doc path is built now from the validated `day`: `/standup-2026-11-19.md`
+at the root of the caller's own storage (this recorded run, from before
+#114, wrote `/standups/2026-11-19/tyler.md`, as the steps below show). There is no `replay`.
 
 **0b. `check_doc` (since F5, not in this recording).** Because there is no
 `replay`, `StorageAdapter.check_doc_absent` calls `get_metadata` on the doc
@@ -199,9 +200,10 @@ event ID booked for it:
 tries `replace` first, and when the file does not exist yet (`NotFoundError`)
 it calls `create`. On this run Dropbox also created the missing
 `/standups/2026-11-19` folder, but the storage contract does not promise
-that, so the design no longer relies on it: since F2 the path is flat
-(`/standups/2026-11-19-tyler.md`), the operator creates `/standups` once
-during setup, and a missing folder is reported as an error. Result: path
+that, so the design no longer relies on it: F2 made the path flat in a
+folder the operator created, and #114 put the doc at the root of each user's
+own App Folder, `/standup-2026-11-19.md`, which always exists, so there is
+no folder to create or to miss. Result of this recorded run: path
 `/standups/2026-11-19/tyler.md`, id `id:oinkehfsr60AAAAAAAAADA`.
 
 ```markdown
@@ -618,13 +620,18 @@ Error mappings and response bodies:
     (`authorize_url`, `exchange`, `identity`, `refresh`, `revoke`) and how
     to `build` its contract provider from one user's tokens. Real ones are
     #112 to #114, in `connectors/` (the only package that imports provider
-    SDKs); `fakes/connectors.py` has in-memory OAuth servers whose
+    SDKs); nothing imports that package, so a connector loads only from its
+    `*_CONNECTOR` path and importing the app loads no provider SDK.
+    `fakes/connectors.py` has in-memory OAuth servers whose
     accounts each have their own tracker, calendar and storage. `build`
     also receives `ConnectionHooks` (#113): `save_tokens`, for tokens the
     provider's library refreshed during a call, and `grant_rejected`, which
     marks the connection `reconnect_required`. The Google Calendar connector
     (`connectors/google_calendar.py`) wraps team5-calendar's service so that
-    both happen, even when the call itself fails.
+    both happen, even when the call itself fails. The Dropbox connector
+    (`connectors/dropbox.py`, #114) builds an SDK client that cannot refresh
+    on its own; an auth error during a storage call reaches `StorageAdapter`,
+    which marks the connection through its `on_reconnect_required` callback.
   - **Tables** (migrations 3 and 4 in `schema.py`): `provider_connections`, one row per (user,
     provider), with a new `id` on every connect, `status`
     (`active` | `reconnect_required`), the account, scopes, settings and
@@ -691,6 +698,31 @@ Error mappings and response bodies:
     plans and the grant behind. Only then is the grant revoked, best
     effort. A failed revoke still returns 200, with a `revoke_url` for
     doing it by hand.
+  - **Dropbox** (`connectors/dropbox.py`, #114): a Scoped App with **App
+    Folder** access and only `files.content.read` and `files.content.write`
+    (least privilege: docs land in `Apps/<app>/` of each user's own Dropbox).
+    The authorize URL asks for offline access, PKCE S256 and exactly those
+    scopes, and the exchange is rejected, and its grant revoked, if Dropbox
+    returns no refresh token or either scope is missing. `build` makes a
+    `dropbox.Dropbox` from the access token and a naive UTC expiry only, with
+    no refresh token or app secret, so the SDK cannot refresh behind the
+    lock above (rejected alternative: letting the SDK refresh, whose new
+    token would never be saved). Disconnect calls `auth_token_revoke()`,
+    refreshing an expired access token first (Dropbox's last about four
+    hours), without saving it.
+  - **A token rejected during an operation:** the refresh logic above only
+    sees a token the provider rejects *at refresh*. Dropbox can also reject
+    one mid-call, so the connector's storage wrapper turns an `AuthError`
+    anywhere in a call's exception chain into `ReconnectRequired`, for
+    Team 3's and Team 1's package alike (each translates it differently, but
+    both keep it as the cause). The storage adapter then returns 409
+    `reconnect_required` on `check_doc` or `write_standup_doc`, and
+    `ConnectionService.mark_reconnect_required` marks the connection, the
+    same state a rejected refresh leaves. A failure while marking is logged
+    and never replaces the 409. Other Dropbox errors keep their mapping.
+  - **Team 3's `.env` loading:** their package calls `load_dotenv()` on
+    import. Startup therefore re-checks the removed variables after the
+    connectors are loaded, and the image excludes `.env` files.
   - No endpoint takes a connection or user ID, so a user can only name
     their own connections.
 - **Until #109:** plans are still keyed by `assignee`. Focus-day records the
@@ -1030,7 +1062,8 @@ failure of a read step during the proposal has the same body.
 | Uncertain create | 502 `provider_error`, `may_have_applied: true`, not retryable | Events before it in `created`; this one may exist with no known ID | Check the calendar first. Replaying anyway can create a duplicate | `test_uncertain_create_is_reported_and_not_retried` |
 | Calendar grant revoked or expired (Google rejects the user's refresh token, or team5-calendar reports `PROVIDER_UNAVAILABLE`, retryable=False) | 409 `reconnect_required` (`details.provider: google_calendar`) on the failing step (`create_events`, or `mark_blocks_done` for progress); `created` lists only the events that exist. The connection is marked `reconnect_required` and its tokens dropped | Events booked before the failure stay | The user reconnects (`POST /v1/connections/google_calendar`), then replays, or confirms again if `created` is empty. A temporary Google outage (`retryable=True`) is a retryable `provider_error` and leaves the connection `active` | `test_revoked_calendar_grant_needs_a_reconnect`, `test_ac7_ac9_a_revoked_grant_during_create_events_is_409_reconnect_required`, `test_ac6_a_revoked_refresh_token_needs_a_reconnect_and_calls_no_calendar`, `test_ac8_a_retryable_calendar_outage_keeps_the_connection` |
 | Doc write fails after all events exist | Storage's code (for example 502 `provider_error`, `retryable: true` (F4)), `partial`, step `write_standup_doc` | Every event booked and in `created`; no doc, or possibly the doc (`may_have_applied`), which is harmless because rewriting it gives the same bytes | Replay: every event is confirmed with `get`, none recreated, and only the doc is written | `test_doc_failure_after_events_is_partial`, `test_replay_after_a_doc_failure_only_writes_the_doc` |
-| Doc folder missing (the operator has not created it) | 503 `service_not_configured`, `partial`, step `write_standup_doc`, not retryable (F2) | Every event booked and in `created`; no doc | Operator creates the folder (DEPLOYMENT.md, step 3); then replay | `test_missing_doc_folder_is_a_configuration_failure` |
+| ~~Doc folder missing (the operator has not created it)~~ | Retired by #114 (was 503 `service_not_configured`, F2). The doc is at the root of the user's own App Folder, which always exists, so the failure cannot happen and `storage_doc_folder_missing` was removed | None | None: no operator step | Root writes: `test_no_doc_folder_is_needed`, `test_no_doc_folder_is_needed_and_none_is_created` |
+| Dropbox rejects the user's token while the doc is checked or written (revoked, or expired between the refresh check and the call) | 409 `reconnect_required`, `details {provider: dropbox, reason}`, step `check_doc` (`failed`, no events) or `write_standup_doc` (`partial`: every event booked is in `created`), `may_have_applied: false` | The connection is marked `reconnect_required` and its tokens deleted, so the next request fails fast; other users unaffected | The user reconnects Dropbox (`POST /v1/connections/dropbox`), then replays | `test_an_auth_error_while_writing_the_doc_is_a_partial_409_reconnect`, `test_an_auth_error_while_checking_the_doc_fails_before_any_event`, `test_a_rejected_token_during_the_doc_write_is_a_partial_409`; control: `test_a_denied_path_is_still_access_denied_and_does_not_mark_the_connection` |
 | Doc write fails with no events (empty plan) | Storage's code, `failed` | Nothing | Replay or retry | `test_storage_failure_with_no_events_is_failed` |
 | Any step before `save_plan` fails | That step's error | No plan saved for the day (an earlier saved plan is kept) | As in that step's row; a successful replay saves the plan | `test_partial_run_saves_nothing`, `test_failed_run_saves_nothing`, `test_successful_replay_saves_the_plan` |
 | Saving the plan fails (database down or unreachable) | 500 `internal_error`, `retryable: true`, `may_have_applied: false`, step `save_plan`; `partial` if any event exists | Every event booked and the doc written; no plan saved (the save is one transaction) | Replay: events are confirmed with `get`, none recreated, the doc is rewritten and the plan saved | `test_save_failure_is_a_retryable_internal_error`, `test_replay_after_a_save_failure_saves_without_new_events` |
@@ -1068,8 +1101,17 @@ faulty release created; they have to be removed by hand
 - Team 5's Google app runs in Testing mode, whose refresh tokens can expire
   after 7 days. The token must be renewed before demos and grading.
 - The storage contract has no folder operation and does not promise that
-  `create` makes missing parent folders. The doc folder must be created once
-  during setup (F2).
+  `create` makes missing parent folders, so the doc is written at the root
+  of the user's own storage (`/standup-<YYYY-MM-DD>.md`, #114), which always
+  exists. The doc is therefore one per user and day: until #109 removes
+  `assignee`, the same user booking another assignee name for a day that has
+  a doc stops at `check_doc`.
+- **Team 1's storage is per-user too, but its evidence is single-account.**
+  `Team1DropboxConnector` builds `Team1DropboxStorage(client=...)` over the
+  same per-user client as Team 3's, and the connector tests run both. The
+  [storage-swap evidence](evidence/storage-swap.md), a live run of Team 1's
+  package, predates #114: it used one account's environment credentials
+  (`from_env`), which the product no longer reads.
 - At most 100 issues are read per request, the newest first; when the
   limit is reached the response sets `issues_truncated` (F6).
 - The doc check (F5) catches a repeated request only once its doc exists:
@@ -1115,7 +1157,7 @@ GitHub issue; the IDs F1 to F7 are used above.
 | ID | Change | Comment it answers | Status |
 | --- | --- | --- | --- |
 | F1 | `validate_assignee` accepts only lowercase, so every storage provider gives the same result | Assignee case on Dropbox | Done |
-| F2 | Stop relying on `create` making parent folders: the doc path becomes flat, `/standups/<YYYY-MM-DD>-<assignee>.md`, in one folder created at setup, and a missing folder is reported as `service_not_configured` | Parent folders aren't part of the contract | Done |
+| F2 | Stop relying on `create` making parent folders: the doc path becomes flat, `/standups/<YYYY-MM-DD>-<assignee>.md`, in one folder created at setup, and a missing folder is reported as `service_not_configured` | Parent folders aren't part of the contract | Done, **superseded by #114**: the doc is `/standup-<YYYY-MM-DD>.md` at the root of the user's own Dropbox App Folder, so there is no folder, no operator step and no "folder missing" failure |
 | F3 | Report invalid input as a separate first step, `validate`, instead of `plan` | Small clarity point | Done |
 | F4 | Storage provider errors in `write_standup_doc` are `retryable: true`, since rewriting the doc is safe | `retryable` seems inconsistent with this row | Done |
 | F5 | A run without `replay` checks the doc path first (new step `check_doc`) and returns 412 `precondition_failed` if the doc exists | Cases to add: same request without `replay` | Done |
