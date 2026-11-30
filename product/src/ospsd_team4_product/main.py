@@ -74,6 +74,7 @@ from ospsd_team4_product.auth.routes import router as auth_router
 from ospsd_team4_product.auth.service import AuthService, Unauthenticated
 from ospsd_team4_product.config import (
     ConfigError,
+    check_no_shared_credentials,
     docs_enabled,
     load_config,
     load_environment,
@@ -211,6 +212,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         config = load_config()
         auth_config = load_auth_config()
         connectors = load_connectors(connector_paths_from_env(os.environ))
+        # Importing a connector can change the environment: Team 3's Dropbox
+        # package loads a `.env` file when it is imported. Check again, so a
+        # `.env` that brings back a removed variable stops startup.
+        check_no_shared_credentials(os.environ)
         cipher = load_cipher()
         limits = load_rate_limits()
         store = build_store(config)
