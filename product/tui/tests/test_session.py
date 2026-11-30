@@ -5,6 +5,7 @@ import json
 import logging
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import httpx
 import pytest
@@ -12,6 +13,7 @@ import pytest
 from focus_day_tui import cli
 from focus_day_tui.app import FocusDayApp, FocusDayScreen
 from focus_day_tui.client import (
+    NOT_SIGNED_IN,
     REAUTHENTICATE,
     SERVER_UNREACHED,
     SESSION_ENDED,
@@ -21,10 +23,23 @@ from focus_day_tui.client import (
     RequestFailure,
     StatusAnswered,
 )
-from focus_day_tui.credentials import KeyringStore, MemoryStore
+from focus_day_tui.credentials import (
+    CREDENTIALS_FILE,
+    FileStore,
+    KeyringStore,
+    MemoryStore,
+)
 from focus_day_tui.signin_screen import SignInScreen
+from focus_day_tui.signout import other_stores
 from tests.bodies import ANSWERED, OK
-from tests.conftest import API_URL, FakeApi, MemoryKeyring, settle, signed_in
+from tests.conftest import (
+    API_URL,
+    USER_ID,
+    FakeApi,
+    MemoryKeyring,
+    settle,
+    signed_in,
+)
 from tests.fake_auth import UNAUTHENTICATED, FakeAuth
 
 MakeApp = Callable[..., FocusDayApp]
@@ -314,6 +329,126 @@ def test_sign_out_and_sign_out_all_cannot_be_combined(
         cli.parse_args(["--sign-out", "--sign-out-all"], environ={})
     assert exit_info.value.code == 2
     assert "not allowed with" in capsys.readouterr().err
+
+
+# Signing out looks in the keychain and the credentials file
+
+
+def file_store() -> FileStore:
+    # HOME is a temp dir (conftest.private_home).
+    return FileStore(Path.home() / CREDENTIALS_FILE, API_URL)
+
+
+IN_FILE = "Bearer fd_at_file"
+
+
+def in_file(user_id: str = USER_ID) -> None:
+    file_store().save(signed_in("fd_at_file", "fd_rt_file", user_id=user_id))
+
+
+def test_cli_sign_out_without_the_flag_ends_a_sign_in_kept_in_the_file(
+    api: FakeApi, memory_keyring: MemoryKeyring, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The file warning says `focus-day --sign-out` deletes it: no flag needed.
+    auth = FakeAuth().install(api)
+    in_file()
+    cli.main(["--api-url", API_URL, "--sign-out"], transport=api.transport)
+    assert auth.logouts == [IN_FILE]
+    assert not file_store().path.exists()
+    assert capsys.readouterr().out.strip() == SIGNED_OUT
+
+
+def test_cli_sign_out_ends_the_keychain_and_the_file_sessions(
+    api: FakeApi, memory_keyring: MemoryKeyring, capsys: pytest.CaptureFixture[str]
+) -> None:
+    auth = FakeAuth().install(api)
+    KeyringStore(API_URL).save(signed_in())
+    in_file()
+    cli.main(
+        ["--api-url", API_URL, "--store-token-in-file", "--sign-out"],
+        transport=api.transport,
+    )
+    assert sorted(str(value) for value in auth.logouts) == [IN_FILE, STORED]
+    assert memory_keyring.entries == {}
+    assert not file_store().path.exists()
+    assert capsys.readouterr().out.strip() == SIGNED_OUT  # said once
+
+
+def test_cli_sign_out_all_signs_the_account_out_once(
+    api: FakeApi, memory_keyring: MemoryKeyring, capsys: pytest.CaptureFixture[str]
+) -> None:
+    auth = FakeAuth().install(api)
+    KeyringStore(API_URL).save(signed_in())
+    in_file()  # the same account
+    cli.main(["--api-url", API_URL, "--sign-out-all"], transport=api.transport)
+    assert auth.logout_alls == [STORED]
+    assert auth.logouts == [IN_FILE]  # already ended: revoked, not repeated
+    assert memory_keyring.entries == {}
+    assert not file_store().path.exists()
+    assert capsys.readouterr().out.strip() == SIGNED_OUT_EVERYWHERE
+
+
+def test_cli_sign_out_all_signs_each_account_out(
+    api: FakeApi, memory_keyring: MemoryKeyring, capsys: pytest.CaptureFixture[str]
+) -> None:
+    auth = FakeAuth().install(api)
+    KeyringStore(API_URL).save(signed_in())
+    in_file(user_id="bbbbbbbb-0000-4000-8000-00000000000b")
+    cli.main(["--api-url", API_URL, "--sign-out-all"], transport=api.transport)
+    assert auth.logout_alls == [STORED, IN_FILE]
+    assert capsys.readouterr().out.strip() == SIGNED_OUT_EVERYWHERE
+
+
+@pytest.mark.usefixtures("fail_keyring")
+def test_cli_sign_out_all_without_a_keychain_uses_the_file(
+    api: FakeApi, capsys: pytest.CaptureFixture[str]
+) -> None:
+    auth = FakeAuth().install(api)
+    in_file()
+    cli.main(["--api-url", API_URL, "--sign-out-all"], transport=api.transport)
+    assert auth.logout_alls == [IN_FILE]
+    assert not file_store().path.exists()
+    assert capsys.readouterr().out.strip() == SIGNED_OUT_EVERYWHERE
+
+
+def test_cli_sign_out_revokes_and_deletes_a_file_others_can_read(
+    api: FakeApi, memory_keyring: MemoryKeyring, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Refused for signing in, but its session must still end.
+    auth = FakeAuth().install(api)
+    in_file()
+    file_store().path.chmod(0o640)
+    cli.main(["--api-url", API_URL, "--sign-out"], transport=api.transport)
+    assert auth.logouts == [IN_FILE]
+    assert not file_store().path.exists()
+    assert capsys.readouterr().out.strip() == SIGNED_OUT
+
+
+def test_cli_sign_out_with_nothing_stored_says_so(
+    api: FakeApi, memory_keyring: MemoryKeyring, capsys: pytest.CaptureFixture[str]
+) -> None:
+    auth = FakeAuth().install(api)
+    cli.main(["--api-url", API_URL, "--sign-out"], transport=api.transport)
+    assert auth.logouts == []
+    assert capsys.readouterr().out.strip() == NOT_SIGNED_IN
+
+
+async def test_sign_out_in_the_app_also_ends_a_sign_in_kept_in_the_file(
+    make_app: MakeApp, api: FakeApi, memory_keyring: MemoryKeyring
+) -> None:
+    auth = FakeAuth().install(api)
+    store = KeyringStore(API_URL)
+    store.save(signed_in())
+    in_file()
+    app = make_app(credentials=store, sign_out_stores=other_stores(store, API_URL))
+    async with app.run_test(size=SIZE) as pilot:
+        await settle(pilot)
+        app.action_sign_out()
+        await settle(pilot)
+        assert sign_in_message(app) == SIGNED_OUT
+    assert auth.logouts == [STORED, IN_FILE]
+    assert memory_keyring.entries == {}
+    assert not file_store().path.exists()
 
 
 # Secrets in logs

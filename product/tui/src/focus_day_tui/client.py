@@ -444,6 +444,16 @@ class ApiClient:
         self.sign_in_needed: SignInNeeded | None = None
         self._refresh_lock = asyncio.Lock()
 
+    def for_store(self, credentials: CredentialStore) -> ApiClient:
+        """Another client for the same API, holding `credentials`'s sign-in."""
+        return ApiClient(
+            self.base_url,
+            self.timeout,
+            self._transport,
+            credentials=credentials,
+            clock=self.clock,
+        )
+
     def _client(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(
             base_url=self.base_url, timeout=self.timeout, transport=self._transport

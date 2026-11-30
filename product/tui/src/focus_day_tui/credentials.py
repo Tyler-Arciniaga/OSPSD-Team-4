@@ -189,15 +189,16 @@ class FileStore:
         self.path = path
         self.api_url = api_url
 
-    def _read_all(self) -> dict[str, Any]:
-        """Raises InsecureCredentialFile for a file others can read."""
+    def _read_all(self, *, check_mode: bool = True) -> dict[str, Any]:
+        """Raises InsecureCredentialFile for a file others can read, unless
+        `check_mode` is False."""
         try:
             descriptor = os.open(self.path, os.O_RDONLY)
         except FileNotFoundError:
             return {}
         try:
             info = os.fstat(descriptor)
-            if _too_open(info):
+            if check_mode and _too_open(info):
                 raise InsecureCredentialFile(self.path)
             with os.fdopen(descriptor, "r", encoding="utf-8") as handle:
                 descriptor = -1
@@ -211,6 +212,11 @@ class FileStore:
 
     def load(self) -> Credential | None:
         return Credential.from_json(self._read_all().get(self.api_url))
+
+    def load_ignoring_mode(self) -> Credential | None:
+        """The entry even when others could read the file. For signing out
+        only: its session is revoked and the file deleted, never used."""
+        return Credential.from_json(self._read_all(check_mode=False).get(self.api_url))
 
     def save(self, credential: Credential) -> None:
         try:
@@ -281,6 +287,21 @@ def keychain_available() -> bool:
     return True
 
 
+def credentials_path(home: Path | None = None) -> Path:
+    return (home or Path.home()) / CREDENTIALS_FILE
+
+
+def device_stores(api_url: str, *, home: Path | None = None) -> list[CredentialStore]:
+    """Every place on this device that may hold a sign-in for `api_url`: the
+    keychain (when there is one) and the credentials file. Signing out looks
+    in all of them, whichever one this run uses."""
+    stores: list[CredentialStore] = []
+    if keychain_available():
+        stores.append(KeyringStore(api_url))
+    stores.append(FileStore(credentials_path(home), api_url))
+    return stores
+
+
 @dataclass(frozen=True)
 class OpenedStore:
     store: CredentialStore
@@ -294,7 +315,7 @@ def open_store(
     """The store for `api_url`: the file when asked, else the keychain, else
     memory."""
     if in_file:
-        path = (home or Path.home()) / CREDENTIALS_FILE
+        path = credentials_path(home)
         return OpenedStore(FileStore(path, api_url), file_warning(path))
     if keychain_available():
         return OpenedStore(KeyringStore(api_url))

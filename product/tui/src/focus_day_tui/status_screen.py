@@ -102,6 +102,15 @@ class StatusScreen(Screen[None]):
         self.show_messages([HINT])
         self._fit_layout(self.app.size.width)
 
+    def switch_account(self) -> None:
+        """Another account, or none, is signed in: drop the previous one's
+        answer, and any question still on its way."""
+        self.request_number += 1
+        self.workers.cancel_group(self, "status")
+        self.show_waiting(None)
+        self.clear_answer()
+        self.show_messages([HINT])
+
     def on_screen_resume(self) -> None:
         if self.loading_text is None:
             self.query_one("#query", Input).focus()

@@ -17,12 +17,19 @@ is pushed over Focus day at start. When the session ends mid-run, the
 client awaits `request_sign_in`, which pushes the same screen over the
 current one and returns once signed in; the request is then retried and no
 form loses its values. Sign out and Sign out everywhere are in the command
-palette (Ctrl+P).
+palette (Ctrl+P); they also end a sign-in kept in the keychain or the
+credentials file by an earlier run (`signout.py`).
+
+The screens hold one account's work: a proposal to book, a run to retry,
+answers. When another account (or none) is signed in, they drop it
+(`switch_account`), a request still running included, so nobody can book,
+retry or read what the previous account left on screen. Signing in again as
+the same account after a session ended keeps it all.
 """
 
 import asyncio
 import webbrowser
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime, time
 from pathlib import Path
@@ -69,6 +76,7 @@ from focus_day_tui.messages import (
 )
 from focus_day_tui.signin import SIGN_IN_TIMEOUT, OpenBrowser
 from focus_day_tui.signin_screen import SignInScreen
+from focus_day_tui.signout import sign_out_device
 from focus_day_tui.state import LastRun, LocalStateStore, Preferences
 from focus_day_tui.status_screen import StatusScreen
 from focus_day_tui.tabs import tab_line
@@ -218,9 +226,35 @@ class FocusDayScreen(Screen[None]):
         yield Static("", id=f"error-{key.replace('_', '-')}", classes="field-error")
 
     def on_mount(self) -> None:
-        self.last_run = self.focus_app.store.load_last_run()
+        self.last_run = self._own_last_run()
         self.query_one("#loading").display = False
         self.refresh_timeline()
+        self.check_service()
+
+    def _own_last_run(self) -> LastRun | None:
+        """The saved run to retry, when the signed-in account made it."""
+        app = self.focus_app
+        run = app.store.load_last_run()
+        if run is None or app.account is None or run.user_id != app.account:
+            return None
+        return run
+
+    def switch_account(self) -> None:
+        """Another account, or none, is signed in: drop the previous one's
+        proposal, run to retry and result, and any request still running.
+        The form keeps what was typed."""
+        self.workers.cancel_group(self, "request")
+        self.show_waiting(None)
+        self.proposal = None
+        self.last_run = self._own_last_run()
+        self.doc_path = None
+        self.requested = False
+        self.result_items = []
+        self.result_day = None
+        for selector in ("#steps", "#unscheduled", "#doc"):
+            self.query_one(selector, Static).update("")
+        self.refresh_timeline()
+        self.refresh_bindings()
         self.check_service()
 
     def _get(self, widget_id: str) -> str:
@@ -490,7 +524,10 @@ class FocusDayScreen(Screen[None]):
                 "write_standup_doc",
             ):
                 run = LastRun(
-                    request=request, plan=result.plan.raw, created=result.created
+                    request=request,
+                    plan=result.plan.raw,
+                    created=result.created,
+                    user_id=app.account or "",
                 )
                 try:
                     app.store.save_last_run(run)
@@ -581,9 +618,12 @@ class FocusDayApp(App[None]):
         open_browser: OpenBrowser = open_in_browser,
         sign_in_timeout: float = SIGN_IN_TIMEOUT,
         clock: Callable[[], datetime] | None = None,
+        sign_out_stores: Sequence[CredentialStore] = (),
     ) -> None:
         """`credentials` defaults to memory only (sign in at every start);
-        `notice` is shown once at start (credentials.open_store)."""
+        `notice` is shown once at start (credentials.open_store).
+        `sign_out_stores` are the other places a sign-in may be kept, ended
+        too by Sign out (signout.other_stores)."""
         super().__init__()
         self.client = ApiClient(
             api_url,
@@ -593,6 +633,10 @@ class FocusDayApp(App[None]):
             **({"clock": clock} if clock else {}),
         )
         self.client.sign_in_needed = self._sign_in_needed
+        self.sign_out_stores = sign_out_stores
+        # The account whose work the screens show (its user ID).
+        credential = self.client.credential
+        self.account: str | None = None if credential is None else credential.user_id
         self.store = LocalStateStore(state_dir)
         self.today = today or date.today()
         self.system_zone = system_zone or system_timezone()
@@ -635,6 +679,7 @@ class FocusDayApp(App[None]):
 
         def signed_in(_: None) -> None:
             self.refresh_account()
+            self.account_changed()
             if not future.done():
                 future.set_result(None)
 
@@ -645,13 +690,29 @@ class FocusDayApp(App[None]):
         self.refresh_account()
         await self.request_sign_in(message)
 
-    def refresh_account(self) -> None:
-        """Show who is signed in on every open screen's tab line."""
+    def _open_screens(self) -> list[Screen[Any]]:
+        """The stacked screens, and Status when it is mounted but not shown."""
         screens: list[Screen[Any]] = list(self.screen_stack)
         status = self.get_screen(STATUS_SCREEN)
         if status not in screens and status.is_mounted:
             screens.append(status)
-        for screen in screens:
+        return screens
+
+    def account_changed(self) -> None:
+        """After signing in or out: when the account is not the one whose
+        work the screens show, they drop that work."""
+        credential = self.client.credential
+        current = None if credential is None else credential.user_id
+        if current == self.account:
+            return
+        self.account = current
+        for screen in self._open_screens():
+            if isinstance(screen, FocusDayScreen | StatusScreen):
+                screen.switch_account()
+
+    def refresh_account(self) -> None:
+        """Show who is signed in on every open screen's tab line."""
+        for screen in self._open_screens():
             if isinstance(screen, FocusDayScreen):
                 line = tab_line("focus_day", self.display_name)
             elif isinstance(screen, StatusScreen):
@@ -681,8 +742,11 @@ class FocusDayApp(App[None]):
 
     @work(exclusive=True, group="sign-out")
     async def run_sign_out(self, *, everywhere: bool) -> None:
-        message = await self.client.sign_out(everywhere=everywhere)
+        message = await sign_out_device(
+            self.client, self.sign_out_stores, everywhere=everywhere
+        )
         self.refresh_account()
+        self.account_changed()
         self.request_sign_in(message)
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:

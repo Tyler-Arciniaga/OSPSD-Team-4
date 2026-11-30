@@ -85,7 +85,7 @@ Launch options:
 | `--api-url URL` | `$FOCUS_DAY_API_URL`, else `http://localhost:8000` | Where the product API runs |
 | `--timeout SECONDS` | `60` | How long to wait for each request |
 | `--store-token-in-file` | off | Keep your sign-in in `~/.config/focus-day/credentials.json` instead of the system keychain ([details](#no-keychain-linux)) |
-| `--sign-out` | | End this device's session and delete its stored sign-in, then exit without opening the screen |
+| `--sign-out` | | End this device's sessions and delete its stored sign-ins (keychain and file), then exit without opening the screen |
 | `--sign-out-all` | | End every session of your account, on every device, then exit |
 
 A bad option (for example `--timeout soon`) prints the usage and exits with
@@ -146,7 +146,9 @@ were booked, which one failed and which were skipped, and the panel says
 `Press r to finish booking.` Press `r`: the TUI sends the API the plan and
 the events it already booked (`replay`), so only the missing blocks are
 booked and nothing is booked twice. This also works after you close and
-reopen the app. With nothing to retry, `r` says `Nothing to retry.`
+reopen the app, as long as the same account is signed in: a saved run is
+never offered to another account. With nothing to retry, `r` says
+`Nothing to retry.`
 
 To try it, restart the API in step 2 with a calendar that fails on its
 second booking:
@@ -277,14 +279,24 @@ focus-day: /home/you/.config/focus-day/credentials.json can be read by other use
 
 | How | What it does |
 | --- | --- |
-| **Sign out** in the command palette (`Ctrl+P`), or `focus-day --sign-out` | Ends this session (`POST /auth/logout`) and deletes the stored sign-in |
+| **Sign out** in the command palette (`Ctrl+P`), or `focus-day --sign-out` | Ends this device's sessions (`POST /auth/logout`) and deletes the stored sign-ins |
 | **Sign out everywhere** in the command palette, or `focus-day --sign-out-all` | Ends every session of your account on every device (`POST /auth/logout-all`), for example after losing a laptop |
 
 The stored sign-in is deleted even when the API cannot be reached; then
 focus-day says `Signed out on this device; the server could not be reached
 to revoke the session.` Sign out again once the API is back if you need the
-session revoked on the server. Add `--store-token-in-file` to
-`--sign-out` to delete the file's sign-in.
+session revoked on the server.
+
+Both look in the system keychain **and** in
+`~/.config/focus-day/credentials.json`, with or without
+`--store-token-in-file`, so a sign-in kept by an earlier run in the other
+place is ended too. A credentials file that other users can read is not
+used to sign in, but signing out still revokes its session and deletes it.
+
+Signing out also clears what the previous account left on the screens: a
+plan waiting to be booked (`b`), a run to retry (`r`) and Status answers.
+The same happens when a session ends and a different account signs in;
+signing in again as the same account keeps them.
 
 ```sh
 focus-day                         # no sign-in yet: Sign in with Google -> browser -> back
@@ -319,7 +331,7 @@ In `~/.focus-day/` (or `$FOCUS_DAY_STATE_DIR`):
 | File | Contents | When |
 | --- | --- | --- |
 | `preferences.json` | assignee, window, block minutes, time zone | after each successful booking; used as the form's defaults next time |
-| `last-focus-day.json` | the request, `plan` and `created` of a run that stopped partway | after a run fails at booking or the doc; deleted after any successful booking (a proposal keeps it) |
+| `last-focus-day.json` | the request, `plan` and `created` of a run that stopped partway, and the ID of the account that ran it | after a run fails at booking or the doc; offered only to that account; deleted after any successful booking (a proposal keeps it) |
 
 Both are conveniences on your machine; deleting them is safe. Your sign-in
 is kept separately (see [Where your sign-in is kept](#where-your-sign-in-is-kept)).
@@ -366,6 +378,7 @@ rewrites `docs/sign-in.svg` and `docs/signed-in.svg`.
 | `credentials.py` | Where the sign-in is kept: keychain, memory or the `0600` file |
 | `signin.py` | The browser sign-in: PKCE and the loopback listener |
 | `signin_screen.py` | The sign-in screen |
+| `signout.py` | Sign out wherever a sign-in is kept: the session in use, the keychain and the file |
 | `messages.py` | Steps and errors in user terms |
 | `timeline.py` | The day timeline |
 | `state.py` | `preferences.json` and `last-focus-day.json` |

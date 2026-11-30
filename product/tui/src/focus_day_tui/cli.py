@@ -5,6 +5,10 @@ Launch options are checked before the UI opens; a bad one exits with code 2
 and a usage message (argparse's behavior). An unreachable API does not stop
 the app: it opens and shows the connection problem. A credentials file that
 other users can read stops it with code 1 (credentials.py).
+
+`--sign-out` and `--sign-out-all` look in the keychain and the credentials
+file, with or without `--store-token-in-file` (signout.py); a file others
+can read has its session revoked and is deleted.
 """
 
 import argparse
@@ -17,7 +21,13 @@ import httpx
 
 from focus_day_tui.app import DEFAULT_API_URL, DEFAULT_TIMEOUT, FocusDayApp
 from focus_day_tui.client import ApiClient
-from focus_day_tui.credentials import InsecureCredentialFile, open_store
+from focus_day_tui.credentials import (
+    InsecureCredentialFile,
+    MemoryStore,
+    device_stores,
+    open_store,
+)
+from focus_day_tui.signout import other_stores, sign_out_device
 from focus_day_tui.state import default_state_dir
 
 API_URL_ENV = "FOCUS_DAY_API_URL"
@@ -70,7 +80,10 @@ def parse_args(
     sign_out.add_argument(
         "--sign-out",
         action="store_true",
-        help="end this device's session and delete its stored sign-in, then exit",
+        help=(
+            "end this device's sessions and delete its stored sign-ins "
+            "(keychain and file), then exit"
+        ),
     )
     sign_out.add_argument(
         "--sign-out-all",
@@ -96,10 +109,17 @@ def main(
     opened = open_store(args.api_url, in_file=args.store_token_in_file)
     try:
         if args.sign_out or args.sign_out_all:
+            # Every place on this device, not only the one this run would use
+            # (signout.py): with or without --store-token-in-file.
             client = ApiClient(
-                args.api_url, args.timeout, transport, credentials=opened.store
+                args.api_url, args.timeout, transport, credentials=MemoryStore()
             )
-            print(asyncio.run(client.sign_out(everywhere=args.sign_out_all)))
+            stores = device_stores(args.api_url)
+            print(
+                asyncio.run(
+                    sign_out_device(client, stores, everywhere=args.sign_out_all)
+                )
+            )
             return
         app = FocusDayApp(
             api_url=args.api_url,
@@ -108,6 +128,7 @@ def main(
             transport=transport,
             credentials=opened.store,
             notice=opened.notice,
+            sign_out_stores=other_stores(opened.store, args.api_url),
         )
     except InsecureCredentialFile as exc:
         print(f"focus-day: {exc}", file=sys.stderr)

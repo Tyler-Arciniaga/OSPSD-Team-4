@@ -24,7 +24,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 import httpx
 
-from tests.conftest import DISPLAY_NAME, FakeApi
+from tests.conftest import DISPLAY_NAME, USER_ID, FakeApi
 
 Browser = Literal["approve", "deny", "ignore", "wrong_state_then_approve"]
 UNAUTHENTICATED = {
@@ -51,6 +51,7 @@ class Page:
 class FakeAuth:
     browser: Browser = "approve"
     display_name: str = DISPLAY_NAME
+    user_id: str = USER_ID  # who signs in through this fake
     # What happened, for the tests to check.
     opened: list[str] = field(default_factory=list)
     pages: list[Page] = field(default_factory=list)
@@ -92,7 +93,7 @@ class FakeAuth:
                 "refresh_token": refresh,
                 "refresh_expires_in": 30 * 24 * 3600,
                 "user": {
-                    "id": "7d1c1f9e-0000-4000-8000-000000000001",
+                    "id": self.user_id,
                     "display_name": self.display_name,
                 },
             },

@@ -4,7 +4,9 @@
   from the last successful booking, used as the form's defaults.
 - `last-focus-day.json`: the request, `plan` and `created` of the last run
   that failed partway, so Retry can send them back as `replay`, even after
-  the app was closed. Deleted after any successful booking (a proposal
+  the app was closed, with the `user_id` of the account that ran it: it is
+  offered for retry only to that account, never to another one signed in
+  on this device (#108). Deleted after any successful booking (a proposal
   books nothing, so it keeps the file).
 
 These are conveniences for one person on one machine. A missing or unreadable
@@ -57,6 +59,9 @@ class LastRun:
     request: dict[str, Any]
     plan: dict[str, Any]
     created: dict[str, str]
+    # The account that ran it; "" for a run saved before sign-in existed,
+    # which no account is offered.
+    user_id: str = ""
 
     def replay_request(self) -> dict[str, Any]:
         """The original request, confirmed, with `replay` built from this run.
@@ -115,7 +120,13 @@ class LocalStateStore:
             )
         ):
             return None
-        return LastRun(request=request, plan=plan, created=created)
+        user_id = data.get("user_id", "")
+        return LastRun(
+            request=request,
+            plan=plan,
+            created=created,
+            user_id=user_id if isinstance(user_id, str) else "",
+        )
 
     def save_last_run(self, run: LastRun) -> None:
         self._write(LAST_RUN_FILE, asdict(run))

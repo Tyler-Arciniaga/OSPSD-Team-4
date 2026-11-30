@@ -80,6 +80,13 @@ class FakeApi:
         return httpx.MockTransport(self.handle)
 
 
+@pytest.fixture(autouse=True)
+def private_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`HOME` in a temp dir for every test: signing out looks in
+    `~/.config/focus-day/credentials.json`, which must never be the real one."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+
+
 @pytest.fixture
 def api() -> FakeApi:
     return FakeApi()
@@ -113,19 +120,21 @@ def make_app(api: FakeApi, state_dir: Path) -> Callable[..., FocusDayApp]:
 
 FAR_FUTURE = datetime(2099, 1, 1, tzinfo=UTC)
 DISPLAY_NAME = "Tyler A."
+USER_ID = "7d1c1f9e-0000-4000-8000-000000000001"
 
 
 def signed_in(
     access_token: str = "fd_at_stored",
     refresh_token: str = "fd_rt_stored",
     access_expires_at: datetime = FAR_FUTURE,
+    user_id: str = USER_ID,
 ) -> Credential:
     return Credential(
         access_token=access_token,
         access_expires_at=access_expires_at,
         refresh_token=refresh_token,
         refresh_expires_at=FAR_FUTURE,
-        user_id="7d1c1f9e-0000-4000-8000-000000000001",
+        user_id=user_id,
         display_name=DISPLAY_NAME,
     )
 
