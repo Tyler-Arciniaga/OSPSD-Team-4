@@ -511,7 +511,7 @@ def test_booking_another_users_saved_day_is_refused_before_any_provider_call(
     she booked must not replace her plan (and make it his, for disconnect)."""
     both.connect_all("alice")
     both.connect_all("bob")
-    assert both.focus_day("alice").status_code == 200
+    assert both.book("alice").status_code == 200
     calls = provider_calls()
     store = both.app.state.store
     alices = store.get_plan("alice", DAY)
@@ -545,14 +545,19 @@ def test_another_user_saving_the_day_during_a_run_is_not_overwritten(
     `may_have_applied`."""
     both.connect_all("alice")
     both.connect_all("bob")
-    assert both.focus_day("alice").status_code == 200
+    assert both.book("alice").status_code == 200
     store = both.app.state.store
     alices = store.get_plan("alice", DAY)
     monkeypatch.setattr(store, "plan_owner", lambda assignee, day: None)
+    request = {"assignee": "alice", "day": DAY.isoformat()}
+    proposal = both.client.post(
+        "/v1/focus-day", json=request, headers=both.headers("bob")
+    )
+    assert proposal.json()["status"] == "proposed"
 
     response = both.client.post(
         "/v1/focus-day",
-        json={"assignee": "alice", "day": DAY.isoformat()},
+        json=request | {"confirm": True, "approved_plan": proposal.json()["plan"]},
         headers=both.headers("bob"),
     )
 
