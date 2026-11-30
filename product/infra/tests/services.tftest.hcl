@@ -45,6 +45,21 @@ run "production_starts_on_the_bootstrap_digest_with_the_connectors" {
     error_message = "Production refuses to start with an old provider variable or shared credential set."
   }
   assert {
+    condition     = render_web_service.product.env_vars["TRELLO_CONNECTOR"].value == "ospsd_team4_product.connectors.trello:TrelloConnector"
+    error_message = "Production must use the Trello connector (OAuth 2.0, per user)."
+  }
+  assert {
+    condition = alltrue([
+      for name in ["TRELLO_CLIENT_ID", "TRELLO_CLIENT_SECRET"] :
+      contains(output.required_secrets.env_vars, name) && !contains(keys(render_web_service.product.env_vars), name)
+    ])
+    error_message = "The Trello OAuth client's id and secret must come from the env group, set by hand, never from Terraform."
+  }
+  assert {
+    condition     = !contains(output.required_secrets.env_vars, "TRELLO_API_KEY") && !contains(keys(render_web_service.product.env_vars), "TRELLO_API_KEY")
+    error_message = "TRELLO_API_KEY is no longer used (#112): the OAuth 2.0 client replaces it."
+  }
+  assert {
     condition     = contains(output.required_secrets.env_vars, "TOKEN_ENCRYPTION_KEYS") && !contains(keys(render_web_service.product.env_vars), "TOKEN_ENCRYPTION_KEYS")
     error_message = "Production's TOKEN_ENCRYPTION_KEYS must come from the env group, set by hand, never from Terraform."
   }

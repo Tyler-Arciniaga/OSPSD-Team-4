@@ -17,6 +17,9 @@ from ospsd_team4_product.fakes.connectors import (
 )
 from tests.connections.support import World, complete_oauth
 
+# The fake Trello connector builds a tracker only once a list is chosen (#112).
+CHOSEN_LIST = {"list_id": "L"}
+
 
 def test_authorize_url_carries_state_challenge_and_required_scopes(
     world: World,
@@ -119,14 +122,14 @@ def test_google_returns_a_refresh_token_on_first_consent_only(world: World) -> N
 def test_revoke_ends_the_grant(world: World) -> None:
     connector = world.fakes.trello
     tokens = complete_oauth(connector, "alice")
-    connector.build(tokens, {})
+    connector.build(tokens, CHOSEN_LIST)
 
     assert connector.revoke(tokens) is True
 
     assert connector.server.revoked("alice")
     assert connector.server.calls("revoke") == 1
     with pytest.raises(ReconnectRequired):
-        connector.build(tokens, {})
+        connector.build(tokens, CHOSEN_LIST)
     with pytest.raises(ReconnectRequired):
         connector.refresh(tokens)
 
@@ -165,14 +168,14 @@ def test_an_outage_is_retryable(world: World) -> None:
     with pytest.raises(ProviderTemporarilyUnavailable):
         connector.exchange(code, verifier)
     with pytest.raises(ProviderTemporarilyUnavailable):
-        connector.build(tokens, {})
+        connector.build(tokens, CHOSEN_LIST)
 
 
 def test_each_account_has_its_own_data(world: World) -> None:
     connector = world.fakes.trello
-    alice = connector.build(complete_oauth(connector, "alice"), {})
-    bob = connector.build(complete_oauth(connector, "bob"), {})
-    alice_again = connector.build(complete_oauth(connector, "alice"), {})
+    alice = connector.build(complete_oauth(connector, "alice"), CHOSEN_LIST)
+    bob = connector.build(complete_oauth(connector, "bob"), CHOSEN_LIST)
+    alice_again = connector.build(complete_oauth(connector, "alice"), CHOSEN_LIST)
 
     card = bob.create_issue("Bob's card")
 

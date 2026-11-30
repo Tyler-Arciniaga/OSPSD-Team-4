@@ -39,7 +39,8 @@ locals {
 
   secret_names = {
     env_vars = [
-      "TRELLO_API_KEY",
+      "TRELLO_CLIENT_ID",
+      "TRELLO_CLIENT_SECRET",
       "DROPBOX_APP_KEY",
       "DROPBOX_APP_SECRET",
       "TOKEN_ENCRYPTION_KEYS",
@@ -66,6 +67,7 @@ locals {
   # Configuration only, no secrets. The provider replaces a service's whole
   # variable list on each change, so every service variable is declared here.
   production_env_vars = merge(local.fake_connectors, {
+    TRELLO_CONNECTOR          = { value = "ospsd_team4_product.connectors.trello:TrelloConnector" }
     GOOGLE_CALENDAR_CONNECTOR = { value = "ospsd_team4_product.connectors.google_calendar:from_env" }
     DEFAULT_TIMEZONE          = { value = var.default_timezone }
     PUBLIC_BASE_URL           = { value = local.production_url }

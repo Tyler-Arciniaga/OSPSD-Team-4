@@ -8,7 +8,7 @@ per (user, provider) within this process.
 
 import threading
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
@@ -108,6 +108,22 @@ class InMemoryConnectionRepository:
                 row, status="reconnect_required", tokens=None, updated_at=now
             )
             return True
+
+    def update_settings(
+        self,
+        user_id: uuid.UUID,
+        provider: Provider,
+        connection_id: uuid.UUID,
+        settings: Mapping[str, object],
+        now: datetime,
+    ) -> ConnectionRecord | None:
+        with self._lock:
+            row = self._rows.get((user_id, provider))
+            if row is None or row.id != connection_id:
+                return None
+            updated = replace(row, settings=dict(settings), updated_at=now)
+            self._rows[(user_id, provider)] = updated
+            return updated
 
     @contextmanager
     def lock_for_refresh(

@@ -12,6 +12,10 @@ from issue_tracker_contract.errors import ErrorCode, ServiceError
 from issue_tracker_contract.interface import IssueProvider
 from issue_tracker_contract.models import MAX_LIST_LIMIT
 
+from ospsd_team4_product.connections.connector import (
+    ReconnectRequired,
+    reconnect_step_error,
+)
 from ospsd_team4_product.errors import Step, StepError
 from ospsd_team4_product.planner import PlanIssue
 
@@ -34,6 +38,10 @@ class IssueList:
 
 
 class TrackerAdapter:
+    """A ReconnectRequired the tracker raises (Trello rejected the user's
+    token, #112) is a 409 `reconnect_required`. Marking the connection is the
+    connector's job (`ConnectionHooks.grant_rejected`)."""
+
     def __init__(self, provider: IssueProvider) -> None:
         self._provider = provider
 
@@ -45,6 +53,8 @@ class TrackerAdapter:
         """
         try:
             issues = self._provider.list_issues(limit=MAX_LIST_LIMIT)
+        except ReconnectRequired as exc:
+            raise reconnect_step_error(exc, step) from None
         except ServiceError as exc:
             # Already in the HW1 model with a caller-safe message. A failed
             # read changes nothing; provider_error is worth retrying, as the
@@ -75,6 +85,8 @@ class TrackerAdapter:
         """Delete a completed issue. Missing issues are already applied."""
         try:
             self._provider.delete_issue(issue_id)
+        except ReconnectRequired as exc:
+            raise reconnect_step_error(exc, "delete_issues") from None
         except ServiceError as exc:
             if exc.code == ErrorCode.NOT_FOUND:
                 return

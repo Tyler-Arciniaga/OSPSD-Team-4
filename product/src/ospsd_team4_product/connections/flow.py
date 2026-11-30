@@ -35,9 +35,11 @@ from ospsd_team4_product.connections.connector import (
     Provider,
     ProviderTemporarilyUnavailable,
     ReconnectRequired,
+    RevokeUrlForAccount,
     TokenSet,
 )
 from ospsd_team4_product.connections.repository import (
+    ConnectionRecord,
     ConnectionRepository,
     ConnectRequest,
 )
@@ -187,6 +189,12 @@ class ConnectFlow:
             )
         try:
             record = self.service.record_connection(request.user_id, provider, tokens)
+        except AuthorizationFailed:
+            # The provider refused to say whose tokens these are (Trello:
+            # `members/me` answered 401 or 403): nothing was stored.
+            _log("connect_rejected", provider, "identity_rejected")
+            self._revoke_quietly(provider, tokens)
+            raise ConnectFailed(FAILED_PAGE, "identity_rejected") from None
         except ReconnectRequired, ProviderTemporarilyUnavailable:
             _log("connect_rejected", provider, "identity_unavailable")
             raise ConnectFailed(
@@ -230,5 +238,11 @@ class ConnectFlow:
         )
         return Disconnected(
             revoked_at_provider=revoked,
-            revoke_url=None if revoked else self._connectors.get(provider).revoke_url,
+            revoke_url=None if revoked else self._revoke_url(provider, record),
         )
+
+    def _revoke_url(self, provider: Provider, record: ConnectionRecord) -> str:
+        connector = self._connectors.get(provider)
+        if isinstance(connector, RevokeUrlForAccount):
+            return connector.revoke_url_for(record.account_label)
+        return connector.revoke_url

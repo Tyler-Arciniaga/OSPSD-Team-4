@@ -88,6 +88,7 @@ from ospsd_team4_product.connections.connector import (
     ProviderSet,
     ProviderTemporarilyUnavailable,
     ReconnectRequired,
+    SettingsRequired,
     connector_paths_from_env,
     load_connectors,
     reconnect_step_error,
@@ -99,6 +100,7 @@ from ospsd_team4_product.connections.service import (
     ConnectionService,
     RepositoryConnectionService,
 )
+from ospsd_team4_product.connections.trello_routes import router as trello_router
 from ospsd_team4_product.errors import Step, StepError
 from ospsd_team4_product.factories import (
     build_auth_store,
@@ -158,6 +160,7 @@ PROGRESS_PATH = "/v1/progress"
 AUTH_PATH_PREFIX = "/auth/"
 # The browser pages: their errors are HTML, never JSON.
 BROWSER_PATHS = ("/auth/start", "/auth/callback")
+CONNECTIONS_PATH_PREFIX = "/v1/connections/"
 
 RATE_LIMITED_MESSAGE = "Too many requests. Try again later."
 RATE_LIMIT_UNAVAILABLE_MESSAGE = (
@@ -249,6 +252,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         repository, connectors, now=lambda: app.state.clock()
     )
     app.state.connections = connections
+    app.state.connectors = connectors
     app.state.connect_flow = ConnectFlow(
         service=connections,
         repository=repository,
@@ -285,6 +289,7 @@ app.add_middleware(SecurityHeaders)
 app.add_middleware(RequestContextMiddleware)
 app.include_router(auth_router)
 app.include_router(connections_router)
+app.include_router(trello_router)
 app.add_exception_handler(Unauthenticated, unauthenticated_response)
 app.add_exception_handler(ReauthenticationRequired, reauthentication_response)
 # The operations turn their own store failures into step errors; this
@@ -400,6 +405,15 @@ def _providers(
         return connections.providers_for(user_id, needs)
     except (ReconnectRequired, ProviderTemporarilyUnavailable) as exc:
         raise _connection_error(exc, step) from None
+    except SettingsRequired as exc:
+        # Before any provider is called: 412, naming the setting.
+        raise StepError(
+            step,
+            ErrorCode.PRECONDITION_FAILED,
+            exc.message,
+            details=[ErrorDetail(field=exc.field, message=exc.message)],
+            cause=f"{exc.field}_not_selected",
+        ) from None
     except StoreError as exc:
         # Like the other state store failures (`save_plan`, `read_plan`):
         # retryable, and nothing was done yet.
@@ -634,6 +648,11 @@ def handle_validation_error(
     if request.url.path == ME_PATH:
         return _plain_error(
             422, ErrorCode.INVALID_INPUT, "Request body is not valid", details
+        )
+
+    if request.url.path.startswith(CONNECTIONS_PATH_PREFIX):
+        return _plain_error(
+            422, ErrorCode.INVALID_INPUT, "The request is invalid", details
         )
 
     outcome = rejected_request(details)

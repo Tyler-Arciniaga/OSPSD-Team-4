@@ -36,7 +36,7 @@ HW2 image (accepted).
 
 | | Production (`ospsd-team4-product`) | Disposable (`ospsd-team4-product-disposable`) |
 | --- | --- | --- |
-| Connectors | The fake connectors (`*_CONNECTOR`) until the real ones land (#112, #113, #114); each user connects their own accounts | The fake connectors |
+| Connectors | The real Trello (#112) and Google Calendar (#113) connectors, and the fake Dropbox connector until `DROPBOX_CONNECTOR` is switched to the real one (#114); each user connects their own accounts | The fake connectors |
 | Credentials | The linked environment group | None; not linked to the group |
 | Smoke check | Ready on the commit; signed-out `POST /v1/focus-day`, `GET /v1/connections` and `GET /v1/me` get 401 `unauthenticated` | The same |
 | Created by | Always | `disposable` ticked on the apply workflow |

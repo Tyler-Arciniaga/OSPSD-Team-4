@@ -49,7 +49,11 @@ build-backend = "uv_build"
 [tool.uv.build-backend]
 module-name = ["ospsd_team4_product", "ospsd_team4_agent"]
 [tool.uv.sources]
-team-4-issue-tracker-trello = { git = "https://github.com/Tyler-Arciniaga/OSPSD-Team-4.git", tag = "team-4-issue-tracker-trello-v1.0.0", subdirectory = "team-4-trello-impl" }
+# 1.2.0 adds `access_token` (#112). Its tag is not published until the live
+# spike confirms the bearer host (docs/evidence/trello-oauth.md), so this is
+# pinned to the immutable commit. Switch to
+# tag = "team-4-issue-tracker-trello-v1.2.0" after the spike.
+team-4-issue-tracker-trello = { git = "https://github.com/Tyler-Arciniaga/OSPSD-Team-4.git", rev = "8943951ff36d70e1c6b806e5e8204966aef2c80a", subdirectory = "team-4-trello-impl" }
 team5-calendar = { git = "https://github.com/OSPSD-Team-5/OSPSD-Team-5.git", tag = "team5-calendar-v0.2.0", subdirectory = "packages/team5-calendar" }
 # Team 1 has not tagged its package yet: pinned to the reviewed commit on its
 # hw3-dropbox-package branch. Switch to a tag as soon as one exists.

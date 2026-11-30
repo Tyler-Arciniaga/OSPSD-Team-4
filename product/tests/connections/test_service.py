@@ -252,7 +252,7 @@ def test_a_missing_connector_path_names_the_variable() -> None:
 
 def test_providers_for_builds_only_what_the_operation_needs(world: World) -> None:
     """Issue-status needs only the tracker, so it works with only Trello."""
-    world.connect(ALICE, "trello", "alice-trello")
+    world.connect(ALICE, "trello", "alice-trello", {"list_id": "L"})
 
     providers = world.service.providers_for(ALICE, {"trello"})
 
