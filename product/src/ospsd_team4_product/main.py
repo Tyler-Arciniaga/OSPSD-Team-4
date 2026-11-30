@@ -392,6 +392,7 @@ def report_progress(
         tracker=TrackerAdapter(providers.tracker),
         calendar=CalendarAdapter(providers.calendar),
         store=state.store,
+        user_id=user.id,
     )
     outcome = operation.run(body, now=state.clock())
     return _progress_response(outcome)

@@ -696,6 +696,10 @@ Error mappings and response bodies:
   itself only updates a plan with no owner or the same owner, which covers
   a race between the two. Without this, Bob could book Alice's assignee
   and day, take ownership of her plan and delete it by disconnecting.
+  Progress makes the same check at `validate`: reporting on a plan another
+  user booked would rename her events, delete issues by her IDs in the
+  caller's own tracker and record her remaining work. A plan with no owner
+  (saved before #111) can still be booked over and reported on.
   Other users' plans are still readable through issue-status. #109
   re-keys the state by `user_id` and replaces that column and these checks.
   Pending approvals are deleted on disconnect once #116 exists.

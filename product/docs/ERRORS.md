@@ -574,6 +574,7 @@ and compares them with the approved actions before performing any writes.
 | Issue not in the approved plan | `invalid_input` | 422 |
 | Confirmation without actions | `invalid_input` | 422 |
 | No approved plan for the assignee and day | `not_found` | 404 |
+| The plan for the assignee and day was booked by another user | `access_denied` | 403 |
 | Confirmed actions differ from recomputed actions | `precondition_failed` | 412 |
 | A needed connection (Trello, Google Calendar) is missing, expired or revoked | `reconnect_required` ([above](#reconnect_required)) | 409 |
 

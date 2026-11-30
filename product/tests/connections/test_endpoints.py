@@ -567,3 +567,65 @@ def test_another_user_saving_the_day_during_a_run_is_not_overwritten(
     assert body["error"]["code"] == "access_denied"
     assert body["error"]["may_have_applied"] is True
     assert store.get_plan("alice", DAY) == alices
+
+
+@pytest.mark.parametrize("confirm", [False, True])
+def test_reporting_progress_on_another_users_plan_is_refused_before_any_provider_call(
+    both: Api, confirm: bool
+) -> None:
+    """Bob naming Alice's assignee must not mark her blocks done, delete
+    issues (in his own tracker, by her issue IDs) or record her remaining
+    work, whether he asks for a proposal or confirms actions he made up."""
+    both.connect_all("alice")
+    both.connect_all("bob")
+    booked = both.book("alice")
+    assert booked.status_code == 200
+    event_id = booked.json()["created"]["demo-1"]
+    store = both.app.state.store
+    alices = store.get_plan("alice", DAY)
+    calls = provider_calls()
+    request: dict[str, Any] = {
+        "assignee": "alice",
+        "day": DAY.isoformat(),
+        "reports": [{"issue_id": "demo-1", "remaining_percent": 0}],
+    }
+    if confirm:
+        request |= {
+            "confirm": True,
+            "actions": [
+                {"type": "mark_block_done", "issue_id": "demo-1", "event_id": event_id},
+                {"type": "delete_issue", "issue_id": "demo-1"},
+            ],
+        }
+
+    response = both.client.post(
+        "/v1/progress", json=request, headers=both.headers("bob")
+    )
+
+    assert response.status_code == 403
+    body = response.json()
+    assert body["failed_step"] == "validate"
+    assert body["error"]["code"] == "access_denied"
+    assert body["error"]["may_have_applied"] is False
+    assert provider_calls() == calls
+    assert store.get_plan("alice", DAY) == alices
+    assert store.get_remaining("alice") == {}
+
+
+def test_alice_can_report_progress_on_her_own_plan(both: Api) -> None:
+    both.connect_all("alice")
+    both.connect_all("bob")
+    assert both.book("alice").status_code == 200
+
+    response = both.client.post(
+        "/v1/progress",
+        json={
+            "assignee": "alice",
+            "day": DAY.isoformat(),
+            "reports": [{"issue_id": "demo-1", "remaining_percent": 50}],
+        },
+        headers=both.headers("alice"),
+    )
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "proposed"
