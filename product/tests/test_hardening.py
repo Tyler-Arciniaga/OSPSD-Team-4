@@ -14,7 +14,7 @@ import sys
 import time
 import uuid
 from collections.abc import Generator, Iterator
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import psycopg
@@ -157,7 +157,7 @@ def _snapshot(auth: Auth) -> tuple[Any, ...]:
     return (
         dict(providers.calendar.events),  # type: ignore[attr-defined]
         dict(providers.storage.files),  # type: ignore[attr-defined]
-        state.store.get_plan("tyler", datetime(2026, 11, 18).date()),
+        state.store.get_plan("tyler", date(2026, 11, 18)),
     )
 
 
