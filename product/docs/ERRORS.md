@@ -101,6 +101,14 @@ first step. Events already booked stay in `created`, and the run is
 Dropbox permission error keeps today's `access_denied` mapping and does not
 mark the connection.
 
+Trello (#112) works the same way for the tracker: a 401 from Trello during
+`list_issues` or `find_issue` (cards read), or during `delete_issues`, fails
+that step with the 409 body above (`details.provider: trello`, `reason:
+revoked`), marks the connection and deletes its tokens. A 403 is
+`access_denied` and does not mark the connection, and a 429 or 5xx is a
+retryable `provider_error`; no Trello response text is ever returned or
+logged, only the status code (as `cause`, in logs).
+
 The fix is `POST /v1/connections/{provider}` and retrying. If refreshing
 failed transiently (an outage, a timeout, or another request for the same
 connection refreshing it for longer than the lock wait), the operation
@@ -136,6 +144,37 @@ session sent with the callback is ignored.
 `revoked_at_provider: false` and a `revoke_url` where the user can remove
 access by hand: the connection was already deleted, so no usable token
 remains.
+
+### Trello list errors
+
+`GET /v1/connections/trello/lists` and `PUT /v1/connections/trello/settings`
+return the plain error shape `{"error": {"code", "message", "details"?,
+"retryable"?}}`:
+
+| Status | Code | When |
+| ------ | ---- | ---- |
+| 401 | `unauthenticated` | no session |
+| 409 | `reconnect_required` | no Trello connection (`details.reason: not_connected`), or Trello rejected the token (401; the connection is marked, as above) |
+| 403 | `access_denied` | Trello answered 403; the connection is not marked |
+| 502 | `provider_error`, `retryable: true` | Trello answered 429 or 5xx, timed out, or the refresh failed transiently; the connection and settings are unchanged |
+| 404 | `not_found` | `PUT`: `list_id` is not in the caller's own `/lists` result (another user's list and a list that does not exist look the same) |
+| 422 | `invalid_input` | `PUT`: the body is not exactly `{"list_id": "<1 to 64 characters>"}` |
+
+### `precondition_failed` for a missing list
+
+Focus-day (`validate`), progress (`validate`) and issue-status
+(`find_issue`) need the Trello connection's `list_id`. If the user has not
+chosen one, the step fails with 412 before any provider is built or called
+(so no calendar, storage or Trello call is made):
+
+```json
+{"code": "precondition_failed", "message": "Choose a Trello list",
+ "details": [{"field": "list_id", "message": "Choose a Trello list"}],
+ "step": "validate", "retryable": false, "may_have_applied": false}
+```
+
+The fix is `PUT /v1/connections/trello/settings`. Reconnecting the same
+Trello account keeps the list; connecting a different account clears it.
 
 ## Sign-in errors
 

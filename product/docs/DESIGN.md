@@ -741,6 +741,26 @@ Error mappings and response bodies:
     token would never be saved). Disconnect calls `auth_token_revoke()`,
     refreshing an expired access token first (Dropbox's last about four
     hours), without saving it.
+  - **Trello** (`connectors/trello.py`, #112): OAuth 2.0 (3LO) with PKCE
+    S256, `prompt=consent` and exactly `read:board:trello offline_access`
+    (the unconfirmed details are in
+    [evidence/trello-oauth.md](evidence/trello-oauth.md) and the
+    [limitations below](#trello-oauth-20-limitations)). The account is read
+    from `GET /1/members/me`; the label is `@username`. Refresh tokens
+    rotate, so every refresh saves the new one under the lock above.
+    `build` returns our Trello package's `TrelloIssueProvider(access_token=,
+    list_id=)` and raises `SettingsRequired` when the user has chosen no
+    list, which fails the operation with 412 `precondition_failed` and a
+    detail on `list_id` before any provider is built. The list is chosen
+    with `GET /v1/connections/trello/lists` and `PUT
+    /v1/connections/trello/settings`: only a list in the caller's own
+    `/lists` result is accepted (anything else is 404), and the save names
+    the connection that was read, so a reconnect in between is not changed.
+    Reconnecting the same Trello account keeps the list; connecting another
+    account clears it. Changing the list keeps the saved plans. A 401 during
+    an operation becomes `ReconnectRequired` (the tracker adapter, like the
+    storage adapter above), a 403 stays `access_denied` and does not mark
+    the connection, and a 429 is a retryable `provider_error`.
   - **A token rejected during an operation:** the refresh logic above only
     sees a token the provider rejects *at refresh*. Dropbox can also reject
     one mid-call, so the connector's storage wrapper turns an `AuthError`
@@ -1130,6 +1150,22 @@ short internal cause, never the message, issue titles or provider text.
 A rollback to an earlier release does not undo calendar events or docs a
 faulty release created; they have to be removed by hand
 ([DEPLOYMENT.md, Roll back](DEPLOYMENT.md#roll-back)).
+
+### Trello OAuth 2.0 limitations
+
+Threat-model notes for the Trello connection. None is a known exploit; each
+is a place where Trello's behaviour is new or undocumented.
+
+| Limitation | Effect | Mitigation |
+| --- | --- | --- |
+| Trello's OAuth 2.0 (3LO) is new (2026-09-15) and its documentation is inconsistent (two token URLs, no scope-to-endpoint mapping) | A default may be wrong until the live check | Each URL and scope is one named constant; every live check is listed in [evidence/trello-oauth.md](evidence/trello-oauth.md); the package tag is not published until the bearer host is confirmed (the product pins its commit) |
+| `state` handling is undocumented | A callback could be forgeable if Trello dropped `state` | The service requires its own random, single-use, 10-minute `state` bound to the session, and PKCE S256, whatever Trello does |
+| Revocation (`DELETE /1/tokens/{token}`) is not documented for 3LO tokens | A disconnected grant may stay valid at Trello | The connection and its tokens are deleted first; a failed revoke tells the user to remove the app under Applications at `trello.com/u/<username>/account` |
+| Refresh tokens are single use, last 90 days, and a reused one "can be flagged as a breach" | Two requests refreshing with the same token could get the account flagged or lose the new token | One refresh per connection at a time under the shared row lock, the rotated token saved in the same transaction; a timeout or 5xx changes nothing, so the old token is retried; a rejected one marks the connection `reconnect_required` and deletes the tokens |
+| Scope is `read:board:trello` only | The product's writes (deleting completed cards) may be refused by Trello | A 403 is reported as `access_denied` without marking the connection; to be confirmed live |
+| Power-Up clients may only be authorized by members of the Power-Up's workspace (Trello's client configuration page) | A user outside that workspace cannot connect | Documented in [DEPLOYMENT.md](DEPLOYMENT.md#4-trello-the-oauth-20-client); the demo uses members of the owning workspace |
+| A user chooses the list | A forged `list_id` could read another user's list | `PUT /v1/connections/trello/settings` accepts only a list in the caller's own `/lists` result (404 otherwise) and every read uses the caller's token, so Trello itself refuses a list the caller cannot see |
+| Trello error bodies are provider text | Could leak into a response or log | They are never copied: only the status code is kept, and a scanning test checks every response and log |
 
 ## Known limitations and future work
 

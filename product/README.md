@@ -51,6 +51,7 @@ a log line naming the variable, never its value (see
 | `GOOGLE_CALENDAR_CONNECTOR` | yes | The same, for Google Calendar. The real one is `ospsd_team4_product.connectors.google_calendar:from_env` (#113) |
 | `GOOGLE_CALENDAR_CLIENT_ID` | with the real Google Calendar connector | The client ID of the **Web application** OAuth client users connect their own Google Calendar through. Separate from Clerk's client. Not read when a fake connector is selected ([DEPLOYMENT.md, Google Calendar OAuth client](docs/DEPLOYMENT.md#2-google-calendar-oauth-client)) |
 | `GOOGLE_CALENDAR_CLIENT_SECRET` | with the real Google Calendar connector | Its client secret. A secret: never logged or printed. The client's redirect URI is `<PUBLIC_BASE_URL>/v1/connections/google_calendar/callback` |
+| `TRELLO_CLIENT_ID`, `TRELLO_CLIENT_SECRET` | with the real Trello connector | The identity of the Trello **OAuth 2.0 client** users connect through ([DEPLOYMENT.md, step 4](docs/DEPLOYMENT.md#4-trello-the-oauth-20-client)). Not one user's credentials. The secret is never logged or printed. The old `TRELLO_API_KEY` is no longer used, and `TRELLO_TOKEN` and `TRELLO_LIST_ID` stop startup |
 | `DROPBOX_CONNECTOR` | yes | The same, for Dropbox. Real: `ospsd_team4_product.connectors.dropbox:DropboxConnector` (Team 3's package) or `...:Team1DropboxConnector` (Team 1's) |
 | `DROPBOX_APP_KEY`, `DROPBOX_APP_SECRET` | with the real Dropbox connector | The identity of the Dropbox **OAuth app** users connect through (a Scoped App with App Folder access and only `files.content.read` and `files.content.write`, [DEPLOYMENT.md, step 3](docs/DEPLOYMENT.md#3-dropbox-the-oauth-app)). They are not one user's credentials. The secret is never logged or printed |
 | `TOKEN_ENCRYPTION_KEYS` | yes | Keys that encrypt users' provider tokens at rest: `<version>:<base64 of 32 bytes>`, comma-separated, the first one current, e.g. `2:<new>,1:<old>` during a rotation. A secret: never logged or printed. Generate one with `uv run python -c "from ospsd_team4_product.connections.crypto import new_key_entry; print(new_key_entry(1))"`. Losing it means every user must reconnect ([DESIGN.md, Token encryption](docs/DESIGN.md#token-encryption)) |
@@ -78,7 +79,7 @@ connections](docs/DESIGN.md#provider-connections)). Connector values:
 
 | | Real connector | Fake (tests, disposable service) |
 | --- | --- | --- |
-| Trello | #112 | `ospsd_team4_product.fakes.connectors:FakeTrelloConnector` |
+| Trello | `ospsd_team4_product.connectors.trello:TrelloConnector` ([evidence](docs/evidence/trello-oauth.md)) | `ospsd_team4_product.fakes.connectors:FakeTrelloConnector` |
 | Google Calendar | `ospsd_team4_product.connectors.google_calendar:from_env` (#113) | `ospsd_team4_product.fakes.connectors:FakeGoogleCalendarConnector` |
 | Dropbox | `ospsd_team4_product.connectors.dropbox:DropboxConnector`, or `...:Team1DropboxConnector` for Team 1's package (#114) | `ospsd_team4_product.fakes.connectors:FakeDropboxConnector` |
 
@@ -303,6 +304,8 @@ which the service now refuses.
 | `POST /v1/connections/{provider}` | Signed in. Start connecting `trello`, `google_calendar` or `dropbox` → `{authorize_url, expires_at}` (10 minutes). Unknown provider: 404 |
 | `GET /v1/connections/{provider}/callback` | Browser: the provider's redirect back (`code`, `state`). Stores the connection under the user who started it and shows "Connected as <account>"; any problem shows a 400 page and stores nothing ([ERRORS.md](docs/ERRORS.md#connection-errors)) |
 | `GET /v1/connections` | Signed in. For each provider: `{provider, status: connected \| reconnect_required \| not_connected, account_label, scopes, connected_at, settings}`. Never tokens |
+| `GET /v1/connections/trello/lists` | Signed in, Trello connected. The caller's open boards and lists, read with their own token: `[{board_id, board_name, lists: [{list_id, list_name}]}]`. 409 `reconnect_required` if Trello is not connected or rejects the token; retryable 502 `provider_error` on a 429 or 5xx |
+| `PUT /v1/connections/trello/settings` | Signed in, Trello connected. `{"list_id"}` (nothing else: 422) chooses the list to plan from; only a list in the caller's own `/lists` is accepted (404 otherwise). Returns the connection (`settings.list_id`). Until a list is chosen, focus-day, issue-status and progress answer 412 `precondition_failed` with a detail on `list_id` |
 | `DELETE /v1/connections/{provider}` | Signed in. Disconnect: deletes the connection (and, for `trello` or `google_calendar`, the user's saved plans), then revokes it at the provider → 200 `{revoked_at_provider}` (plus `revoke_url` if revoking failed); 204 if there was no connection |
 
 Sign-in errors and the 401 `unauthenticated` response are in
