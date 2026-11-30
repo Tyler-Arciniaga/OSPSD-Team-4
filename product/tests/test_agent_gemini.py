@@ -7,7 +7,7 @@ from ospsd_team4_agent.gemini import ask_gemini
 
 
 def test_ask_gemini_sends_question_and_tool() -> None:
-    conversation = [
+    conversation: list[dict[str, object]] = [
         {"role": "user", "parts": [{"text": "When is the login bug scheduled?"}]}
     ]
     tool_call = {

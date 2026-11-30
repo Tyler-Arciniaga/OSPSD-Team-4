@@ -16,6 +16,7 @@ def test_agent_sends_lookup_result_back_to_gemini() -> None:
         contents = json.loads(request.content)["contents"]
         calls.append("gemini")
 
+        part: dict[str, object]
         if len(calls) == 1:
             assert contents == [{"role": "user", "parts": [{"text": question}]}]
             part = {
