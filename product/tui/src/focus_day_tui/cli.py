@@ -1,15 +1,23 @@
-"""`focus-day [--api-url URL] [--timeout SECONDS]`: open the TUI.
+"""`focus-day [--api-url URL] [--timeout SECONDS] [--store-token-in-file]
+[--sign-out | --sign-out-all]`: open the TUI, or sign out.
 
 Launch options are checked before the UI opens; a bad one exits with code 2
 and a usage message (argparse's behavior). An unreachable API does not stop
-the app: it opens and shows the connection problem.
+the app: it opens and shows the connection problem. A credentials file that
+other users can read stops it with code 1 (credentials.py).
 """
 
 import argparse
+import asyncio
 import os
+import sys
 from collections.abc import Mapping, Sequence
 
+import httpx
+
 from focus_day_tui.app import DEFAULT_API_URL, DEFAULT_TIMEOUT, FocusDayApp
+from focus_day_tui.client import ApiClient
+from focus_day_tui.credentials import InsecureCredentialFile, open_store
 from focus_day_tui.state import default_state_dir
 
 API_URL_ENV = "FOCUS_DAY_API_URL"
@@ -50,6 +58,25 @@ def parse_args(
         default=DEFAULT_TIMEOUT,
         help=f"seconds to wait for each request (default {DEFAULT_TIMEOUT:g})",
     )
+    parser.add_argument(
+        "--store-token-in-file",
+        action="store_true",
+        help=(
+            "keep your sign-in in ~/.config/focus-day/credentials.json (mode 0600) "
+            "instead of the system keychain, e.g. on a Linux box without one"
+        ),
+    )
+    sign_out = parser.add_mutually_exclusive_group()
+    sign_out.add_argument(
+        "--sign-out",
+        action="store_true",
+        help="end this device's session and delete its stored sign-in, then exit",
+    )
+    sign_out.add_argument(
+        "--sign-out-all",
+        action="store_true",
+        help="end every session of your account, on every device, then exit",
+    )
     args = parser.parse_args(argv)
     if args.api_url is None:
         try:
@@ -59,8 +86,30 @@ def parse_args(
     return args
 
 
-def main(argv: Sequence[str] | None = None) -> None:
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> None:
+    """`transport` is for tests (a fake API for --sign-out)."""
     args = parse_args(argv)
-    FocusDayApp(
-        api_url=args.api_url, timeout=args.timeout, state_dir=default_state_dir()
-    ).run()
+    opened = open_store(args.api_url, in_file=args.store_token_in_file)
+    try:
+        if args.sign_out or args.sign_out_all:
+            client = ApiClient(
+                args.api_url, args.timeout, transport, credentials=opened.store
+            )
+            print(asyncio.run(client.sign_out(everywhere=args.sign_out_all)))
+            return
+        app = FocusDayApp(
+            api_url=args.api_url,
+            timeout=args.timeout,
+            state_dir=default_state_dir(),
+            transport=transport,
+            credentials=opened.store,
+            notice=opened.notice,
+        )
+    except InsecureCredentialFile as exc:
+        print(f"focus-day: {exc}", file=sys.stderr)
+        raise SystemExit(1) from None
+    app.run()
