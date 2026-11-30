@@ -5,6 +5,15 @@ from pathlib import Path
 
 from ospsd_team4_product.fakes import InMemoryDocumentStorage
 
+# Sign-in configuration every app test supplies (startup requires it). The
+# issuer is never contacted: tests/auth fakes Clerk with httpx.MockTransport.
+FAKE_AUTH_ENV = {
+    "PUBLIC_BASE_URL": "http://127.0.0.1:8000",
+    "CLERK_ISSUER": "https://fake-clerk.clerk.accounts.dev",
+    "CLERK_CLIENT_ID": "fake-clerk-client-id",
+    "CLERK_CLIENT_SECRET": "fake-clerk-client-secret-0000",
+}
+
 
 class Provider:
     """A provider built with no arguments."""

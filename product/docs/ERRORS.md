@@ -8,9 +8,9 @@ repeating the tables.
 
 ## Codes and HTTP statuses
 
-The service reuses the HW1 error codes from `issue_tracker_contract.errors`
-(`ErrorCode`, `STATUS_FOR_CODE`) and adds no new ones, so callers branch on
-the same codes as for the HW2 service.
+The operations reuse the HW1 error codes from `issue_tracker_contract.errors`
+(`ErrorCode`, `STATUS_FOR_CODE`), so callers branch on the same codes as for
+the HW2 service. Sign-in adds its own codes, listed after this table.
 
 | Code                     | HTTP status |
 | ------------------------ | ----------- |
@@ -24,6 +24,49 @@ the same codes as for the HW2 service.
 
 `idempotency_key_reused` (422) and `request_in_progress` (409) exist in the
 HW1 model but the product does not use them.
+
+Level 4.1 adds product-level codes in the same `{"error": {"code",
+"message"}}` shape (the agreed list is in issue #106). Implemented so far:
+
+| Code              | HTTP status | When |
+| ----------------- | ----------- | ---- |
+| `unauthenticated` | 401         | A missing, malformed, unknown, expired or revoked credential: no or a non-`Bearer` `Authorization` header, an unknown or expired access token, a revoked session; also a rejected login code (`POST /auth/token`) or refresh token (`POST /auth/refresh`) |
+
+`unauthenticated` is one response for every case, so a caller cannot tell
+which check failed: the message is always `Sign in again.`, and the
+response sets `WWW-Authenticate: Bearer` and `Cache-Control: no-store`. The
+reason is logged (`event: unauthenticated`, a fixed `reason`), never the
+credential.
+
+## Sign-in errors
+
+`GET /auth/start` and `GET /auth/callback` are browser pages
+(`src/ospsd_team4_product/auth/`). A problem returns a 400 HTML page and
+never redirects:
+
+| Page message | Cause |
+| ------------ | ----- |
+| `This sign-in request is not valid. Start again from the terminal.` | `/auth/start`: `redirect_uri` is not exactly `http://127.0.0.1:<1024-65535>/callback`, `state` is not 16 to 128 URL-safe characters, `code_challenge` is not 43 base64url characters, or `code_challenge_method` is not `S256` |
+| `This sign-in link has expired. Start again from the terminal.` | `/auth/callback`: `state` is unknown, already used, or more than 10 minutes old |
+| `Sign-in failed. Start again from the terminal.` | `/auth/callback`: no `code`, Clerk's token endpoint failed, or the ID token failed verification (signature, `alg`, `iss`, `aud`, `exp`/`iat`, `nonce`, or `email_verified` not true) |
+
+If Clerk returns `error` for a known `state`, the browser is redirected to
+the terminal with `error=access_denied&state=<the terminal's state>`.
+
+Each failure logs `sign_in_rejected` (or `sign_in_denied`) with a fixed
+`reason`, never a code, token, nonce or email. A malformed JSON body on
+`POST /auth/token` or `/auth/refresh` is 422 `invalid_input`.
+
+If the state database cannot be reached (a `StoreError`):
+
+| Where | Response | Logged |
+| ----- | -------- | ------ |
+| `GET /auth/start`, `GET /auth/callback` | 503 HTML page `Sign-in is temporarily unavailable. Try again from the terminal in a minute.`, no redirect | `sign_in_unavailable` with the database error's class as `cause` |
+| `POST /auth/token`, `/auth/refresh`, `/auth/logout`, `/auth/logout-all`, and every request that checks the bearer token (`GET /v1/me`) | 500 `internal_error`, `The service is temporarily unavailable. Try again later.`, `Cache-Control: no-store` | `store_unavailable` with `cause` |
+
+Both are retryable: nothing was changed. They are logged as an outage,
+without a stack trace, not as `unexpected_error`. A login code whose
+exchange failed this way can be retried within its 60 seconds.
 
 ## Step errors
 
@@ -567,13 +610,17 @@ exits before serving requests. Messages name the variable, never its value.
 | `Missing required configuration: STATE_DB_URL`                    | `STATE_DB_URL` is unset or empty                             |
 | `STATE_DB_URL must be a postgresql:// URL (or memory:// for the in-memory store)` | the value is not a `postgresql://` or `postgres://` URL with a host, nor exactly `memory://` |
 | `Cannot connect to state database; check STATE_DB_URL`            | the database could not be reached within 5 seconds, rejected the credentials, or the tables could not be created |
+| `Missing required configuration: <VAR>`                           | `PUBLIC_BASE_URL`, `CLERK_ISSUER`, `CLERK_CLIENT_ID` or `CLERK_CLIENT_SECRET` is unset or blank |
+| `PUBLIC_BASE_URL must be an https:// URL (http:// only on localhost or 127.0.0.1)` | not an `https://` URL (or `http://` on a local host), or it has a query or fragment |
+| `CLERK_ISSUER must be an https:// URL`                            | not an `https://` URL, or it has a query or fragment         |
 
 Because providers are built at startup, a missing Dropbox credential stops
 the service instead of failing each request with `service_not_configured`.
 Likewise the service connects to the state database (and creates any
 missing tables) before serving, so a wrong or unreachable `STATE_DB_URL`
 stops startup. If the database goes down later, requests can fail at steps
-that access the state store, and the pool reconnects once it is back.
+that access the state store and in sign-in ([Sign-in
+errors](#sign-in-errors)), and the pool reconnects once it is back.
 
 ## Other HTTP errors
 

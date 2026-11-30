@@ -1,0 +1,142 @@
+"""Every table of the state database, as an ordered list of migrations.
+
+`PostgresStateStore.connect` (store.py) applies the migrations a database
+has not had yet, in order, in one transaction under an advisory lock, and
+records each one's number in `schema_migrations`. So every database (CI, a
+local Postgres, production) and every instance ends at the same schema.
+
+Changing the schema:
+
+- Append a new migration. Never edit, reorder or remove one that has been
+  released: a database that already applied it would never see the edit
+  (tests/test_schema.py pins each migration's text). A change to a table is
+  a new migration with `ALTER TABLE`, not an edit of its `CREATE TABLE`.
+- Keep a migration additive (a new table, a nullable column or one with a
+  default) while the release before it can still be rolled back to: the
+  older code then runs on the newer schema. Reverting the code never undoes
+  a migration.
+- Migrations 1 and 2 use `IF NOT EXISTS` because databases created their
+  tables before `schema_migrations` existed. Later ones need not.
+- Plain SQL only. Only store.py runs it (tests/test_import_boundary.py).
+
+Timestamps a migration's tables hold are written from the service's clock,
+never `now()`, wherever an expiry depends on them (tests freeze the clock).
+"""
+
+from typing import LiteralString
+
+# 1. The product's state: approved plans, remaining work and the
+# completion log (store.py).
+_STATE_TABLES = """
+CREATE TABLE IF NOT EXISTS approved_plans (
+    assignee text NOT NULL,
+    day date NOT NULL,
+    saved_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (assignee, day)
+);
+
+CREATE TABLE IF NOT EXISTS plan_blocks (
+    assignee text NOT NULL,
+    day date NOT NULL,
+    position integer NOT NULL,
+    issue_id text NOT NULL,
+    title text NOT NULL,
+    start_at text NOT NULL,
+    end_at text NOT NULL,
+    event_id text NOT NULL,
+    PRIMARY KEY (assignee, day, position),
+    UNIQUE (assignee, day, issue_id),
+    FOREIGN KEY (assignee, day) REFERENCES approved_plans ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS plan_blocks_issue_id ON plan_blocks (issue_id);
+
+CREATE TABLE IF NOT EXISTS remaining_work (
+    assignee text NOT NULL,
+    issue_id text NOT NULL,
+    remaining_percent integer NOT NULL
+        CHECK (remaining_percent BETWEEN 1 AND 100),
+    PRIMARY KEY (assignee, issue_id)
+);
+
+CREATE TABLE IF NOT EXISTS progress_log (
+    assignee text NOT NULL,
+    day date NOT NULL,
+    issue_id text NOT NULL,
+    remaining_percent integer NOT NULL
+        CHECK (remaining_percent BETWEEN 0 AND 100),
+    recorded_at timestamptz NOT NULL,
+    applied boolean NOT NULL DEFAULT false,
+    PRIMARY KEY (assignee, day, issue_id)
+);
+"""
+
+# 2. Sign-in and sessions (#106, #107; auth/store.py).
+#
+# Every secret a caller presents (access token, refresh token, login code,
+# `state_C`) is stored only as its SHA-256 digest (`bytea`, 32 bytes). The
+# nonce is also stored hashed. The one value stored as-is is `verifier_c`,
+# the PKCE verifier this service sends to Clerk: it is single-use, deleted
+# when the callback consumes its row, and expires after 10 minutes.
+_SIGN_IN_TABLES = """
+CREATE TABLE IF NOT EXISTS users (
+    id uuid PRIMARY KEY,
+    clerk_user_id text UNIQUE NOT NULL,
+    display_name text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    id uuid PRIMARY KEY,
+    user_id uuid NOT NULL REFERENCES users ON DELETE CASCADE,
+    access_hash bytea UNIQUE NOT NULL,
+    access_expires_at timestamptz NOT NULL,
+    -- The access token replaced by the last refresh, valid until it expires.
+    previous_access_hash bytea,
+    previous_access_expires_at timestamptz,
+    refresh_hash bytea UNIQUE NOT NULL,
+    refresh_expires_at timestamptz NOT NULL,
+    -- The refresh token replaced by the last refresh: presenting it again
+    -- revokes the session (reuse detection).
+    previous_refresh_hash bytea,
+    authenticated_at timestamptz NOT NULL,
+    created_at timestamptz NOT NULL,
+    last_used_at timestamptz NOT NULL,
+    revoked_at timestamptz
+);
+
+CREATE INDEX IF NOT EXISTS sessions_user_id ON sessions (user_id);
+CREATE INDEX IF NOT EXISTS sessions_previous_access_hash
+    ON sessions (previous_access_hash);
+CREATE INDEX IF NOT EXISTS sessions_previous_refresh_hash
+    ON sessions (previous_refresh_hash);
+
+CREATE TABLE IF NOT EXISTS auth_requests (
+    state_hash bytea PRIMARY KEY,
+    nonce_hash bytea NOT NULL,
+    verifier_c text NOT NULL,
+    challenge_t text NOT NULL,
+    state_t text NOT NULL,
+    redirect_uri text NOT NULL,
+    created_at timestamptz NOT NULL,
+    expires_at timestamptz NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS login_codes (
+    code_hash bytea PRIMARY KEY,
+    user_id uuid NOT NULL REFERENCES users ON DELETE CASCADE,
+    challenge_t text NOT NULL,
+    redirect_uri text NOT NULL,
+    created_at timestamptz NOT NULL,
+    expires_at timestamptz NOT NULL,
+    used_at timestamptz,
+    -- The session the first use created, revoked if the code is used again.
+    session_id uuid REFERENCES sessions ON DELETE SET NULL
+);
+"""
+
+# Migration N is MIGRATIONS[N - 1]. Append only.
+MIGRATIONS: tuple[LiteralString, ...] = (
+    _STATE_TABLES,
+    _SIGN_IN_TABLES,
+)

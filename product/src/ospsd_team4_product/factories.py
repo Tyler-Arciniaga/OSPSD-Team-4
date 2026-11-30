@@ -22,6 +22,7 @@ from calendar_contract import CalendarService
 from cloud_storage_api import DocumentStorage
 from issue_tracker_contract.interface import IssueProvider
 
+from ospsd_team4_product.auth.store import AuthStore, PostgresAuthStore
 from ospsd_team4_product.config import (
     CALENDAR_PROVIDER,
     MEMORY_STORE_URL,
@@ -92,3 +93,14 @@ def build_store(config: ProductConfig) -> StateStore:
         raise ConfigError(
             f"Cannot connect to state database; check {STATE_DB_URL}"
         ) from None
+
+
+def build_auth_store(config: ProductConfig, store: StateStore) -> AuthStore:
+    """The sign-in store: in the state database, sharing `store`'s connection
+    pool, or in memory for MEMORY_STORE_URL."""
+    if config.state_db_url == MEMORY_STORE_URL:
+        fakes = importlib.import_module("ospsd_team4_product.fakes")
+        return cast(AuthStore, fakes.InMemoryAuthStore())
+    if not isinstance(store, PostgresStateStore):
+        raise TypeError("a Postgres STATE_DB_URL builds a PostgresStateStore")
+    return PostgresAuthStore(store.pool)

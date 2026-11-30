@@ -58,6 +58,8 @@ from the Dropbox test account when they pile up.
 | `google-calendar-token.json` (Team 5's OAuth token) | Secret file | Product Render environment group, by hand; mounted at `/etc/secrets/google-calendar-token.json` |
 | `STATE_DB_URL` (production) | Secret | Product Render environment group, by hand: the state database's Internal Database URL ([State database](#state-database)) |
 | `STATE_DB_URL` (disposable) | Configuration | `product/infra/main.tf`: `memory://`, the in-memory store |
+| `PUBLIC_BASE_URL` (#107) | Configuration | `product/infra/main.tf`. Production: `https://<service_name>.onrender.com`, or `public_base_url` in `infra/variables.tf` if Render gave the service another URL. It must match the Clerk OAuth application's redirect URI, `<PUBLIC_BASE_URL>/auth/callback`. Disposable: its own onrender.com URL |
+| `CLERK_ISSUER`, `CLERK_CLIENT_ID`, `CLERK_CLIENT_SECRET` (#107) | Secret (the client secret) and the configuration that goes with it | Production: product Render environment group, by hand, all three from the same Clerk OAuth application ([evidence/clerk-setup.md](evidence/clerk-setup.md)). Disposable: placeholders in `product/infra/main.tf`, so it starts; signing in there does not work |
 | `PRODUCT_SECRETS_ENV_GROUP_ID` | Configuration | GitHub repository variable |
 | `RENDER_SERVICE_ID`, `SERVICE_URL` | Configuration | Variables of `product-production` and `product-disposable` |
 | `RENDER_API_KEY`, `TF_API_TOKEN`, `RENDER_OWNER_ID` | Secret / configuration | GitHub, as for HW2 |
@@ -198,8 +200,10 @@ Approved plans, remaining work and the completion log live in one Postgres
 database that every instance of the service shares
 ([DESIGN.md, State store](DESIGN.md#state-store)). It is created by hand,
 not by Terraform: a Terraform-managed database would put its password in
-Terraform state. The service creates its own tables on startup, so the
-database only has to exist.
+Terraform state. The service creates and migrates its own tables on
+startup (`src/ospsd_team4_product/schema.py`), so the database only has
+to exist. Rolling back a release does not undo a migration: the older
+release runs on the newer tables, which is why migrations stay additive.
 
 1. [ ] **Create it.** Render dashboard, **New**, **Postgres**:
    - Name `ospsd-team4-product-state`, database `focus_day`, user
