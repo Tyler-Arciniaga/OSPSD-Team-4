@@ -73,7 +73,14 @@ def test_a_database_from_before_migrations_keeps_its_data(
     first.close()
     with psycopg.connect(empty_postgres_url) as conn:
         conn.execute("DROP TABLE schema_migrations")
-        for table in ("login_codes", "auth_requests", "sessions", "users"):
+        for table in (
+            "connect_requests",
+            "provider_connections",
+            "login_codes",
+            "auth_requests",
+            "sessions",
+            "users",
+        ):
             conn.execute(f"DROP TABLE {table}")
 
     store = connect(empty_postgres_url)
