@@ -25,17 +25,20 @@ from starlette.requests import Request
 from starlette.responses import Response
 from starlette.routing import Route
 
+from ospsd_team4_product import main
 from ospsd_team4_product.config import ConfigError
-from ospsd_team4_product.factories import Providers
 from ospsd_team4_product.fakes import InMemoryRateCounter
 from ospsd_team4_product.hardening import MAX_BODY_BYTES, SecurityHeaders
 from ospsd_team4_product.main import app
+from ospsd_team4_product.orchestrator import FocusDay
 from ospsd_team4_product.pages import html_page
 from ospsd_team4_product.ratelimit import RateLimiter, RateLimits, Scope
 from ospsd_team4_product.store import StoreError
+from tests import app_support
+from tests.app_support import FAKES
 from tests.auth.conftest import Auth, running_auth
 from tests.conftest import LeakScanner
-from tests.test_focus_day import FAKES, REQUEST
+from tests.test_focus_day import REQUEST, Service, confirmed
 from tests.test_multi_instance import PRODUCT, start
 
 HSTS = "max-age=31536000"
@@ -74,6 +77,15 @@ def rate_rows(auth: Auth) -> list[tuple[str, datetime]]:
 
 def bearer(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
+
+
+def connected(auth: Auth) -> app_support.SignedIn:
+    """Tyler, signed in, with every provider connected to `tyler-<provider>`."""
+    app = auth.client.app
+    app_support.bind_clock(app)
+    tyler = app_support.sign_in(app)
+    app_support.connect_all(app, tyler.user_id, "tyler")
+    return tyler
 
 
 def assert_rate_limited(response: Any) -> None:
@@ -153,30 +165,41 @@ def test_an_unknown_refresh_token_counts_against_the_ip(auth: Auth) -> None:
 
 def _snapshot(auth: Auth) -> tuple[Any, ...]:
     state = auth.client.app.state  # type: ignore[attr-defined]
-    providers: Providers = state.providers
+    calendar = app_support.account("google_calendar", "tyler-google_calendar")
+    storage = app_support.account("dropbox", "tyler-dropbox")
     return (
-        dict(providers.calendar.events),  # type: ignore[attr-defined]
-        dict(providers.storage.files),  # type: ignore[attr-defined]
+        dict(calendar.events),
+        dict(storage.files),
         state.store.get_plan("tyler", date(2026, 11, 18)),
     )
 
 
 def test_over_the_write_limit_a_focus_day_changes_nothing(auth: Auth) -> None:
-    set_limit(auth, Scope.WRITE, 1)
-    token = auth.sign_in()["access_token"]
+    # Proposals count too: booking the 17th (2) and proposing the 18th (3)
+    # use up the limit, so confirming the 18th is over it.
+    set_limit(auth, Scope.WRITE, 3)
+    headers = connected(auth).headers
     other_day = REQUEST | {"day": "2026-11-17", "busy": []}
-    first = auth.client.post("/v1/focus-day", json=other_day, headers=bearer(token))
+    proposal = auth.client.post("/v1/focus-day", json=other_day, headers=headers)
+    first = auth.client.post(
+        "/v1/focus-day",
+        json=confirmed(other_day, proposal.json()["plan"]),
+        headers=headers,
+    )
     assert first.status_code == 200, first.text
+    proposed = auth.client.post("/v1/focus-day", json=REQUEST, headers=headers)
+    assert proposed.status_code == 200, proposed.text
+    confirm = confirmed(REQUEST, proposed.json()["plan"])
     before = _snapshot(auth)
 
-    over = auth.client.post("/v1/focus-day", json=REQUEST, headers=bearer(token))
+    over = auth.client.post("/v1/focus-day", json=confirm, headers=headers)
 
     assert_rate_limited(over)
     assert _snapshot(auth) == before
     assert before[2] is None  # the denied run's plan was never saved
-    # Control: the same request succeeds in the next window.
+    # Control: the same confirm succeeds in the next window.
     auth.clock.advance(minutes=1)
-    ok = auth.client.post("/v1/focus-day", json=REQUEST, headers=bearer(token))
+    ok = auth.client.post("/v1/focus-day", json=confirm, headers=headers)
     assert ok.status_code == 200, ok.text
     assert _snapshot(auth) != before
 
@@ -211,7 +234,7 @@ def test_retry_after_is_the_rest_of_the_window(auth: Auth) -> None:
 
 
 def test_a_failing_limit_query_closes_auth_and_opens_reads(auth: Auth) -> None:
-    signed_in = auth.sign_in()
+    tyler = connected(auth)
     tui = auth.tui()
     query = auth.browser_sign_in(tui, sub="user_bob", email="bob@example.com")
     sessions = len(auth.rows("sessions"))
@@ -221,16 +244,14 @@ def test_a_failing_limit_query_closes_auth_and_opens_reads(auth: Auth) -> None:
     read = auth.client.get(
         "/v1/issue-status",
         params={"issue_id": "demo-1", "day": "2026-11-18"},
-        headers=bearer(signed_in["access_token"]),
+        headers=tyler.headers,
     )
 
     assert token.status_code == 503
     assert len(auth.rows("sessions")) == sessions  # no session created
     assert read.status_code == 200, read.text
-    assert auth.me(signed_in["access_token"]).status_code == 200
-    focus = auth.client.post(
-        "/v1/focus-day", json=REQUEST, headers=bearer(signed_in["access_token"])
-    )
+    assert auth.me(tyler.access_token).status_code == 200
+    focus = auth.client.post("/v1/focus-day", json=REQUEST, headers=tyler.headers)
     assert focus.status_code == 503  # writes fail closed
 
 
@@ -307,25 +328,32 @@ def test_two_instances_share_one_counter(
 
 
 class Spy:
-    """Wraps the focus-day operation, counting the calls that reach it."""
+    """Counts the focus-day operations run (main builds one per request)."""
 
-    def __init__(self, operation: Any) -> None:
-        self.operation = operation
+    def __init__(self) -> None:
         self.calls = 0
 
-    def run(self, body: Any) -> Any:
-        self.calls += 1
-        return self.operation.run(body)
+    def operation(self, **kwargs: Any) -> Any:
+        operation = FocusDay(**kwargs)
+        spy = self
+
+        class Counted:
+            def run(self, body: Any) -> Any:
+                spy.calls += 1
+                return operation.run(body)
+
+        return Counted()
 
 
 @pytest.fixture
 def service(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[TestClient, Spy]]:
+    """The app, signed in as tyler with every provider connected."""
     for name, value in FAKES.items():
         monkeypatch.setenv(name, value)
+    spy = Spy()
     with TestClient(app) as client:
-        state = client.app.state  # type: ignore[attr-defined]
-        spy = Spy(state.focus_day)
-        state.focus_day = spy
+        Service(client)
+        monkeypatch.setattr(main, "FocusDay", spy.operation)
         yield client, spy
 
 
@@ -396,6 +424,7 @@ def test_production_serves_no_api_docs(
 DEV_SCRIPT = """
 from fastapi.testclient import TestClient
 from ospsd_team4_product.main import app
+from ospsd_team4_product.orchestrator import FocusDay
 with TestClient(app) as client:
     print([client.get(p).status_code for p in ("/docs", "/redoc", "/openapi.json")])
 """
