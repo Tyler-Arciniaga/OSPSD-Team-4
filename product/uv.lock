@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.14"
 resolution-markers = [
     "python_full_version >= '3.15'",
@@ -1194,6 +1194,7 @@ dependencies = [
     { name = "cryptography" },
     { name = "dropbox-client-impl" },
     { name = "fastapi", extra = ["standard"] },
+    { name = "google-auth" },
     { name = "httpx" },
     { name = "psycopg", extra = ["binary", "pool"] },
     { name = "pydantic" },
@@ -1217,13 +1218,14 @@ requires-dist = [
     { name = "cryptography", specifier = ">=46" },
     { name = "dropbox-client-impl", git = "https://github.com/Shreyas191/OSPSD-Team-3.git?subdirectory=src%2Fdropbox_client_impl&tag=v0.3.0" },
     { name = "fastapi", extras = ["standard"], specifier = ">=0.142.2" },
+    { name = "google-auth", specifier = ">=2.59" },
     { name = "httpx", specifier = ">=0.28.1" },
     { name = "psycopg", extras = ["binary", "pool"], specifier = ">=3.3.9" },
     { name = "pydantic", specifier = ">=2.14" },
     { name = "pyjwt", extras = ["crypto"], specifier = ">=2.10" },
     { name = "team-4-issue-tracker-trello", git = "https://github.com/Tyler-Arciniaga/OSPSD-Team-4.git?subdirectory=team-4-trello-impl&tag=team-4-issue-tracker-trello-v1.0.0" },
     { name = "team1-dropbox-storage", git = "https://github.com/Dayana20/sandbox.git?subdirectory=packages%2Fteam1_dropbox&rev=784be97fc111338c6746b9d7288bf84a333a9b16" },
-    { name = "team5-calendar", git = "https://github.com/juno-junhyuk-lee/OSPSD-Team-5.git?subdirectory=packages%2Fteam5-calendar&tag=team5-calendar-v0.1.0" },
+    { name = "team5-calendar", git = "https://github.com/OSPSD-Team-5/OSPSD-Team-5.git?subdirectory=packages%2Fteam5-calendar&tag=team5-calendar-v0.2.0" },
     { name = "tzdata", specifier = ">=2025.2" },
 ]
 
@@ -1830,8 +1832,8 @@ dependencies = [
 
 [[package]]
 name = "team5-calendar"
-version = "0.1.0"
-source = { git = "https://github.com/juno-junhyuk-lee/OSPSD-Team-5.git?subdirectory=packages%2Fteam5-calendar&tag=team5-calendar-v0.1.0#a4da568621744584f54c076fb4db8311e3bb00d8" }
+version = "0.2.0"
+source = { git = "https://github.com/OSPSD-Team-5/OSPSD-Team-5.git?subdirectory=packages%2Fteam5-calendar&tag=team5-calendar-v0.2.0#782b1d37ca631d6612040a67210ec00434b623e9" }
 dependencies = [
     { name = "calendar-contract" },
     { name = "google-api-python-client" },

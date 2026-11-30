@@ -33,6 +33,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from ospsd_team4_product.connections.connector import (
     AccountIdentity,
     AuthorizationFailed,
+    ConnectionHooks,
     ConnectorSet,
     Provider,
     ProviderTemporarilyUnavailable,
@@ -354,7 +355,12 @@ class FakeConnector[R]:
             return False
         return True
 
-    def build(self, tokens: TokenSet, settings: Mapping[str, object]) -> R:
+    def build(
+        self,
+        tokens: TokenSet,
+        settings: Mapping[str, object],
+        hooks: ConnectionHooks | None = None,
+    ) -> R:
         return self._account(tokens).resource
 
     def _account(self, tokens: TokenSet) -> FakeAccount[R]:

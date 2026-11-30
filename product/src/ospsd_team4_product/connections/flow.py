@@ -24,7 +24,7 @@ import json
 import logging
 import secrets
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -60,6 +60,13 @@ SCOPES_PAGE = (
     "Not every permission Focus Day needs was granted."
     " Start again from the terminal and allow all of them."
 )
+# What to show when a provider granted fewer scopes than it needs, for the
+# providers whose consent screen lets the user untick one (#113).
+SCOPES_PAGES: Mapping[Provider, str] = {
+    "google_calendar": (
+        "Calendar access was not granted. Connect again and allow calendar access."
+    ),
+}
 UNAVAILABLE_PAGE = "The provider is unavailable. Try again from the terminal."
 
 
@@ -175,7 +182,9 @@ class ConnectFlow:
         if not connector.required_scopes <= tokens.scopes:
             _log("connect_rejected", provider, "insufficient_scopes")
             self._revoke_quietly(provider, tokens)
-            raise ConnectFailed(SCOPES_PAGE, "insufficient_scopes")
+            raise ConnectFailed(
+                SCOPES_PAGES.get(provider, SCOPES_PAGE), "insufficient_scopes"
+            )
         try:
             record = self.service.record_connection(request.user_id, provider, tokens)
         except ReconnectRequired, ProviderTemporarilyUnavailable:

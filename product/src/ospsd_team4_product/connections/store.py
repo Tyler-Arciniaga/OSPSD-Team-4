@@ -181,12 +181,14 @@ def _save_tokens(
     provider: Provider,
     tokens: TokenSet,
     now: datetime,
+    connection_id: uuid.UUID | None = None,
 ) -> bool:
     access_ct, refresh_ct, version = codec.seal(user_id, provider, tokens)
     cursor = conn.execute(
         "UPDATE provider_connections SET status = 'active', access_ct = %s,"
         " refresh_ct = %s, key_version = %s, access_expires_at = %s,"
-        " scopes = %s, updated_at = %s WHERE user_id = %s AND provider = %s",
+        " scopes = %s, updated_at = %s WHERE user_id = %s AND provider = %s"
+        " AND (%s::uuid IS NULL OR (id = %s::uuid AND status = 'active'))",
         (
             access_ct,
             refresh_ct,
@@ -196,6 +198,8 @@ def _save_tokens(
             now,
             user_id,
             provider,
+            connection_id,
+            connection_id,
         ),
     )
     return cursor.rowcount == 1
@@ -206,14 +210,17 @@ def _mark_reconnect_required(
     user_id: uuid.UUID,
     provider: Provider,
     now: datetime,
-) -> None:
-    conn.execute(
+    connection_id: uuid.UUID | None = None,
+) -> bool:
+    cursor = conn.execute(
         "UPDATE provider_connections SET status = 'reconnect_required',"
         " access_ct = NULL, refresh_ct = NULL, key_version = NULL,"
         " access_expires_at = NULL, updated_at = %s"
-        " WHERE user_id = %s AND provider = %s",
-        (now, user_id, provider),
+        " WHERE user_id = %s AND provider = %s"
+        " AND (%s::uuid IS NULL OR id = %s::uuid)",
+        (now, user_id, provider, connection_id, connection_id),
     )
+    return cursor.rowcount == 1
 
 
 @dataclass
@@ -306,16 +313,29 @@ class PostgresConnectionRepository:
                 delete_user_plans(conn, record.user_id)
 
     def save_tokens(
-        self, user_id: uuid.UUID, provider: Provider, tokens: TokenSet, now: datetime
+        self,
+        user_id: uuid.UUID,
+        provider: Provider,
+        tokens: TokenSet,
+        now: datetime,
+        *,
+        connection_id: uuid.UUID | None = None,
     ) -> bool:
         with self._transaction() as conn:
-            return _save_tokens(conn, self._codec, user_id, provider, tokens, now)
+            return _save_tokens(
+                conn, self._codec, user_id, provider, tokens, now, connection_id
+            )
 
     def mark_reconnect_required(
-        self, user_id: uuid.UUID, provider: Provider, now: datetime
-    ) -> None:
+        self,
+        user_id: uuid.UUID,
+        provider: Provider,
+        now: datetime,
+        *,
+        connection_id: uuid.UUID | None = None,
+    ) -> bool:
         with self._transaction() as conn:
-            _mark_reconnect_required(conn, user_id, provider, now)
+            return _mark_reconnect_required(conn, user_id, provider, now, connection_id)
 
     @contextmanager
     def lock_for_refresh(

@@ -91,16 +91,31 @@ class ConnectionRepository(Protocol):
         ...
 
     def save_tokens(
-        self, user_id: uuid.UUID, provider: Provider, tokens: TokenSet, now: datetime
+        self,
+        user_id: uuid.UUID,
+        provider: Provider,
+        tokens: TokenSet,
+        now: datetime,
+        *,
+        connection_id: uuid.UUID | None = None,
     ) -> bool:
         """Replace the tokens of an existing connection (status `active`).
-        Returns False, changing nothing, if there is no connection."""
+        Returns False, changing nothing, if there is no connection, or, with
+        `connection_id`, if the current connection's `id` is another one
+        (it was replaced since). The check is part of the same write."""
         ...
 
     def mark_reconnect_required(
-        self, user_id: uuid.UUID, provider: Provider, now: datetime
-    ) -> None:
-        """Set status `reconnect_required` and drop the tokens."""
+        self,
+        user_id: uuid.UUID,
+        provider: Provider,
+        now: datetime,
+        *,
+        connection_id: uuid.UUID | None = None,
+    ) -> bool:
+        """Set status `reconnect_required` and drop the tokens. Returns
+        whether a connection was changed: with `connection_id`, only the
+        connection with that `id` is."""
         ...
 
     def lock_for_refresh(

@@ -1,8 +1,14 @@
 locals {
   # Set by hand in the environment group named by var.secrets_env_group_id,
   # so their values never reach Terraform state. The service refuses to start
-  # without TOKEN_ENCRYPTION_KEYS, or if STATE_DB_URL is unset or its
-  # database cannot be reached.
+  # without TOKEN_ENCRYPTION_KEYS, if the Google Calendar connector's client
+  # ID or secret is missing, or if STATE_DB_URL is unset or its database
+  # cannot be reached.
+  #
+  # GOOGLE_CALENDAR_CLIENT_ID and GOOGLE_CALENDAR_CLIENT_SECRET are the Web
+  # application OAuth client each user connects their own Google Calendar
+  # through (#113). It is separate from the client Clerk signs users in with
+  # (product/docs/DEPLOYMENT.md, "Google Calendar").
   #
   # Since per-user connections (#111) it also refuses to start if any old
   # shared developer credential (TRELLO_TOKEN, TRELLO_LIST_ID,
@@ -42,13 +48,15 @@ locals {
       "CLERK_CLIENT_ID",
       "CLERK_CLIENT_SECRET",
       "CLERK_SECRET_KEY",
+      "GOOGLE_CALENDAR_CLIENT_ID",
+      "GOOGLE_CALENDAR_CLIENT_SECRET",
     ]
     secret_files = []
   }
 
-  # Each provider's connector (#111). Only the fake connectors exist until
-  # the real ones land (#112 Trello, #113 Google Calendar, #114 Dropbox);
-  # each then replaces its fake here, for production only.
+  # Each provider's fake connector (#111). The disposable service uses all
+  # three. Production replaces each with the real connector as it lands
+  # (#112 Trello, #113 Google Calendar, #114 Dropbox).
   fake_connectors = {
     TRELLO_CONNECTOR          = { value = "ospsd_team4_product.fakes.connectors:FakeTrelloConnector" }
     GOOGLE_CALENDAR_CONNECTOR = { value = "ospsd_team4_product.fakes.connectors:FakeGoogleCalendarConnector" }
@@ -58,11 +66,12 @@ locals {
   # Configuration only, no secrets. The provider replaces a service's whole
   # variable list on each change, so every service variable is declared here.
   production_env_vars = merge(local.fake_connectors, {
-    DEFAULT_TIMEZONE = { value = var.default_timezone }
-    PUBLIC_BASE_URL  = { value = local.production_url }
+    GOOGLE_CALENDAR_CONNECTOR = { value = "ospsd_team4_product.connectors.google_calendar:from_env" }
+    DEFAULT_TIMEZONE          = { value = var.default_timezone }
+    PUBLIC_BASE_URL           = { value = local.production_url }
   })
 
-  # The disposable service uses the fake connectors too. It needs no
+  # The disposable service uses only the fake connectors. It needs no
   # credentials and is not linked to the secrets. Its state store is in
   # memory (STATE_DB_URL=memory://): Render allows one free database per
   # workspace, and that one is production's.

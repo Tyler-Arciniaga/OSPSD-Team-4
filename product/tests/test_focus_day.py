@@ -797,7 +797,11 @@ def test_uncertain_create_is_reported_and_not_retried(service: Service) -> None:
     assert service.calendar.failures.calls("create") == 1
 
 
-def test_expired_calendar_token_is_a_configuration_failure(service: Service) -> None:
+def test_revoked_calendar_grant_needs_a_reconnect(service: Service) -> None:
+    """team5-calendar reports a revoked or invalid Google grant as a
+    non-retryable PROVIDER_UNAVAILABLE (#113): the user connects Google
+    Calendar again. The connection itself is marked by the connector
+    (tests/connectors/test_google_calendar.py)."""
     service.calendar.failures.fail(
         "create",
         CalendarError(
@@ -807,9 +811,16 @@ def test_expired_calendar_token_is_a_configuration_failure(service: Service) -> 
 
     response = service.book(REQUEST)
 
-    assert response.status_code == 503
-    assert response.json()["error"]["code"] == "service_not_configured"
-    assert response.json()["error"]["step"] == "create_events"
+    assert response.status_code == 409
+    body = response.json()
+    assert body["error"]["code"] == "reconnect_required"
+    assert body["error"]["step"] == "create_events"
+    assert body["error"]["details"] == {
+        "provider": "google_calendar",
+        "reason": "revoked",
+    }
+    assert body["error"]["retryable"] is False
+    assert body["created"] == {}
 
 
 def test_doc_failure_after_events_is_partial(service: Service) -> None:

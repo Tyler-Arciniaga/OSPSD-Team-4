@@ -91,6 +91,7 @@ read, it fails the same step with 500 `internal_error`, `retryable: true`
 | `Connecting failed. Start again from the terminal.` | the `state` was issued for another provider; no `code`; or the provider refused the code (unknown, used, or a PKCE mismatch) |
 | `You signed out after starting this connect. Sign in and start again.` | the session that started the connect has been revoked since |
 | `Access was not granted. Start again from the terminal to connect.` | the provider returned `error` (e.g. `access_denied`) |
+| `Calendar access was not granted. Connect again and allow calendar access.` | Google Calendar only (#113): the user unticked `calendar.events` on Google's consent screen; the grant is revoked, best effort. Other providers show the generic message below |
 | `Not every permission Focus Day needs was granted. Start again from the terminal and allow all of them.` | the granted scopes do not include the connector's `required_scopes`; the grant is revoked, best effort |
 
 If the provider is unavailable while the code is exchanged or the account
@@ -419,7 +420,8 @@ tracker changes, so it is not retryable.
 ## `create_events` (calendar)
 
 Source: `src/ospsd_team4_product/adapters/calendar.py`. Mapping from
-calendar-contract v0.1.0 `CalendarError`:
+calendar-contract v0.1.0 `CalendarError`. The calendar is the calling user's own
+Google Calendar (#113):
 
 | CalendarError                           | Code                   | retryable | may_have_applied            |
 | --------------------------------------- | ---------------------- | --------- | --------------------------- |
@@ -427,7 +429,7 @@ calendar-contract v0.1.0 `CalendarError`:
 | `NOT_FOUND`                             | not_found              | no        | no                          |
 | `ACCESS_DENIED`                         | access_denied          | no        | no                          |
 | `PROVIDER_UNAVAILABLE`, retryable=True  | provider_error         | yes       | no                          |
-| `PROVIDER_UNAVAILABLE`, retryable=False | service_not_configured | no        | no                          |
+| `PROVIDER_UNAVAILABLE`, retryable=False | reconnect_required (409) | no      | no                          |
 | `PROVIDER_ERROR` on create              | provider_error         | as given  | yes, unless retryable=True  |
 | `PROVIDER_ERROR` on get (replay)        | provider_error         | as given  | no                          |
 | any other exception on create           | provider_error         | no        | yes                         |
@@ -436,9 +438,15 @@ calendar-contract v0.1.0 `CalendarError`:
 
 Notes:
 
-- `PROVIDER_UNAVAILABLE` with retryable=False is how Team 5 reports a missing,
-  expired or revoked OAuth token. An operator must re-authorize, so it is a
-  configuration problem, not an outage.
+- `PROVIDER_UNAVAILABLE` with retryable=False is how Team 5 reports a revoked
+  or invalid OAuth grant. It is the user's own grant, so the user connects
+  Google Calendar again: 409 `reconnect_required` with
+  `details: {"provider": "google_calendar", "reason": "revoked"}`, on the
+  failing step (`create_events`, and `mark_blocks_done` for progress). The
+  connector also marks the connection `reconnect_required` and drops its
+  tokens. The same mapping applies to `get` on replay. With retryable=True it
+  is an outage: a retryable `provider_error`, and the connection stays
+  `active`.
 - An uncertain create (`PROVIDER_ERROR`, retryable=False, or any unexpected
   exception) is never retried, by the adapter or the orchestrator. Its message
   tells the caller to check the calendar before retrying.
@@ -628,7 +636,7 @@ with the failed step reported as `mark_blocks_done`. The operation uses
 | `INVALID_INPUT` | `invalid_input` | as given | no |
 | `ACCESS_DENIED` | `access_denied` | as given | no |
 | `PROVIDER_UNAVAILABLE`, retryable=True | `provider_error` | yes | no |
-| `PROVIDER_UNAVAILABLE`, retryable=False | `service_not_configured` | no | no |
+| `PROVIDER_UNAVAILABLE`, retryable=False | `reconnect_required` (409, `details.provider` `google_calendar`) | no | no |
 | `PROVIDER_ERROR` on replace | `provider_error` | as given | yes, unless retryable=True |
 | `PROVIDER_ERROR` on get | `provider_error` | as given | no |
 | Unexpected exception on replace | `provider_error` | no | yes |
@@ -712,7 +720,8 @@ exits before serving requests. Messages name the variable, never its value.
 | `<VAR> names a module that cannot be imported`                    | the module is not installed or fails to import               |
 | `<VAR> names an attribute that does not exist`                    | wrong attribute in the connector path                        |
 | `<VAR> must name a callable`                                      | the attribute is not a factory                               |
-| `<VAR> names a connector that could not be built`                | the connector's factory raised (e.g. its OAuth client credentials are missing) |
+| `<VAR> names a connector that could not be built`                | the connector's factory raised something other than a `ConfigError` |
+| `Missing required configuration: GOOGLE_CALENDAR_CLIENT_ID` or `GOOGLE_CALENDAR_CLIENT_SECRET` | `GOOGLE_CALENDAR_CONNECTOR` names the real connector (`ospsd_team4_product.connectors.google_calendar:from_env`) and the variable is unset or blank. A `PUBLIC_BASE_URL` problem is reported as for sign-in |
 | `<VAR> does not name a <provider> connector`                      | the factory returned something without the `Connector` operations, or a connector for another provider |
 | `<VAR> is set, but providers are connected per user (POST /v1/connections/{provider}); remove it` | `TRELLO_TOKEN`, `TRELLO_LIST_ID`, `CALENDAR_TOKEN_FILE` or `DROPBOX_REFRESH_TOKEN` is set: no request may fall back to one developer's account |
 | `<VAR> is no longer used; set the *_CONNECTOR variables instead and remove it` | `TRACKER_PROVIDER`, `CALENDAR_PROVIDER` or `STORAGE_PROVIDER` is set |
