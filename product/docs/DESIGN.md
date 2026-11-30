@@ -881,8 +881,9 @@ Fixed one-minute windows counted in the shared `rate_limits` table
 per check, so N instances share one count. Keys: `ip:<ip>:auth` (20),
 `session:<id>:refresh` (10; unknown tokens count under the IP key),
 `user:<id>:api` (120, applied in `current_user` to every `/v1/*` request),
-`user:<id>:write` (20, applied in `write_user` to `POST /v1/focus-day` and
-`POST /v1/progress`, proposals and confirms alike, so a booking costs two).
+`user:<id>:write` (20, applied in `write_user` to `POST /v1/focus-day`,
+`POST /v1/progress` (proposals and confirms alike, so a booking costs two),
+`POST /v1/connections/{provider}` and `DELETE /v1/connections/{provider}`).
 Every check runs before any provider call or state
 write. Over the limit: 429 `rate_limited` with `Retry-After`. Rows older than
 an hour are deleted at startup and on 1% of checks.

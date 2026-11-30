@@ -44,7 +44,7 @@ credential.
 | `rate_limited` | 429 | Over a rate limit (#117, DESIGN.md "Rate limits"). `Retry-After` gives the seconds left in the one-minute window (1 to 60). On `/auth/start` and `/auth/callback` the body is an HTML page |
 | `invalid_input` | 413 | A body over 64 KiB (`Content-Length` or chunked), rejected before parsing |
 | `invalid_input` | 414 | A query string over 2 KiB |
-| `service_not_configured` | 503 | The rate-limit counter (state database) is unavailable on a fail-closed route: `/auth/*` and writes (focus-day and progress). Reads fail open |
+| `service_not_configured` | 503 | The rate-limit counter (state database) is unavailable on a fail-closed route: `/auth/*` and writes (focus-day, progress, connection create/delete). Reads fail open |
 
 ### `reconnect_required`
 

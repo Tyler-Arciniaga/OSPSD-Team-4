@@ -204,6 +204,23 @@ def test_over_the_write_limit_a_focus_day_changes_nothing(auth: Auth) -> None:
     assert _snapshot(auth) != before
 
 
+def test_connection_create_and_delete_count_against_the_write_limit(
+    auth: Auth,
+) -> None:
+    set_limit(auth, Scope.WRITE, 1)
+    headers = connected(auth).headers
+
+    assert auth.client.delete(
+        "/v1/connections/dropbox", headers=headers
+    ).status_code in (
+        200,
+        204,
+    )
+    over = auth.client.post("/v1/connections/dropbox", headers=headers)
+
+    assert_rate_limited(over)
+
+
 def test_limits_reset_after_the_window_and_old_rows_are_deleted(auth: Auth) -> None:
     set_limit(auth, Scope.API, 1)
     body = auth.sign_in()

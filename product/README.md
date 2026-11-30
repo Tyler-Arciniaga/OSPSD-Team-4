@@ -64,7 +64,7 @@ a log line naming the variable, never its value (see
 | `RATE_LIMIT_AUTH_PER_MINUTE` | no, default `20` | Per client IP: `/auth/start`, `/auth/callback`, `/auth/token`, `/auth/refresh` with an unknown token |
 | `RATE_LIMIT_REFRESH_PER_MINUTE` | no, default `10` | Per session: `/auth/refresh` |
 | `RATE_LIMIT_API_PER_MINUTE` | no, default `120` | Per user: every authenticated `/v1/*` request |
-| `RATE_LIMIT_WRITE_PER_MINUTE` | no, default `20` | Per user: write operations (focus-day today) |
+| `RATE_LIMIT_WRITE_PER_MINUTE` | no, default `20` | Per user: focus-day, progress, and connection create/delete |
 | `FORWARDED_ALLOW_IPS` | no, image default `10.0.0.0/8` | Proxy addresses uvicorn trusts for `X-Forwarded-For` (the client IP used by the per-IP limit). See DESIGN.md "Client IP" |
 
 Each user connects their own Trello, Google Calendar and Dropbox accounts

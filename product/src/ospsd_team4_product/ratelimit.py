@@ -11,7 +11,7 @@ An in-process limiter would let each instance allow the full limit.
 |           |                        |         | with an unknown token                 |
 | `refresh` | `session:<id>:refresh` | 10/min  | `/auth/refresh`                       |
 | `api`     | `user:<id>:api`        | 120/min | every authenticated `/v1/*` request   |
-| `write`   | `user:<id>:write`      | 20/min  | write operations (focus-day today)    |
+| `write`   | `user:<id>:write`      | 20/min  | focus-day, progress, connect/disconnect |
 
 Each check is one statement (`INSERT ... ON CONFLICT ... DO UPDATE ...
 RETURNING count`) and runs before any provider call or state write. Over
