@@ -50,8 +50,10 @@ class InMemoryConnectionRepository:
         with self._lock:
             return self._rows.get((user_id, provider))
 
-    def upsert(self, record: ConnectionRecord) -> None:
+    def upsert(self, record: ConnectionRecord, *, delete_plans: bool = False) -> None:
         with self._lock:
+            if delete_plans and self._delete_plans is not None:
+                self._delete_plans(record.user_id)  # first, as in delete
             self._rows[(record.user_id, record.provider)] = record
 
     def save_tokens(

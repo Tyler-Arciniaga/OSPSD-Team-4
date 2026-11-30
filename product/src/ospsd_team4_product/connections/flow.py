@@ -41,7 +41,10 @@ from ospsd_team4_product.connections.repository import (
     ConnectionRepository,
     ConnectRequest,
 )
-from ospsd_team4_product.connections.service import RepositoryConnectionService
+from ospsd_team4_product.connections.service import (
+    RepositoryConnectionService,
+    revoke_quietly,
+)
 
 logger = logging.getLogger("ospsd_team4_product.connections")
 
@@ -193,10 +196,7 @@ class ConnectFlow:
         return record.account_label
 
     def _revoke_quietly(self, provider: Provider, tokens: TokenSet) -> bool:
-        try:
-            return self._connectors.get(provider).revoke(tokens)
-        except Exception:  # noqa: BLE001  (revoking is best effort)
-            return False
+        return revoke_quietly(self._connectors.get(provider), tokens)
 
     def disconnect(self, user_id: uuid.UUID, provider: Provider) -> Disconnected | None:
         """None if there was no connection (idempotent). The connection (and,

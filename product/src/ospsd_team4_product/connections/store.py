@@ -254,7 +254,7 @@ class PostgresConnectionRepository:
             ).fetchone()
         return None if row is None else self._codec.record(row)
 
-    def upsert(self, record: ConnectionRecord) -> None:
+    def upsert(self, record: ConnectionRecord, *, delete_plans: bool = False) -> None:
         if record.tokens is None:
             raise ValueError("a new connection needs tokens")
         access_ct, refresh_ct, version = self._codec.seal(
@@ -290,6 +290,8 @@ class PostgresConnectionRepository:
                     record.updated_at,
                 ),
             )
+            if delete_plans:
+                delete_user_plans(conn, record.user_id)
 
     def save_tokens(
         self, user_id: uuid.UUID, provider: Provider, tokens: TokenSet, now: datetime

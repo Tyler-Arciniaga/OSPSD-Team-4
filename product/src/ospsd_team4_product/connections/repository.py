@@ -77,8 +77,10 @@ class ConnectionRepository(Protocol):
         """The user's connection to `provider`, or None."""
         ...
 
-    def upsert(self, record: ConnectionRecord) -> None:
-        """Insert or replace the user's connection to `record.provider`."""
+    def upsert(self, record: ConnectionRecord, *, delete_plans: bool = False) -> None:
+        """Insert or replace the user's connection to `record.provider`. With
+        `delete_plans` (another account replaces the old one), the user's
+        saved plans are deleted with it, atomically."""
         ...
 
     def save_tokens(

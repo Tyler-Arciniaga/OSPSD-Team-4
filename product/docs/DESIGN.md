@@ -633,6 +633,20 @@ Error mappings and response bodies:
     provider returned `error`, or if the granted scopes are narrower than
     `required_scopes`. The connection is stored under the user who started
     the connect, whoever's browser finishes it, which defeats login CSRF.
+  - **Reconnect** (`service.py`, `record_connection`): connecting a
+    provider that is already connected replaces the row (new `id`).
+    - The **same** account keeps the stored refresh token when the new
+      exchange returned none, and keeps its settings. Google issues a
+      refresh token only on an account's first consent, so without this a
+      second connect would leave a connection that dies within the hour,
+      and every later connect would fail the same way. The old grant is not
+      revoked: Google revokes a whole grant, which would include the new
+      tokens. (At Trello the earlier token stays valid until it expires.)
+    - A **different** account is treated as a disconnect followed by a
+      connect: for the calendar and tracker, the user's saved plans are
+      deleted in the same transaction as the new row (their events and
+      issues are in the old account), and the old grant is then revoked,
+      best effort.
   - **Per request** (`service.py`): `providers_for(user, needs)` checks
     every needed connection, then builds only those providers. Focus-day
     needs all three; issue-status needs Trello; progress needs Trello and
@@ -914,6 +928,15 @@ faulty release created; they have to be removed by hand
   the Level 3 agent. Approval proves only that the caller sent back the
   plan it was shown; without authentication (F7) it does not prove who
   approved it.
+- **Possible follow-up, Google refresh tokens (#113):** reconnecting the
+  same Google account keeps the stored refresh token (Provider connections,
+  Reconnect). One case is left: after `invalid_grant` the stored tokens are
+  deleted, so there is nothing to keep, and if Google still holds the grant
+  (a Testing-mode refresh token expiring after 7 days, above) the next
+  consent may again return no refresh token. If that happens, the Google
+  connector can ask for `access_type=offline&prompt=consent` on every
+  connect, so Google always returns a refresh token. The cost is the
+  consent screen on every connect.
 - **The free state database is temporary.** Render's free Postgres
   [expires 30 days after creation](https://render.com/docs/free), and is
   deleted after a further 14-day grace period unless it is upgraded to a

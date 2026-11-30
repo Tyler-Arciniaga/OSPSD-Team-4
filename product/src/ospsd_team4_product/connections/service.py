@@ -17,11 +17,13 @@ disconnect flows in connections/flow.py.
 import logging
 import uuid
 from collections.abc import Callable, Collection, Mapping
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Literal, Protocol
 
 from ospsd_team4_product.connections.connector import (
     PROVIDERS,
+    Connector,
     ConnectorSet,
     Provider,
     ProviderSet,
@@ -244,8 +246,38 @@ class RepositoryConnectionService:
         """Store a new active connection for tokens from `Connector.exchange`,
         replacing any previous one (with a new `id`). The connect callback
         calls this after its state, session and scope checks
-        (connections/flow.py)."""
-        identity = self._connectors.get(provider).identity(tokens)
+        (connections/flow.py).
+
+        Reconnecting the **same** account keeps what the new exchange did
+        not return: the stored refresh token (Google issues one only on an
+        account's first consent, so the new tokens may have none) and the
+        stored settings, unless new ones are given. Its grant is not
+        revoked: at Google that would revoke the new tokens too.
+
+        Connecting a **different** account replaces the old one as a
+        disconnect would: for PLAN_PROVIDERS the user's saved plans are
+        deleted in the same transaction as the upsert (their events and
+        issues are in the old account), and the old grant is then revoked,
+        best effort.
+        """
+        connector = self._connectors.get(provider)
+        identity = connector.identity(tokens)
+        previous = self._repository.get(user_id, provider)
+        same_account = (
+            previous is not None
+            and previous.external_account_id == identity.external_account_id
+        )
+        if same_account and previous is not None:
+            kept = previous.tokens
+            if (
+                tokens.refresh_token is None
+                and kept is not None
+                and kept.refresh_token is not None
+            ):
+                tokens = replace(tokens, refresh_token=kept.refresh_token)
+            if settings is None:
+                settings = previous.settings
+        replaced = None if same_account else previous
         now = self._now()
         record = ConnectionRecord(
             id=uuid.uuid4(),
@@ -260,8 +292,21 @@ class RepositoryConnectionService:
             created_at=now,
             updated_at=now,
         )
-        self._repository.upsert(record)
+        self._repository.upsert(
+            record,
+            delete_plans=replaced is not None and provider in PLAN_PROVIDERS,
+        )
+        if replaced is not None and replaced.tokens is not None:
+            revoke_quietly(connector, replaced.tokens)
         return record
+
+
+def revoke_quietly(connector: Connector[object], tokens: TokenSet) -> bool:
+    """Revoke at the provider, best effort: False on any failure."""
+    try:
+        return connector.revoke(tokens)
+    except Exception:  # noqa: BLE001  (revoking is best effort)
+        return False
 
 
 def _usable_tokens(record: ConnectionRecord | None, provider: Provider) -> TokenSet:

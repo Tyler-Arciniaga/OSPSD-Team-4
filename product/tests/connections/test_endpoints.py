@@ -8,9 +8,10 @@ from typing import Any
 import psycopg
 import pytest
 
-from ospsd_team4_product.connections import store as connection_store
+from ospsd_team4_product.connections.connector import Provider
+from ospsd_team4_product.fakes.connectors import FakeOAuthError
 from ospsd_team4_product.main import app
-from ospsd_team4_product.store import UNAVAILABLE, StoreError
+from ospsd_team4_product.store import UNAVAILABLE, StoreError, delete_user_plans
 from tests import app_support
 from tests.connections.api import Api
 
@@ -353,7 +354,7 @@ def fail_deleting_plans(api: Api, monkeypatch: pytest.MonkeyPatch) -> None:
         )
         return
 
-    real = connection_store.delete_user_plans
+    real = delete_user_plans
     failed: list[bool] = []
 
     def fails_once(conn: Any, user_id: Any) -> None:
@@ -362,7 +363,10 @@ def fail_deleting_plans(api: Api, monkeypatch: pytest.MonkeyPatch) -> None:
             raise psycopg.OperationalError("connection lost")
         real(conn, user_id)
 
-    monkeypatch.setattr(connection_store, "delete_user_plans", fails_once)
+    # Where the connection repository looks it up.
+    monkeypatch.setattr(
+        "ospsd_team4_product.connections.store.delete_user_plans", fails_once
+    )
 
 
 def test_a_failed_disconnect_deletes_nothing_and_a_retry_finishes(
@@ -372,12 +376,14 @@ def test_a_failed_disconnect_deletes_nothing_and_a_retry_finishes(
     plans cannot be deleted, the connection stays, nothing is revoked, and
     the retry deletes both and revokes."""
     alice.connect_all("alice")
-    assert alice.focus_day("alice").status_code == 200
+    assert alice.book("alice").status_code == 200
     server = alice.connector("trello").server
     fail_deleting_plans(alice, monkeypatch)
 
-    with pytest.raises(StoreError):  # a 500 to a real client
-        alice.delete("alice", "trello")
+    failed = alice.delete("alice", "trello")
+
+    assert failed.status_code == 500
+    assert failed.json()["error"]["code"] == "internal_error"
 
     assert alice.record("alice", "trello") is not None
     assert plans(alice)["alice"] is True
@@ -390,6 +396,62 @@ def test_a_failed_disconnect_deletes_nothing_and_a_retry_finishes(
     assert alice.record("alice", "trello") is None
     assert plans(alice)["alice"] is False
     assert server.calls("revoke") == 1
+
+
+# Reconnecting
+
+
+def test_reconnecting_the_same_google_account_keeps_its_refresh_token(
+    alice: Api,
+) -> None:
+    """Google returns a refresh token only on an account's first consent, so
+    a second connect of the same account must keep the stored one, or the
+    connection dies within the hour and no reconnect can mend it."""
+    assert alice.connect("alice", "google_calendar").status_code == 200
+    first = alice.record("alice", "google_calendar")
+    assert first is not None and first.tokens is not None
+    assert first.tokens.refresh_token is not None
+
+    assert alice.connect("alice", "google_calendar").status_code == 200
+
+    second = alice.record("alice", "google_calendar")
+    assert second is not None and second.tokens is not None
+    assert second.id != first.id
+    assert second.tokens.refresh_token == first.tokens.refresh_token
+    server = alice.connector("google_calendar").server
+    assert server.calls("revoke") == 0  # at Google, that would revoke the new grant
+    alice.clock.advance(hours=1)  # the new access token is about to expire
+    refreshed = alice.service.tokens(alice.user_id("alice"), "google_calendar")
+    assert refreshed.access_expires_at > alice.clock.now
+    assert server.calls("refresh") == 1
+
+
+@pytest.mark.parametrize(
+    ("provider", "deletes_plans"),
+    [("google_calendar", True), ("trello", True), ("dropbox", False)],
+)
+def test_connecting_another_account_replaces_the_old_one(
+    both: Api, provider: Provider, deletes_plans: bool
+) -> None:
+    """Like a disconnect then a connect: the old grant is revoked, and the
+    plans whose events or issues are in the old account are deleted."""
+    both.connect_all("alice")
+    both.connect_all("bob")
+    assert both.book("alice").status_code == 200
+    assert both.book("bob").status_code == 200
+    old = both.record("alice", provider)
+    assert old is not None and old.tokens is not None
+    server = both.connector(provider).server
+
+    response = both.connect("alice", provider, account_id=f"alice-other-{provider}")
+
+    assert response.status_code == 200
+    new = both.record("alice", provider)
+    assert new is not None and new.external_account_id == f"alice-other-{provider}"
+    assert server.calls("revoke") == 1
+    with pytest.raises(FakeOAuthError):  # the old grant is gone
+        server.introspect(old.tokens.access_token)
+    assert plans(both) == {"alice": not deletes_plans, "bob": True}
 
 
 def provider_calls() -> int:

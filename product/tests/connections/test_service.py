@@ -328,3 +328,18 @@ def test_the_repository_service_is_a_connection_service(world: World) -> None:
     implementation."""
     service: ConnectionService = world.service
     assert service.record(ALICE, "trello") is None
+
+
+def test_reconnecting_the_same_account_keeps_its_settings(world: World) -> None:
+    """Settings chosen after connecting (#112's Trello list) survive a
+    reconnect of the same account, and are dropped for another account."""
+    tokens = complete_oauth(world.fakes.trello, "alice-trello")
+    world.service.record_connection(ALICE, "trello", tokens, {"list_id": "L1"})
+
+    world.connect(ALICE, "trello", "alice-trello")
+    kept = world.repository.get(ALICE, "trello")
+    world.connect(ALICE, "trello", "alice-other-trello")
+    switched = world.repository.get(ALICE, "trello")
+
+    assert kept is not None and kept.settings == {"list_id": "L1"}
+    assert switched is not None and switched.settings == {}
