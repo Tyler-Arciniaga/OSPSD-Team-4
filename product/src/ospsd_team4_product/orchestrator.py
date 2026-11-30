@@ -50,6 +50,7 @@ plain values.
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, time
+from math import ceil
 
 from issue_tracker_contract.errors import ErrorCode, ErrorDetail
 
@@ -386,10 +387,29 @@ class FocusDay:
         return replace(inputs, replay_plan=replay_plan, replay_created=replay_created)
 
     def _plan(self, issues: list[PlanIssue], inputs: _Inputs) -> Plan:
+        try:
+            remaining = self._store.get_remaining(inputs.assignee)
+        except StoreError as exc:
+            raise StepError(
+                "plan",
+                ErrorCode.INTERNAL_ERROR,
+                "Remaining work could not be read",
+                retryable=True,
+                cause=exc.cause or "store_error",
+            ) from None
+
+        adjusted_issues = [
+            replace(
+                issue,
+                minutes=ceil(inputs.minutes * remaining.get(issue.id, 100) / 100),
+            )
+            for issue in issues
+        ]
+
         # `validate` already ran the planner's input checks, so this is only
         # reached if the planner and those checks disagree.
         try:
-            return inputs.plan(issues)
+            return inputs.plan(adjusted_issues)
         except PlanInputError as exc:
             raise _invalid(exc, "plan") from None
 

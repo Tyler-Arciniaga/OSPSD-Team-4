@@ -5,7 +5,10 @@ product service. `POST /v1/focus-day` reads issues from our tracker and
 proposes focus blocks around the caller's busy times. Once the caller
 confirms that exact plan, it books the blocks in a calendar and writes a
 standup doc to cloud storage. `GET /v1/issue-status` answers whether an
-issue is scheduled, from its owner's approved plan. The tracker is our
+issue is scheduled, from its owner's approved plan.
+`POST /v1/progress` records completed and unfinished work against an
+approved plan after the caller reviews and confirms the proposed actions.
+The tracker is our
 Trello package, the calendar is Team 5's Google Calendar package, and the
 storage is Team 3's Dropbox package, each chosen by configuration.
 
@@ -144,6 +147,67 @@ the response
 request again without `replay` once its doc exists returns 412
 `precondition_failed` on `check_doc` and books nothing.
 
+### Reporting progress
+
+After confirming a focus-day plan, the caller can report progress on
+the issues scheduled for that day.
+
+With the in-memory providers and the approved plan from the previous
+example:
+
+```sh
+PROGRESS='{"assignee": "tyler", "day": "2026-11-19",
+           "reports": [
+             {"issue_id": "demo-1", "remaining_percent": 0},
+             {"issue_id": "demo-3", "remaining_percent": 25}
+           ]}'
+
+# 1. Propose: returns the actions without modifying any state.
+curl -s -X POST localhost:8000/v1/progress \
+  -H 'content-type: application/json' \
+  -d "$PROGRESS" | tee progress-proposal.json
+
+# 2. Confirm: send the same reports and the approved actions.
+jq -c --argjson body "$PROGRESS" \
+  '$body + {confirm: true, actions: .actions}' progress-proposal.json \
+  | curl -s -X POST localhost:8000/v1/progress \
+      -H 'content-type: application/json' -d @-
+```
+
+A remaining percentage of 0 marks an issue as completed. Its calendar
+block is renamed to `Done: <issue title>` without changing its times,
+and the issue is deleted from the tracker.
+
+Values from 1 to 99 record unfinished work. Issues omitted from the
+report remain unchanged. Reported issues must belong to the saved
+approved plan for the supplied assignee and day.
+
+A proposal performs no writes. Confirmation requires the returned
+actions unchanged; modified, reordered or removed actions are rejected
+with 412 `precondition_failed`.
+
+A successful confirmation returns `status: ok` with all five steps:
+
+- `validate`
+- `log_progress`
+- `mark_blocks_done`
+- `delete_issues`
+- `record_remaining`
+
+Subsequent focus-day plans adjust block durations using the stored
+remaining percentage. For example, 25 percent remaining with a default
+duration of 90 minutes produces a 23-minute block, rounded up.
+
+If a provider fails during confirmation, the response identifies the
+failed step and whether the operation partially succeeded. After
+addressing the failure, the caller can retry the same confirmed request
+without duplicating applied progress entries.
+
+See [DESIGN.md, Report progress](docs/DESIGN.md#report-progress) and
+[ERRORS.md](docs/ERRORS.md#post-v1progress) for the workflow, recovery
+behavior and error mappings.
+
+
 ### Several instances
 
 `docker-compose.yml` runs two service instances (ports 8001 and 8002, with
@@ -175,6 +239,7 @@ exact commands.
 | `GET /healthz` | Liveness: the process is serving |
 | `GET /readyz` | Readiness: configuration loaded; reports the deployed commit |
 | `POST /v1/focus-day` | The operation: propose a plan, then confirm it to book it; request, response and errors in [DESIGN.md](docs/DESIGN.md) and [ERRORS.md](docs/ERRORS.md) |
+| `POST /v1/progress` | Propose and confirm progress reports, complete issues and record remaining work; see [DESIGN.md](docs/DESIGN.md#report-progress) |
 
 ## Checks
 
@@ -193,6 +258,12 @@ a plan that changed in between), every focus-day failure and replay path
 (including `save_plan`), the startup configuration errors, the
 import boundary (`tests/test_import_boundary.py`) and the post-deploy smoke
 check against the app in process.
+
+Progress tests (`tests/test_progress.py`) cover read-only proposals,
+confirmed actions, input validation, approval mismatches, identical
+retries, partial provider failures, recovery, missing external resources
+and safe failure logging. The focus-day tests also cover scheduling
+adjustments based on stored remaining percentages.
 
 The state store and multi-instance tests (`tests/test_store.py`,
 `tests/test_multi_instance.py`, and a few in `tests/test_health.py`) also

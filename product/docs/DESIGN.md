@@ -28,8 +28,10 @@
 ## Overview
 
 `ospsd-team4-product` is a separate service, in the same repository as our
-HW2 issue service, with two operations. `GET /v1/issue-status` answers a
+HW2 issue service, with three operations. `GET /v1/issue-status` answers a
 question about one issue ([Issue status](#issue-status)).
+`POST /v1/progress` records completed and unfinished work against an
+approved plan ([Report progress](#report-progress)).
 `POST /v1/focus-day` is called twice for each day
 ([Propose, then confirm](#propose-then-confirm), #90): first to **propose**
 a plan, which books nothing, and then, once the owner has approved that
@@ -71,6 +73,7 @@ caller sends, and conflict avoidance is only as good as that list.
 | --- | --- |
 | HTTP layer | Startup (lifespan), request schema, `/healthz` and `/readyz`, JSON responses, the HW1-shaped handlers for `404`, `405` and `500`, one log line per failed request |
 | Orchestrator | Validates all input first, runs the steps in order, handles replay, builds the response from what happened |
+| Progress | `progress.py`: validates progress reports, proposes actions, applies confirmed calendar and tracker changes, and records remaining work |
 | Planner | Pure function: inputs are issues, day, window, and busy intervals ; outputs are event blocks and unscheduled issues |
 | Standup doc | Pure: the doc path from validated input and the doc bytes from the plan |
 | Adapters | The only code that knows contract exceptions. Turns each provider failure into a HW1 compatible `StepError` naming its step |
@@ -430,6 +433,169 @@ Contract quotes are from `calendar-contract` `v0.1.0`
 - **Revisit when:** the free database's limits matter (see Known
   limitations), or the state grows beyond these three records.
 
+## Report progress
+
+`POST /v1/progress` (`progress.py`) implements the RFD's second key
+scenario (#86). A developer reports completed or unfinished work against
+their approved plan for a particular day.
+
+Level 2 accepts structured input. Interpreting plain-language progress
+reports is the responsibility of the Level 3 agent.
+
+### Request and approval
+
+```json
+{
+  "assignee": "tyler",
+  "day": "2026-11-19",
+  "reports": [
+    {"issue_id": "card-a", "remaining_percent": 0},
+    {"issue_id": "card-c", "remaining_percent": 25}
+  ],
+  "confirm": false,
+  "actions": null
+}
+```
+
+A remaining percentage of 0 means the issue is finished. Values from 1
+to 99 represent unfinished work. Issues omitted from the report are
+left unchanged.
+
+The operation follows the same propose-then-confirm approach as focus-day:
+
+1. A proposal validates the reports against the saved approved plan and
+   returns the actions without modifying providers or stored state.
+2. The caller reviews the proposed actions.
+3. A confirmation sends the same reports with `confirm: true` and the
+   returned `actions` unchanged.
+4. The service recomputes the actions and rejects any mismatch with
+   412 `precondition_failed` before performing writes.
+
+### Architecture and execution
+
+```
+Caller
+  | POST /v1/progress
+  v
+main.py
+  |
+  v
+progress.Progress.run
+  |
+  |-- validate -----------> StateStore.get_plan
+  |
+  |   Proposal: return actions without writes
+  |   Confirm: compare approved actions before writes
+  |
+  |-- log_progress -------> StateStore
+  |-- mark_blocks_done ---> CalendarAdapter --> CalendarService
+  |-- delete_issues ------> TrackerAdapter  --> IssueProvider
+  |-- record_remaining ---> StateStore
+  v
+Response: status, steps, actions
+```
+
+The operation executes five steps:
+
+| Step | Responsibility |
+| --- | --- |
+| `validate` | Validate reports, retrieve the approved plan and verify confirmed actions |
+| `log_progress` | Record pending reports with `applied: false` |
+| `mark_blocks_done` | Rename completed calendar blocks to `Done: <issue title>`, preserving their start and end times |
+| `delete_issues` | Remove completed issues through the tracker contract |
+| `record_remaining` | Save unfinished percentages, clear completed issues' remaining shares and mark pending reports as applied |
+
+Completed issues produce a `mark_block_done` action followed by a
+`delete_issue` action. Unfinished issues produce a `record_remaining`
+action.
+
+All calendar updates run before tracker deletions. This prevents
+tracker deletions from proceeding when a calendar update has failed.
+
+### Remaining-work scheduling
+
+The remaining share of an unfinished issue is stored by assignee and
+issue ID. Subsequent focus-day planning reads these shares and adjusts
+each issue's block duration:
+
+```
+block_minutes = ceil(default_minutes * remaining_percent / 100)
+```
+
+For example, an issue with 25 percent remaining and a default duration
+of 90 minutes receives a 23-minute block in a subsequent plan.
+
+Issues without a stored remaining share receive the full default block
+duration. Existing calendar blocks are not shortened retroactively.
+
+The planner remains a pure function: the orchestrator reads the stored
+remaining shares and passes the adjusted durations to the planner.
+
+### Design decisions
+
+- **Constraint:** progress must be approved before changing the calendar,
+  tracker or stored progress.
+- **Approach:** return structured actions and require the caller to send
+  them back unchanged. The service validates approval independently of
+  the client.
+- **Alternative:** store proposals under server-generated identifiers.
+  Rejected because this introduces additional proposal state and expiry
+  rules.
+- **Tradeoff:** two requests are required, but the service does not need
+  to persist unapproved proposals.
+
+Completed issues are deleted through the tracker contract rather than
+through Trello-specific operations. Calendar updates use the existing
+calendar contract's `get` and `replace` operations.
+
+The remaining percentage is applied to the default block duration
+rather than a separate per-issue estimate. This keeps the scheduling
+rule simple without introducing provider-specific estimation fields.
+
+### Partial failures and recovery
+
+The operation does not provide a transaction across external providers.
+Instead, it records pending progress before applying external changes.
+
+If a step fails, subsequent steps are skipped. Progress entries that
+have not been marked as applied remain pending.
+
+The caller can retry the same confirmed request after addressing the
+failure:
+
+- Previously applied identical reports are skipped.
+- Calendar blocks already marked done are not renamed again.
+- Missing calendar events are treated as successful no-ops.
+- Missing tracker issues are treated as successful no-ops.
+- Progress log entries are updated rather than duplicated.
+
+Successful external changes are not rolled back when a later step fails.
+
+### Verification
+
+The progress tests use the existing in-memory providers and state store,
+without requiring external credentials or network access.
+
+| Behavior | Evidence |
+| --- | --- |
+| Proposals perform no writes | `test_progress_proposal_has_no_side_effects` |
+| Confirmation applies the approved actions | `test_confirm_progress_applies_all_actions` |
+| Invalid reports are rejected | `test_invalid_progress_is_rejected` |
+| Missing approved plans are rejected | `test_progress_requires_approved_plan` |
+| Modified, reordered or removed actions are rejected | `test_changed_actions_are_rejected` |
+| Identical confirmations can be retried | `test_identical_confirmation_is_safe_to_retry` |
+| Calendar failures prevent tracker deletions | `test_calendar_failure_prevents_issue_deletion` |
+| Partial tracker failures can be recovered | `test_tracker_failure_can_be_retried_safely` |
+| Missing external resources do not block completion | `test_missing_calendar_event_does_not_block_progress`, `test_missing_tracker_issue_does_not_block_progress` |
+| Failure logging does not expose credentials | `test_progress_failure_logging_does_not_expose_secrets` |
+
+Progress tests are in `tests/test_progress.py`. The carry-over scheduling
+regression test is in `tests/test_focus_day.py`.
+
+Error mappings and response bodies:
+[ERRORS.md](ERRORS.md#post-v1progress).
+
+
 ## Issue status
 
 `GET /v1/issue-status` (`issue_status.py`) is the RFD's scenario 3: is this
@@ -486,7 +652,7 @@ Error bodies: [ERRORS.md](ERRORS.md#get-v1issue-status).
 
 | Layer | Code | Knows about |
 | --- | --- | --- |
-| Our API | `main.py`, `models.py`, `orchestrator.py`, `issue_status.py`, `planner.py`, `doc.py` | Our own models, `StepError` and the HW1 error codes (`issue_tracker_contract.errors`); never a provider interface or type |
+| Our API | `main.py`, `models.py`, `orchestrator.py`, `progress.py`, `issue_status.py`, `planner.py`, `doc.py` | Our own models, `StepError` and the HW1 error codes (`issue_tracker_contract.errors`); never a provider interface or type |
 | Adapters | `adapters/` | The shared contracts (`issue-tracker-contract`, `calendar-contract`, `cloud-storage-api`); they translate contract results and errors into our types |
 | Implementations | Trello, Team 5, Team 3 packages | Reached only through the contract interfaces; never imported by name |
 
@@ -620,8 +786,12 @@ faulty release created; they have to be removed by hand
   booking needs manual cleanup. A replay keeps the original plan.
 - The assignee is a label; a product-side issue-to-assignee mapping is future
   work.
-- One fixed block length per request (`default_minutes`); no per-issue
-  estimates, since the tracker contract has none.
+- Block durations use `default_minutes`, adjusted by any stored remaining
+  percentage. Independent per-issue time estimates are not supported,
+  since the tracker contract has none.
+- Progress recovery supports sequential retries of identical confirmations.
+  Concurrent or conflicting progress reports are not guaranteed to be
+  atomic across external providers.
 - Team 5's Google app runs in Testing mode, whose refresh tokens can expire
   after 7 days. The token must be renewed before demos and grading.
 - The storage contract has no folder operation and does not promise that

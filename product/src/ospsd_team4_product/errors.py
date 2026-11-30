@@ -25,6 +25,10 @@ Step = Literal[
     "save_plan",
     "find_issue",
     "read_plan",
+    "log_progress",
+    "mark_blocks_done",
+    "delete_issues",
+    "record_remaining",
 ]
 STEPS: tuple[Step, ...] = (
     "validate",
@@ -34,6 +38,14 @@ STEPS: tuple[Step, ...] = (
     "create_events",
     "write_standup_doc",
     "save_plan",
+)
+
+PROGRESS_STEPS: tuple[Step, ...] = (
+    "validate",
+    "log_progress",
+    "mark_blocks_done",
+    "delete_issues",
+    "record_remaining",
 )
 
 

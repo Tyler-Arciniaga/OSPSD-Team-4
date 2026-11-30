@@ -48,8 +48,17 @@ from ospsd_team4_product.models import (
     IssueStatusErrorResponse,
     IssueStatusQuery,
     IssueStatusResponse,
+    ProgressErrorResponse,
+    ProgressProposal,
+    ProgressRequest,
+    ProgressResponse,
 )
 from ospsd_team4_product.orchestrator import FocusDay, Outcome, rejected_request
+from ospsd_team4_product.progress import (
+    Progress,
+    ProgressOutcome,
+    progress_failure,
+)
 
 logger = logging.getLogger("ospsd_team4_product")
 
@@ -58,6 +67,7 @@ logger = logging.getLogger("ospsd_team4_product")
 COMMIT_PATTERN = r"[0-9a-f]{7,40}"
 
 ISSUE_STATUS_PATH = "/v1/issue-status"
+PROGRESS_PATH = "/v1/progress"
 
 
 class LivenessResponse(BaseModel):
@@ -116,6 +126,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         config=config,
     )
     app.state.issue_status = IssueStatus(tracker=tracker, store=store, config=config)
+
+    app.state.progress = Progress(
+        tracker=tracker,
+        calendar=CalendarAdapter(providers.calendar),
+        store=store,
+    )
+
     try:
         yield
     finally:
@@ -185,6 +202,46 @@ def focus_day(body: FocusDayRequest, request: Request) -> JSONResponse:
     return JSONResponse(
         status_code=outcome.status_code, content=outcome.body.model_dump(mode="json")
     )
+
+
+def _progress_response(outcome: ProgressOutcome) -> JSONResponse:
+    """Return the progress response and log failures without provider text."""
+    body = outcome.body
+
+    if isinstance(body, ProgressErrorResponse):
+        logger.warning(
+            json.dumps(
+                {
+                    "event": "progress_failed",
+                    "status": body.status,
+                    "http_status": outcome.status_code,
+                    "step": body.failed_step,
+                    "code": body.error.code.value,
+                    "retryable": body.error.retryable,
+                    "may_have_applied": body.error.may_have_applied,
+                }
+            )
+        )
+
+    return JSONResponse(
+        status_code=outcome.status_code,
+        content=body.model_dump(mode="json"),
+    )
+
+
+@app.post(
+    PROGRESS_PATH,
+    response_model=ProgressProposal | ProgressResponse,
+    responses={
+        status: {"model": ProgressErrorResponse}
+        for status in (403, 404, 412, 422, 500, 502, 503)
+    },
+)
+def report_progress(body: ProgressRequest, request: Request) -> JSONResponse:
+    """Propose or apply an approved progress report."""
+    operation: Progress = request.app.state.progress
+    outcome = operation.run(body, now=request.app.state.clock())
+    return _progress_response(outcome)
 
 
 def _issue_status_failure(exc: StepError) -> JSONResponse:
@@ -258,6 +315,20 @@ def handle_validation_error(
     ]
     if request.url.path == ISSUE_STATUS_PATH:
         return _issue_status_failure(invalid_query(details))
+
+    if request.url.path == PROGRESS_PATH:
+        return _progress_response(
+            progress_failure(
+                StepError(
+                    "validate",
+                    ErrorCode.INVALID_INPUT,
+                    "The request is invalid",
+                    details=details,
+                    cause="invalid_input",
+                )
+            )
+        )
+
     outcome = rejected_request(details)
     _log_failure(outcome)
     return JSONResponse(

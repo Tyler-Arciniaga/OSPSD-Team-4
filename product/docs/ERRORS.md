@@ -1,9 +1,10 @@
 # Errors
 
 This is the single reference for every error the product service can report:
-startup failures, the error bodies of `POST /v1/focus-day` and
-`GET /v1/issue-status`, and how each provider's failures map to them. Code
-that maps errors links here instead of repeating the tables.
+startup failures, the error bodies of `POST /v1/focus-day`,
+`GET /v1/issue-status` and `POST /v1/progress`, and how each provider's
+failures map to them. Code that maps errors links here instead of
+repeating the tables.
 
 ## Codes and HTTP statuses
 
@@ -29,12 +30,12 @@ HW1 model but the product does not use them.
 Every failure inside an operation is a `StepError`
 (`src/ospsd_team4_product/errors.py`). Only the adapters create them from
 provider failures, and the operations from a state store failure
-(`save_plan`, `read_plan`); nothing else from a provider or the database
-reaches an operation.
+(`save_plan`, `read_plan` and the progress workflow's state-store steps);
+nothing else from a provider or the database reaches an operation.
 
 | Field              | Meaning                                                                    |
 | ------------------ | -------------------------------------------------------------------------- |
-| `step`             | Focus-day: `validate`, `check_doc`, `list_issues`, `plan`, `create_events`, `write_standup_doc` or `save_plan`. Issue-status: `find_issue` or `read_plan` |
+| `step`             | Focus-day: `validate`, `check_doc`, `list_issues`, `plan`, `create_events`, `write_standup_doc` or `save_plan`. Issue-status: `find_issue` or `read_plan`. Progress: `validate`, `log_progress`, `mark_blocks_done`, `delete_issues` or `record_remaining`. |
 | `code`             | An HW1 code from the table above; it sets the HTTP status                  |
 | `message`          | Safe to show callers. Always written by this service, never a provider's   |
 | `retryable`        | Repeating the same request later may succeed (a transient outage)          |
@@ -195,7 +196,7 @@ Planner and path rules (`PlanInputError(field, message)`):
 | `busy[i].start`, `busy[i].end`               | not RFC 3339 with whole seconds and an offset   |
 | `busy[i]`                                    | start is not before end                         |
 | `replay.plan.blocks[i].start`, `.end`        | not RFC 3339 with whole seconds and an offset   |
-| `replay.plan.blocks[i]`                      | start is not before end                         |
+| `replay.plan.blocks[i]`                     | start is not before end                         |
 | `replay.plan.blocks[i].issue_id`             | the same issue appears in two blocks            |
 | `replay.created`                             | names an issue with no block in `replay.plan`   |
 | `replay.created`                             | empty while `replay.plan` has blocks (nothing was booked: confirm again) |
@@ -423,6 +424,124 @@ Query parameters are checked before the tracker is called. The message is
 Message: `The saved plans could not be read. Try again later.` The log line's
 `cause` is the database error's class name, as for `save_plan`.
 
+## `POST /v1/progress`
+
+Source: `src/ospsd_team4_product/progress.py`, `models.py`, `main.py`.
+
+Report Progress uses the same error codes and step-based error structure as
+focus-day. A proposal validates the reports and returns the actions without
+changing provider or state-store data. A confirmation recomputes the actions
+and compares them with the approved actions before performing any writes.
+
+### Progress steps
+
+| Step | Responsibility |
+|---|---|
+| `validate` | Validate reports, retrieve the approved plan and check confirmation actions |
+| `log_progress` | Save progress entries with `applied: false` |
+| `mark_blocks_done` | Update completed calendar blocks without changing their times |
+| `delete_issues` | Delete completed issues from the tracker |
+| `record_remaining` | Store remaining percentages, clear completed issues and mark progress entries as applied |
+
+### `validate`
+
+| Failure | Code | HTTP |
+|---|---|---|
+| Empty reports | `invalid_input` | 422 |
+| Duplicate issue ID | `invalid_input` | 422 |
+| Remaining percentage outside 0–99 or not an integer | `invalid_input` | 422 |
+| Issue not in the approved plan | `invalid_input` | 422 |
+| Confirmation without actions | `invalid_input` | 422 |
+| No approved plan for the assignee and day | `not_found` | 404 |
+| Confirmed actions differ from recomputed actions | `precondition_failed` | 412 |
+
+Validation failures listed above do not modify external providers or stored
+progress. These failures are not retryable without correcting the request
+or changing the relevant state.
+
+### `mark_blocks_done` (calendar)
+
+Calendar provider failures follow the existing calendar error mapping,
+with the failed step reported as `mark_blocks_done`. The operation uses
+`get` to retrieve the existing event and `replace` to update its title.
+
+| Calendar failure | Code | retryable | may_have_applied |
+|---|---|---|---|
+| `NOT_FOUND` | Successful no-op | N/A | N/A |
+| `INVALID_INPUT` | `invalid_input` | as given | no |
+| `ACCESS_DENIED` | `access_denied` | as given | no |
+| `PROVIDER_UNAVAILABLE`, retryable=True | `provider_error` | yes | no |
+| `PROVIDER_UNAVAILABLE`, retryable=False | `service_not_configured` | no | no |
+| `PROVIDER_ERROR` on replace | `provider_error` | as given | yes, unless retryable=True |
+| `PROVIDER_ERROR` on get | `provider_error` | as given | no |
+| Unexpected exception on replace | `provider_error` | no | yes |
+| Unexpected exception on get | `provider_error` | no | no |
+
+A missing calendar event (`NOT_FOUND`) is treated as a successful no-op.
+A calendar event already marked done does not need to be updated again.
+
+A failed calendar update prevents subsequent tracker deletions.
+
+### `delete_issues` (tracker)
+
+| Tracker failure | Code | retryable | may_have_applied |
+|---|---|---|---|
+| `NOT_FOUND` | Successful no-op | N/A | N/A |
+| `ServiceError` with `provider_error` | `provider_error` | yes | yes |
+| Other `ServiceError` | Same code | no | no |
+| Unexpected exception | `provider_error` | yes | yes |
+
+An already deleted issue does not prevent the remaining actions from being
+applied.
+
+### State store failures
+
+A `StoreError` during progress processing returns `internal_error` (500)
+with the corresponding failed step and `retryable: true`.
+
+| Step | Code | HTTP | retryable | may_have_applied |
+|---|---|---|---|---|
+| `validate` | `internal_error` | 500 | yes | no |
+| `log_progress` | `internal_error` | 500 | yes | yes |
+| `record_remaining` | `internal_error` | 500 | yes | yes |
+
+Failures during state-changing steps report `may_have_applied: true`.
+A failure while reading the approved plan reports `may_have_applied: false`.
+
+### Error response
+
+A failed progress request returns the HTTP status associated with its
+error code and a step-based response containing:
+
+| Field | Meaning |
+|---|---|
+| `status` | `partial` if a step after validation succeeded or a write may have applied, otherwise `failed` |
+| `steps` | All five progress steps, each `ok`, `failed` or `skipped`; the failed step includes its error |
+| `actions` | Recomputed actions, or `null` if they could not be determined |
+| `failed_step` | The step that failed, matching `error.step` |
+| `error` | The same error fields used by focus-day |
+
+A proposal that succeeds returns HTTP 200 with `status: proposed`.
+A confirmation that succeeds returns HTTP 200 with `status: ok`.
+
+### Recovery and logging
+
+A failed confirmation can leave progress entries with `applied: false`.
+The caller can retry the same confirmation to resume the pending work.
+
+Previously applied identical reports are skipped. Calendar updates and
+tracker deletions tolerate already completed operations, preventing duplicate
+completion prefixes or failures caused by missing resources.
+
+The operation does not roll back successful external writes when a later
+step fails. Recovery relies on repeating the same confirmation after
+addressing the failure.
+
+Each handled progress failure is logged as one JSON line
+(`event: progress_failed`) containing the status, HTTP status, failed step,
+error code, retryable flag and may-have-applied flag. Provider messages
+and credentials are not included in this log entry.
+
 ## Startup errors
 
 Configuration is checked once at startup (`config.py`, `factories.py`). A
@@ -453,8 +572,8 @@ Because providers are built at startup, a missing Dropbox credential stops
 the service instead of failing each request with `service_not_configured`.
 Likewise the service connects to the state database (and creates any
 missing tables) before serving, so a wrong or unreachable `STATE_DB_URL`
-stops startup. If the database goes down later, requests fail only at the
-`save_plan` and `read_plan` steps, and the pool reconnects once it is back.
+stops startup. If the database goes down later, requests can fail at steps
+that access the state store, and the pool reconnects once it is back.
 
 ## Other HTTP errors
 
