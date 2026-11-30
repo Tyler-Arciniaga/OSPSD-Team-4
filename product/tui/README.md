@@ -215,10 +215,13 @@ you sign in again only after 30 days without use (or 90 days in all). If
 the session has ended (for example, you signed out everywhere from another
 device), focus-day shows `Your session ended. Sign in again.` over the
 screen you were on: your form keeps its values, and the request you made
-goes through once you are signed in. When the API asks for a recent
-sign-in (403 `reauthentication_required`, for sensitive account actions,
-#110), focus-day asks you to sign in again the same way and then repeats the
-action once.
+goes through once you are signed in, if you sign in to the same account
+(with another account, focus-day does not send it; repeat it yourself if
+you mean to). Several focus-days running on one device share the stored
+sign-in, and a refresh by one is picked up by the others. When the API asks
+for a recent sign-in (403 `reauthentication_required`, for sensitive
+account actions, #110), focus-day asks you to sign in again the same way and
+then repeats the action once.
 
 #### Where your sign-in is kept
 
@@ -227,6 +230,12 @@ action once.
 | The system keychain (macOS Keychain, Windows Credential Manager, the Secret Service on Linux), as one entry under service `focus-day` and your API's address | By default |
 | Memory only: you sign in each time focus-day starts | When there is no keychain; focus-day says so once at startup |
 | `~/.config/focus-day/credentials.json`, mode `0600` | Only with `--store-token-in-file` |
+
+focus-day reads and writes the keychain directly, so if the keychain stops
+to ask you something (macOS asking to allow access, a locked Secret Service
+asking for its password), focus-day does not respond until you answer.
+This is rare: usually only the first time after you install or upgrade
+focus-day.
 
 #### No keychain (Linux)
 

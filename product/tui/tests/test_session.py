@@ -109,6 +109,33 @@ async def test_two_401s_at_once_cause_exactly_one_refresh(api: FakeApi) -> None:
     assert len(calls) == 4
 
 
+async def test_a_refresh_by_another_instance_is_used_not_replayed(
+    api: FakeApi, memory_keyring: MemoryKeyring
+) -> None:
+    # Two focus-days on one device share the keyring entry. The API revokes
+    # a session whose replaced refresh token is used again.
+    auth = FakeAuth().install(api)
+    auth.refresh_tokens.add("fd_rt_stored")
+    api.routes["/v1/issue-status"] = only_for("fd_at_0", ANSWERED)
+    KeyringStore(API_URL).save(signed_in())
+    first, second = (
+        ApiClient(API_URL, 5, api.transport, credentials=KeyringStore(API_URL))
+        for _ in range(2)
+    )
+
+    assert isinstance(await first.issue_status(title="login"), StatusAnswered)
+    assert isinstance(await second.issue_status(title="design"), StatusAnswered)
+
+    assert auth.refresh_requests == [{"refresh_token": "fd_rt_stored"}]
+    access, refresh = auth.issued
+    stored = KeyringStore(API_URL).load()
+    assert stored is not None
+    assert (stored.access_token, stored.refresh_token) == (access, refresh)
+    assert second.credential == stored
+    calls = [bearer(r) for r in api.requests if r.url.path == "/v1/issue-status"]
+    assert calls == [STORED, f"Bearer {access}", STORED, f"Bearer {access}"]
+
+
 async def test_a_token_expiring_within_a_minute_is_refreshed_first(
     api: FakeApi,
 ) -> None:
