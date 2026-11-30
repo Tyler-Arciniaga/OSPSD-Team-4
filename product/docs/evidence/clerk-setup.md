@@ -27,7 +27,7 @@ what changed where they differed. If Clerk's behaviour changes, update
 4. On that settings page, add the redirect URIs (exact string match:
    scheme, host, port and path, no trailing slash):
    - `<PUBLIC_BASE_URL>/auth/callback` for production
-     (`https://<service>.onrender.com/auth/callback`);
+     (`https://ospsd-team4-product.onrender.com/auth/callback`);
    - `http://127.0.0.1:8000/auth/callback` for local runs
      (`PUBLIC_BASE_URL=http://127.0.0.1:8000`). `127.0.0.1` was accepted.
 5. Put the values in the Render environment group by hand (never in the
@@ -54,9 +54,10 @@ not registered exactly.
 
 ### 1. Are OAuth applications available on the free (Hobby) plan?
 
-Answer: The OAuth application was created and the full sign-in below worked
-on this development instance. Clerk's pricing page does not list OAuth
-applications in any plan's features (checked 2026-11-30).
+Answer: yes. The application is on the default Hobby plan with no upgrade,
+and the OAuth application was created and the full sign-in below worked on
+it. Clerk's pricing page does not list OAuth applications in any plan's
+features (checked 2026-11-30).
 
 Evidence: the sign-in below; [clerk.com/pricing](https://clerk.com/pricing).
 
