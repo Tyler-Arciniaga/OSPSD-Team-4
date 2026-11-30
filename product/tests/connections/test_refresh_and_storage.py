@@ -30,7 +30,7 @@ from ospsd_team4_product.connections.service import (
 from ospsd_team4_product.connections.store import PostgresConnectionRepository
 from ospsd_team4_product.fakes.connectors import fake_connectors
 from ospsd_team4_product.main import app
-from ospsd_team4_product.store import PostgresStateStore
+from ospsd_team4_product.store import UNAVAILABLE, PostgresStateStore, StoreError
 from tests import app_support
 from tests.connections.api import Api
 from tests.connections.support import Clock, complete_oauth
@@ -130,6 +130,24 @@ def test_a_transient_refresh_failure_is_retryable_and_changes_nothing(
         assert alice.raw_row("alice", "trello") == before
 
 
+def test_a_state_store_failure_reading_connections_is_retryable(
+    alice: Api, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unavailable(*args: object) -> None:
+        raise StoreError(UNAVAILABLE, cause="OperationalError")
+
+    monkeypatch.setattr(alice.service._repository, "get", unavailable)
+
+    response = alice.issue_status("alice")
+
+    assert response.status_code == 500
+    error = response.json()["error"]
+    assert error["code"] == "internal_error"
+    assert error["step"] == "find_issue"
+    assert error["retryable"] is True
+    assert error["message"] == "Your connections could not be read. Try again later."
+
+
 def test_after_a_restart_the_stored_connection_is_used(
     api: Api, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -207,9 +225,89 @@ def test_a_ciphertext_moved_to_another_row_does_not_decrypt(
             (alice, bob),
         )
 
-    with pytest.raises(DecryptionFailed):
-        repository.get(bob, "trello")
+    # Read as needing a reconnect, never used as Alice's token in Bob's row.
+    moved = repository.get(bob, "trello")
+    assert moved is not None
+    assert moved.status == "reconnect_required" and moved.tokens is None
     assert repository.get(alice, "trello") is not None
+    # Key rotation reads strictly: it refuses rather than skipping the row.
+    with pytest.raises(DecryptionFailed):
+        repository._codec.record(_raw(postgres_url, bob), strict=True)
+
+
+def _raw(postgres_url: str, user_id: uuid.UUID) -> Any:
+    with psycopg.connect(postgres_url) as conn:
+        return conn.execute(
+            "SELECT id, user_id, provider, status, external_account_id,"
+            " account_label, scopes, settings, access_ct, refresh_ct, key_version,"
+            " access_expires_at, created_at, updated_at FROM provider_connections"
+            " WHERE user_id = %s",
+            (user_id,),
+        ).fetchone()
+
+
+def test_a_lost_key_asks_every_user_to_reconnect(
+    api: Api, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """DESIGN.md "Token encryption": a lost key means every user reconnects.
+    Nothing is deleted, so restoring the key would restore the connections."""
+    if api.db_url is None:
+        pytest.skip("Postgres only: the in-memory repository is unencrypted")
+    api.sign_in("alice")
+    api.connect("alice", "trello")
+    headers = api.headers("alice")
+    api.client.__exit__(None, None, None)
+    monkeypatch.setenv("TOKEN_ENCRYPTION_KEYS", new_key_entry(2))  # key 1 is gone
+
+    with TestClient(app) as client:
+        restarted = Api(client=client, clock=api.clock, db_url=api.db_url)
+        restarted.started()
+        restarted.users["alice"] = api.users["alice"]
+        listed = {
+            c["provider"]: c["status"]
+            for c in client.get("/v1/connections", headers=headers).json()[
+                "connections"
+            ]
+        }
+        status = client.get(
+            "/v1/issue-status", params={"issue_id": "demo-1"}, headers=headers
+        )
+        assert restarted.raw_row("alice", "trello") is not None  # nothing destroyed
+        disconnected = client.delete("/v1/connections/trello", headers=headers)
+        reconnected = restarted.connect("alice", "trello")
+
+    assert listed["trello"] == "reconnect_required"
+    assert status.status_code == 409
+    assert status.json()["error"]["details"] == {
+        "provider": "trello",
+        "reason": "revoked",
+    }
+    assert disconnected.status_code == 200
+    assert disconnected.json()["revoked_at_provider"] is False
+    assert reconnected.status_code == 200
+    assert any(
+        "connection_undecryptable" in record.getMessage() for record in caplog.records
+    )
+
+
+def test_rotation_refuses_a_row_it_cannot_decrypt(
+    pool: PostgresStateStore, postgres_url: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    clock = Clock()
+    fakes = fake_connectors(now=clock)
+    lost_key = new_key_entry(1)
+    old = PostgresConnectionRepository(pool.pool, parse_keys(lost_key))
+    service = RepositoryConnectionService(old, fakes.connector_set(), now=clock)
+    service.record_connection(
+        make_user(pool, "alice"), "trello", complete_oauth(fakes.trello, "a")
+    )
+
+    status = rotate_token_key.main(
+        {"STATE_DB_URL": postgres_url, "TOKEN_ENCRYPTION_KEYS": new_key_entry(2)}
+    )
+
+    assert status == 1
+    assert "did not decrypt" in capsys.readouterr().err
 
 
 def test_rotation_re_encrypts_every_row_under_the_new_key(

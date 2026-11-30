@@ -62,12 +62,15 @@ below, and calls no provider and no other user's account:
 | ------ | ---- |
 | `not_connected` | The user never connected it, or disconnected it |
 | `expired` | The access token expired and the provider gave no refresh token |
-| `revoked` | The provider refused the refresh token (`invalid_grant`, or a 401 on refresh). The connection is marked `reconnect_required`, its tokens are deleted, and a security event is logged (provider and user ID, never a token) |
+| `revoked` | The provider refused the refresh token (`invalid_grant`, or a 401 on refresh). The connection is marked `reconnect_required`, its tokens are deleted, and a security event is logged (provider and user ID, never a token). Also: the stored tokens no longer decrypt (their key was lost or removed from `TOKEN_ENCRYPTION_KEYS`); the row is left as it is and `connection_undecryptable` is logged |
 
 The fix is `POST /v1/connections/{provider}` and retrying. If refreshing
-failed transiently (an outage or a timeout), the operation instead fails the
-same step with 502 `provider_error`, `retryable: true`, and the stored
-connection is unchanged.
+failed transiently (an outage, a timeout, or another request for the same
+connection refreshing it for longer than the lock wait), the operation
+instead fails the same step with 502 `provider_error`, `retryable: true`,
+and the stored connection is unchanged. If the state database cannot be
+read, it fails the same step with 500 `internal_error`, `retryable: true`
+(`Your connections could not be read. Try again later.`).
 
 ## Connection errors
 
@@ -131,8 +134,9 @@ exchange failed this way can be retried within its 60 seconds.
 Every failure inside an operation is a `StepError`
 (`src/ospsd_team4_product/errors.py`). Only the adapters create them from
 provider failures, and the operations from a state store failure
-(`save_plan`, `read_plan` and the progress workflow's state-store steps);
-nothing else from a provider or the database reaches an operation.
+(`save_plan`, `read_plan`, the progress workflow's state-store steps, and
+reading the caller's connections at `validate` or `find_issue`); nothing
+else from a provider or the database reaches an operation.
 
 | Field              | Meaning                                                                    |
 | ------------------ | -------------------------------------------------------------------------- |
@@ -681,9 +685,10 @@ their connection, so a user's missing or revoked connection fails only that
 user's requests ([`reconnect_required`](#reconnect_required)). The service
 does connect to the state database (and creates any
 missing tables) before serving, so a wrong or unreachable `STATE_DB_URL`
-stops startup. If the database goes down later, requests can fail at steps
-that access the state store and in sign-in ([Sign-in
-errors](#sign-in-errors)), and the pool reconnects once it is back.
+stops startup. If the database goes down later, operations fail at their
+first step (reading the caller's connections) or at the steps that access
+the state store, sign-in fails ([Sign-in errors](#sign-in-errors)), and the
+pool reconnects once it is back.
 
 ## Other HTTP errors
 

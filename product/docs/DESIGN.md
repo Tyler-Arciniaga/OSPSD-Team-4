@@ -680,7 +680,12 @@ Error mappings and response bodies:
   row under the current key, each under its row lock, and remove the old
   key. Rows written with a key that is no longer listed fail to decrypt.
 - **A lost key:** every stored token is unrecoverable. Every user must
-  reconnect each provider; nothing else is lost. Keep the key in the secret
+  reconnect each provider; nothing else is lost. A row that does not
+  decrypt is read as `reconnect_required` (409, `reason: revoked`, and
+  `GET /v1/connections` shows it), and `connection_undecryptable` is
+  logged. The row itself is not changed, so a key that was only left out of
+  `TOKEN_ENCRYPTION_KEYS` by mistake restores every connection once it is
+  added back. Key rotation reads strictly and stops at such a row. Keep the key in the secret
   store with a backup separate from the database's backups.
 - **Upgrade path:** envelope encryption with a cloud KMS (Google Cloud KMS
   or AWS KMS). A per-row data key is wrapped by a KMS key that never leaves

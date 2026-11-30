@@ -128,6 +128,7 @@ PROGRESS_NEEDS: frozenset[Provider] = frozenset({"trello", "google_calendar"})
 
 RECONNECT_MESSAGE = "Connect {provider} again, then retry."
 REFRESH_UNAVAILABLE = "{provider} is unavailable. Try again later."
+CONNECTIONS_UNAVAILABLE = "Your connections could not be read. Try again later."
 
 
 class LivenessResponse(BaseModel):
@@ -293,6 +294,16 @@ def _providers(
         return connections.providers_for(user_id, needs)
     except (ReconnectRequired, ProviderTemporarilyUnavailable) as exc:
         raise _connection_error(exc, step) from None
+    except StoreError as exc:
+        # Like the other state store failures (`save_plan`, `read_plan`):
+        # retryable, and nothing was done yet.
+        raise StepError(
+            step,
+            ErrorCode.INTERNAL_ERROR,
+            CONNECTIONS_UNAVAILABLE,
+            retryable=True,
+            cause=exc.cause or "store_error",
+        ) from None
 
 
 @app.post(

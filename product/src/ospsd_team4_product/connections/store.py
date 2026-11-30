@@ -16,6 +16,8 @@ includes a database message; a row that does not decrypt raises
 DecryptionFailed, which never includes key, ciphertext or plaintext.
 """
 
+import json
+import logging
 import uuid
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -29,6 +31,7 @@ from psycopg_pool import ConnectionPool
 
 from ospsd_team4_product.connections.connector import Provider, TokenSet
 from ospsd_team4_product.connections.crypto import (
+    DecryptionFailed,
     TokenCipher,
     TokenField,
     associated_data,
@@ -39,6 +42,8 @@ from ospsd_team4_product.connections.repository import (
     RowStatus,
 )
 from ospsd_team4_product.store import UNAVAILABLE, StoreError
+
+logger = logging.getLogger("ospsd_team4_product.connections")
 
 _COLUMNS = (
     "id, user_id, provider, status, external_account_id, account_label, scopes,"
@@ -70,7 +75,16 @@ class _Codec:
             )
         return access_ct, refresh_ct, version
 
-    def record(self, row: Sequence[Any]) -> ConnectionRecord:
+    def record(self, row: Sequence[Any], *, strict: bool = False) -> ConnectionRecord:
+        """The row, decrypted.
+
+        A row that does not decrypt (its key was lost or removed from
+        TOKEN_ENCRYPTION_KEYS, or it was tampered with) is read as
+        `reconnect_required` with no tokens, and a security event is logged:
+        the user is asked to reconnect (409) instead of every request
+        failing. Nothing is written, so restoring the key restores the row.
+        `strict` (key rotation) raises DecryptionFailed instead.
+        """
         (
             id_,
             user_id,
@@ -89,22 +103,30 @@ class _Codec:
         ) = row
         tokens = None
         if status == "active" and access_ct is not None:
-            tokens = TokenSet(
-                access_token=self.cipher.decrypt(
-                    key_version, access_ct, self._aad(user_id, provider, "access")
-                ),
-                refresh_token=(
-                    self.cipher.decrypt(
-                        key_version,
-                        refresh_ct,
-                        self._aad(user_id, provider, "refresh"),
+            try:
+                tokens = self._tokens(
+                    user_id,
+                    provider,
+                    key_version,
+                    access_ct,
+                    refresh_ct,
+                    access_expires_at,
+                    scopes,
+                )
+            except DecryptionFailed:
+                if strict:
+                    raise
+                logger.warning(
+                    json.dumps(
+                        {
+                            "event": "connection_undecryptable",
+                            "provider": provider,
+                            "user_id": str(user_id),
+                            "key_version": key_version,
+                        }
                     )
-                    if refresh_ct is not None
-                    else None
-                ),
-                access_expires_at=access_expires_at,
-                scopes=frozenset(scopes),
-            )
+                )
+                status = "reconnect_required"
         return ConnectionRecord(
             id=id_,
             user_id=user_id,
@@ -117,6 +139,33 @@ class _Codec:
             tokens=tokens,
             created_at=created_at,
             updated_at=updated_at,
+        )
+
+    def _tokens(
+        self,
+        user_id: uuid.UUID,
+        provider: str,
+        key_version: int,
+        access_ct: bytes,
+        refresh_ct: bytes | None,
+        access_expires_at: datetime,
+        scopes: Sequence[str],
+    ) -> TokenSet:
+        return TokenSet(
+            access_token=self.cipher.decrypt(
+                key_version, access_ct, self._aad(user_id, provider, "access")
+            ),
+            refresh_token=(
+                self.cipher.decrypt(
+                    key_version,
+                    refresh_ct,
+                    self._aad(user_id, provider, "refresh"),
+                )
+                if refresh_ct is not None
+                else None
+            ),
+            access_expires_at=access_expires_at,
+            scopes=frozenset(scopes),
         )
 
 
@@ -335,7 +384,7 @@ class PostgresConnectionRepository:
                 ).fetchone()
                 if row is None:
                     continue
-                record = self._codec.record(row)
+                record = self._codec.record(row, strict=True)
                 if record.tokens is None or row[10] == current:
                     continue
                 _save_tokens(
