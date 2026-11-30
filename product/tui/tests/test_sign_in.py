@@ -187,7 +187,9 @@ async def test_a_callback_with_the_wrong_state_is_refused_and_the_listener_waits
     code = "login_code_x"
     auth.codes[code] = (query["code_challenge"], redirect_uri)
 
-    wrong = await auth.get(redirect_uri, code=code, state=state[:-1] + "A")
+    # Change the last character (a random state may already end in "A").
+    other = "B" if state.endswith("A") else "A"
+    wrong = await auth.get(redirect_uri, code=code, state=state[:-1] + other)
     assert wrong.status == 400
     assert signin.WRONG_STATE_PAGE in wrong.text
     missing = await auth.get(redirect_uri, code=code)
