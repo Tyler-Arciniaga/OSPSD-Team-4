@@ -218,27 +218,34 @@ _CONNECTOR_OPERATIONS = (
 def load_connectors(import_paths: Mapping[Provider, str]) -> ConnectorSet:
     """Build each provider's connector from a `module:attr` import path naming
     a no-argument callable, the same way the `*_PROVIDER` variables select an
-    implementation (config.py). Raises ConfigError naming the provider.
+    implementation (config.py). Raises ConfigError naming the variable
+    (TRELLO_CONNECTOR, ...), never its value.
 
     The paths come from `connector_paths_from_env` (TRELLO_CONNECTOR,
     GOOGLE_CALENDAR_CONNECTOR, DROPBOX_CONNECTOR).
     TODO(#111 part 2): call both at startup.
     """
-    paths = {str(provider): path for provider, path in import_paths.items()}
+    # Keyed by variable name, so every error names the variable (never a value).
+    paths = {
+        CONNECTOR_VARIABLES[provider]: path for provider, path in import_paths.items()
+    }
     connectors: dict[Provider, object] = {}
     for provider in PROVIDERS:
-        factory = resolve_import_path(provider, paths)
+        variable = CONNECTOR_VARIABLES[provider]
+        factory = resolve_import_path(variable, paths)
         try:
             connector = factory()
         except Exception:  # noqa: BLE001  (any failure means unusable configuration)
-            raise ConfigError(f"The {provider} connector could not be built") from None
+            raise ConfigError(
+                f"{variable} names a connector that could not be built"
+            ) from None
         if (
             not all(
                 callable(getattr(connector, op, None)) for op in _CONNECTOR_OPERATIONS
             )
             or getattr(connector, "provider", None) != provider
         ):
-            raise ConfigError(f"The {provider} connector is not a {provider} Connector")
+            raise ConfigError(f"{variable} does not name a {provider} connector")
         connectors[provider] = connector
     return ConnectorSet(
         trello=cast(Connector[IssueProvider], connectors["trello"]),

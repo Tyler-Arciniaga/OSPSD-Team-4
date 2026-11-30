@@ -80,6 +80,22 @@ class ConnectionService(Protocol):
         not recreated."""
         ...
 
+    def record(self, user_id: uuid.UUID, provider: Provider) -> ConnectionRecord | None:
+        """The stored connection, for `GET /v1/connections` (never its tokens
+        in a response), or None."""
+        ...
+
+    def record_connection(
+        self,
+        user_id: uuid.UUID,
+        provider: Provider,
+        tokens: TokenSet,
+        settings: Mapping[str, object] | None = None,
+    ) -> ConnectionRecord:
+        """Store a new active connection for tokens from `Connector.exchange`,
+        replacing any previous one (with a new `id`)."""
+        ...
+
 
 def _utc_now() -> datetime:
     return datetime.now(UTC)
@@ -129,6 +145,9 @@ class RepositoryConnectionService:
         if record is None:  # disconnected since tokens() read it
             raise ReconnectRequired(provider, "not_connected")
         return tokens, record.settings
+
+    def record(self, user_id: uuid.UUID, provider: Provider) -> ConnectionRecord | None:
+        return self._repository.get(user_id, provider)
 
     def status(self, user_id: uuid.UUID) -> dict[Provider, ConnectionStatus]:
         return {

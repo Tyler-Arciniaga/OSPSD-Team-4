@@ -20,7 +20,7 @@ from ospsd_team4_product.connections.connector import (
     connector_paths_from_env,
     load_connectors,
 )
-from ospsd_team4_product.connections.service import REFRESH_MARGIN
+from ospsd_team4_product.connections.service import REFRESH_MARGIN, ConnectionService
 from ospsd_team4_product.fakes.connectors import (
     FAKE_CONNECTOR_IMPORT_PATHS,
     FakeDropboxConnector,
@@ -226,17 +226,27 @@ def test_a_connector_for_the_wrong_provider_is_refused() -> None:
         "dropbox": FAKE_CONNECTOR_IMPORT_PATHS["trello"],
     }
 
-    with pytest.raises(ConfigError, match="dropbox") as raised:
+    with pytest.raises(
+        ConfigError, match="^DROPBOX_CONNECTOR does not name a dropbox connector$"
+    ) as raised:
         load_connectors(paths)
     assert "ospsd_team4_product" not in str(raised.value)
 
 
-def test_a_missing_connector_path_names_the_provider() -> None:
+def test_a_malformed_connector_path_names_the_variable() -> None:
+    paths = {**FAKE_CONNECTOR_IMPORT_PATHS, "trello": "not a path"}
+
+    with pytest.raises(ConfigError, match="^TRELLO_CONNECTOR must have") as raised:
+        load_connectors(paths)
+    assert "not a path" not in str(raised.value)
+
+
+def test_a_missing_connector_path_names_the_variable() -> None:
     paths: dict[Provider, str] = {
         k: v for k, v in FAKE_CONNECTOR_IMPORT_PATHS.items() if k != "trello"
     }
 
-    with pytest.raises(ConfigError, match="trello"):
+    with pytest.raises(ConfigError, match="TRELLO_CONNECTOR"):
         load_connectors(paths)
 
 
@@ -310,3 +320,11 @@ def test_a_missing_connector_variable_is_named(missing: str) -> None:
         connector_paths_from_env(environ)
 
     assert str(raised.value) == f"{missing} is not set"
+
+
+def test_the_repository_service_is_a_connection_service(world: World) -> None:
+    """mypy checks this assignment: the Protocol lists every method callers
+    use (routes and the connect flow included), so it cannot drift from the
+    implementation."""
+    service: ConnectionService = world.service
+    assert service.record(ALICE, "trello") is None
