@@ -32,6 +32,9 @@ dependencies = [
     # httpx calls Clerk's token and JWKS endpoints.
     "pyjwt[crypto]>=2.10",
     "httpx>=0.28",
+    # Provider tokens are encrypted at rest with AES-256-GCM
+    # (connections/crypto.py, #111).
+    "cryptography>=46",
 ]
 
 [build-system]

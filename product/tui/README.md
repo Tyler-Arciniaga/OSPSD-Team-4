@@ -42,12 +42,19 @@ partner integration", "Write the standup summary"):
 ```sh
 cd product
 uv sync --locked
-export TRACKER_PROVIDER=ospsd_team4_product.fakes:InMemoryIssueProvider
-export CALENDAR_PROVIDER=ospsd_team4_product.fakes:InMemoryCalendarService
-export STORAGE_PROVIDER=ospsd_team4_product.fakes:InMemoryDocumentStorage
+export TRELLO_CONNECTOR=ospsd_team4_product.fakes.connectors:FakeTrelloConnector
+export GOOGLE_CALENDAR_CONNECTOR=ospsd_team4_product.fakes.connectors:FakeGoogleCalendarConnector
+export DROPBOX_CONNECTOR=ospsd_team4_product.fakes.connectors:FakeDropboxConnector
+export TOKEN_ENCRYPTION_KEYS="$(uv run python -c 'from ospsd_team4_product.connections.crypto import new_key_entry; print(new_key_entry(1))')"
 export STATE_DB_URL=memory://
 uv run uvicorn ospsd_team4_product.main:app --port 8000
 ```
+
+**Since #111 the API needs a signed-in user with connected providers**
+(`POST /v1/focus-day` and `GET /v1/issue-status` return 401 without a
+session, 409 `reconnect_required` without a connection). The TUI does not
+sign in or connect providers yet (#109, #115), so until then it gets those
+errors from this API version.
 
 Wait for `Application startup complete.`
 
@@ -134,7 +141,7 @@ To try it, restart the API in step 2 with a calendar that fails on its
 second booking:
 
 ```sh
-export CALENDAR_PROVIDER=ospsd_team4_product.fakes:calendar_outage_on_second_create
+export GOOGLE_CALENDAR_CONNECTOR=ospsd_team4_product.fakes.connectors:FakeGoogleCalendarOutageConnector
 uv run uvicorn ospsd_team4_product.main:app --port 8000
 ```
 

@@ -10,9 +10,28 @@ never copied from a provider, because provider messages can contain paths,
 IDs or operator hints. `cause` is a short internal reason for logs only.
 """
 
+from enum import StrEnum
 from typing import Literal
 
 from issue_tracker_contract.errors import STATUS_FOR_CODE, ErrorCode, ErrorDetail
+
+
+class ProductErrorCode(StrEnum):
+    """Level 4.1's product-level codes (#106), in the same error body."""
+
+    # A provider connection the operation needs is missing, expired or
+    # revoked. `details`: {"provider": ..., "reason": ...}.
+    RECONNECT_REQUIRED = "reconnect_required"
+
+
+PRODUCT_STATUS_FOR_CODE: dict[ProductErrorCode, int] = {
+    ProductErrorCode.RECONNECT_REQUIRED: 409,
+}
+
+AnyErrorCode = ErrorCode | ProductErrorCode
+# A list of field problems (invalid input), or a code's own details object
+# (reconnect_required).
+Details = list[ErrorDetail] | dict[str, str]
 
 # The focus-day steps (STEPS), then the issue-status steps.
 Step = Literal[
@@ -60,12 +79,12 @@ class StepError(Exception):
     def __init__(
         self,
         step: Step,
-        code: ErrorCode,
+        code: AnyErrorCode,
         message: str,
         *,
         retryable: bool = False,
         may_have_applied: bool = False,
-        details: list[ErrorDetail] | None = None,
+        details: Details | None = None,
         cause: str | None = None,
     ) -> None:
         super().__init__(message)
@@ -79,4 +98,6 @@ class StepError(Exception):
 
     @property
     def status(self) -> int:
+        if isinstance(self.code, ProductErrorCode):
+            return PRODUCT_STATUS_FOR_CODE[self.code]
         return STATUS_FOR_CODE[self.code]

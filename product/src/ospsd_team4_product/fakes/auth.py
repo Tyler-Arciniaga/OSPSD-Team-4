@@ -225,6 +225,11 @@ class InMemoryAuthStore:
                     return row.id, row.user_id
             return None
 
+    def session_active(self, session_id: uuid.UUID) -> bool:
+        with self._lock:
+            row = self._sessions.get(session_id)
+            return row is not None and row.revoked_at is None
+
     def _revoke(self, session_id: uuid.UUID, now: datetime) -> None:
         row = self._sessions.get(session_id)
         if row is not None and row.revoked_at is None:

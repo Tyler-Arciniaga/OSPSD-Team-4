@@ -9,6 +9,7 @@ from calendar_contract import CalendarError
 from calendar_contract import ErrorCode as CalendarCode
 from issue_tracker_contract.errors import ErrorCode, ServiceError
 
+from ospsd_team4_product.store import CalendarBlock
 from tests.test_focus_day import REQUEST, Service
 
 pytest_plugins = ("tests.test_focus_day",)
@@ -496,3 +497,49 @@ def test_progress_failure_logging_does_not_expose_secrets(
     assert record["retryable"] is True
     assert record["may_have_applied"] is True
     assert "message" not in record
+
+
+def test_progress_without_a_calendar_connection_needs_a_reconnect(
+    service: Service,
+) -> None:
+    assert service.book(REQUEST).status_code == 200
+    disconnected = service.client.delete("/v1/connections/google_calendar")
+    assert disconnected.status_code == 200
+    issues_before = list(service.tracker.issues)
+
+    response = post_progress(service, PROGRESS_REQUEST)
+
+    assert response.status_code == 409
+    body = response.json()
+    assert body["status"] == "failed"
+    assert body["failed_step"] == "validate"
+    assert body["error"]["code"] == "reconnect_required"
+    assert body["error"]["details"] == {
+        "provider": "google_calendar",
+        "reason": "not_connected",
+    }
+    assert service.tracker.issues == issues_before
+
+
+def test_a_plan_saved_before_sign_in_can_still_be_reported_on(
+    service: Service,
+) -> None:
+    """A plan with no owner (saved before #111) is not another user's."""
+    block = CalendarBlock(
+        issue_id="demo-1",
+        title="Demo issue",
+        start="2026-11-18T09:00:00-05:00",
+        end="2026-11-18T10:30:00-05:00",
+        event_id="event-1",
+    )
+    service.store.save_plan(ASSIGNEE, DAY, [block])
+    assert service.store.plan_owner(ASSIGNEE, DAY) is None
+
+    response = post_progress(
+        service,
+        PROGRESS_REQUEST
+        | {"reports": [{"issue_id": "demo-1", "remaining_percent": 50}]},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "proposed"

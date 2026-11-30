@@ -6,6 +6,11 @@ database, the way docker-compose.yml runs them. Each process has its own
 providers, its own connection pool and no shared memory, so anything one
 instance can see that another saved came through the database.
 
+Users, their sessions and their (encrypted) provider connections are written
+to that database directly, and both instances use them: a session or a
+connection made through one instance works on every other. The connectors
+are tests/stateless_connectors.py, whose tokens any process accepts.
+
 Until the read endpoints exist (#86, #87), the plan an instance saved is
 read through a third, independent store, standing in for instance B's.
 """
@@ -18,14 +23,23 @@ import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
 
+from ospsd_team4_product.auth.service import AuthService
+from ospsd_team4_product.auth.store import PostgresAuthStore
+from ospsd_team4_product.connections.connector import PROVIDERS, load_connectors
+from ospsd_team4_product.connections.crypto import parse_keys
+from ospsd_team4_product.connections.service import RepositoryConnectionService
+from ospsd_team4_product.connections.store import PostgresConnectionRepository
 from ospsd_team4_product.store import PostgresStateStore
+from tests import stateless_connectors
+from tests.app_support import TEST_KEYS, sign_in
 from tests.test_focus_day import FAKES, REQUEST, confirmed, replay_of
 
 PRODUCT = Path(__file__).parents[1]
@@ -45,18 +59,19 @@ class Instance:
     process: subprocess.Popen[bytes]
     client: httpx.Client
 
-    def focus_day(self, body: dict[str, Any]) -> Any:
-        return self.client.post("/v1/focus-day", json=body)
+    def focus_day(self, body: dict[str, Any], user: dict[str, str]) -> Any:
+        return self.client.post("/v1/focus-day", json=body, headers=user)
 
-    def book(self, body: dict[str, Any]) -> Any:
+    def book(self, body: dict[str, Any], user: dict[str, str]) -> Any:
         """Propose, then confirm the proposed plan unchanged."""
-        plan = self.focus_day(body).json()["plan"]
-        return self.focus_day(confirmed(body, plan))
+        plan = self.focus_day(body, user).json()["plan"]
+        return self.focus_day(confirmed(body, plan), user)
 
 
 def start(url: str) -> Instance:
     port = free_port()
-    environ = os.environ | FAKES | {"STATE_DB_URL": url}
+    environ = os.environ | FAKES | stateless_connectors.ENVIRONMENT
+    environ["STATE_DB_URL"] = url
     process = subprocess.Popen(
         [
             sys.executable,
@@ -109,13 +124,41 @@ def shared(postgres_url: str) -> Iterator[PostgresStateStore]:
     store.close()
 
 
+class _App:
+    """Just what tests.app_support.sign_in uses, over the shared database."""
+
+    def __init__(self, store: PostgresStateStore) -> None:
+        self.state = SimpleNamespace(
+            auth=AuthService(PostgresAuthStore(store.pool), clerk=None),  # type: ignore[arg-type]
+            clock=lambda: datetime.now(UTC),
+        )
+
+
+def user(shared: PostgresStateStore, name: str) -> dict[str, str]:
+    """Sign `name` in and connect all three providers, through the database
+    both instances share; returns the request headers."""
+    app = _App(shared)
+    signed_in = sign_in(app, sub=f"user_{name}", name=name)
+    repository = PostgresConnectionRepository(shared.pool, parse_keys(TEST_KEYS))
+    connectors = load_connectors(stateless_connectors.ENVIRONMENT_PATHS)
+    service = RepositoryConnectionService(repository, connectors)
+    for provider in PROVIDERS:
+        service.record_connection(
+            signed_in.user_id,
+            provider,
+            stateless_connectors.tokens_for(f"{name}-{provider}"),
+        )
+    return signed_in.headers
+
+
 def test_a_plan_saved_through_one_instance_is_visible_to_another(
     instances: tuple[Instance, Instance], shared: PostgresStateStore
 ) -> None:
     a, b = instances
+    alice, bob = user(shared, "alice"), user(shared, "bob")
 
-    body_a = a.book(REQUEST | {"assignee": "alice"}).json()
-    body_b = b.book(REQUEST | {"assignee": "bob"}).json()
+    body_a = a.book(REQUEST | {"assignee": "alice"}, alice).json()
+    body_b = b.book(REQUEST | {"assignee": "bob"}, bob).json()
 
     assert body_a["status"] == body_b["status"] == "ok"
     for assignee, body in (("alice", body_a), ("bob", body_b)):
@@ -132,11 +175,14 @@ def test_concurrent_saves_through_both_instances_leave_one_whole_plan(
     a, b = instances
     # A repeated run for the same day must be a replay (check_doc, F5), so
     # the concurrent saves are replays of one run, through both instances.
-    first = a.book(REQUEST).json()
+    tyler = user(shared, "tyler")
+    first = a.book(REQUEST, tyler).json()
     replay = replay_of(first)
 
     with ThreadPoolExecutor(max_workers=10) as pool:
-        responses = list(pool.map(lambda i: (a, b)[i % 2].focus_day(replay), range(10)))
+        responses = list(
+            pool.map(lambda i: (a, b)[i % 2].focus_day(replay, tyler), range(10))
+        )
 
     assert [response.status_code for response in responses] == [200] * 10
     plan = shared.get_plan("tyler", DAY)
@@ -152,9 +198,12 @@ def test_issue_status_on_one_instance_answers_from_a_plan_saved_on_another(
 ) -> None:
     a, b = instances
 
-    saved = a.book(REQUEST | {"assignee": "alice"}).json()
+    alice = user(shared, "alice")
+    saved = a.book(REQUEST | {"assignee": "alice"}, alice).json()
     response = b.client.get(
-        "/v1/issue-status", params={"issue_id": "demo-1", "day": "2026-11-18"}
+        "/v1/issue-status",
+        params={"issue_id": "demo-1", "day": "2026-11-18"},
+        headers=alice,
     )
 
     assert response.status_code == 200
@@ -170,9 +219,10 @@ def test_a_plan_proposed_on_one_instance_can_be_confirmed_on_another(
 ) -> None:
     """Proposals keep no server-side state, so any instance can confirm."""
     a, b = instances
+    tyler = user(shared, "tyler")
 
-    proposal = a.focus_day(REQUEST).json()
-    body = b.focus_day(confirmed(REQUEST, proposal["plan"])).json()
+    proposal = a.focus_day(REQUEST, tyler).json()
+    body = b.focus_day(confirmed(REQUEST, proposal["plan"]), tyler).json()
 
     assert proposal["status"] == "proposed"
     assert body["status"] == "ok"

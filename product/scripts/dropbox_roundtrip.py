@@ -37,13 +37,14 @@ from cloud_storage_api import (
 
 from ospsd_team4_product.adapters.storage import StorageAdapter
 from ospsd_team4_product.config import (
-    STORAGE_PROVIDER,
     ConfigError,
     resolve_import_path,
 )
 from ospsd_team4_product.errors import StepError
 
 DEFAULT_PROVIDER = "dropbox_client_impl:DropboxDocumentStorage"
+# This script's own variable: the service no longer reads it (#111).
+STORAGE_PROVIDER = "STORAGE_PROVIDER"
 
 
 @dataclass

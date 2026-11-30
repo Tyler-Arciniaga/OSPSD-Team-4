@@ -13,7 +13,7 @@ effect. See product/docs/ERRORS.md.
 from datetime import date
 from typing import Annotated, Literal
 
-from issue_tracker_contract.errors import ErrorBody
+from issue_tracker_contract.errors import ErrorCode, ErrorDetail
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -24,7 +24,7 @@ from pydantic import (
 )
 
 from ospsd_team4_product.config import MAX_MINUTES
-from ospsd_team4_product.errors import Step
+from ospsd_team4_product.errors import ProductErrorCode, Step
 from ospsd_team4_product.planner import Block, Plan, Unscheduled
 
 # Wall-clock time of day, 00:00 to 23:59.
@@ -130,7 +130,14 @@ class FocusDayRequest(_Strict):
 StepStatus = Literal["ok", "failed", "skipped"]
 
 
-class FocusDayErrorBody(ErrorBody):
+class FocusDayErrorBody(BaseModel):
+    """The HW1 error body (`code`, `message`, `details`) plus the product's
+    fields. `code` may also be a product code (ProductErrorCode), whose
+    `details` is an object instead of a list of field problems."""
+
+    code: ErrorCode | ProductErrorCode
+    message: str
+    details: list[ErrorDetail] | dict[str, str] | None = None
     step: Step
     retryable: bool
     may_have_applied: bool

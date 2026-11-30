@@ -1,11 +1,15 @@
-"""In-memory providers, selectable through the same variables as the real ones.
+"""In-memory fakes, selected only through configuration.
 
-    TRACKER_PROVIDER=ospsd_team4_product.fakes:InMemoryIssueProvider
-    CALENDAR_PROVIDER=ospsd_team4_product.fakes:InMemoryCalendarService
-    STORAGE_PROVIDER=ospsd_team4_product.fakes:InMemoryDocumentStorage
+`fakes.connectors` has a fake connector per provider, each with an in-memory
+OAuth server whose accounts each have their own in-memory tracker, calendar
+or storage (#111). Select them like the real connectors:
 
-and an in-memory state store and sign-in store, selected with
-`STATE_DB_URL=memory://`.
+    TRELLO_CONNECTOR=ospsd_team4_product.fakes.connectors:FakeTrelloConnector
+    GOOGLE_CALENDAR_CONNECTOR=ospsd_team4_product.fakes.connectors:FakeGoogleCalendarConnector
+    DROPBOX_CONNECTOR=ospsd_team4_product.fakes.connectors:FakeDropboxConnector
+
+`STATE_DB_URL=memory://` selects the in-memory state store, sign-in store
+and connection repository.
 
 Used by tests and the disposable environment, so neither needs credentials.
 
@@ -18,6 +22,9 @@ from ospsd_team4_product.fakes.calendar import (
     InMemoryCalendarService,
     calendar_outage_on_second_create,
 )
+from ospsd_team4_product.fakes.connection_repository import (
+    InMemoryConnectionRepository,
+)
 from ospsd_team4_product.fakes.state import InMemoryStateStore
 from ospsd_team4_product.fakes.storage import InMemoryDocumentStorage
 from ospsd_team4_product.fakes.tracker import InMemoryIssueProvider
@@ -25,6 +32,7 @@ from ospsd_team4_product.fakes.tracker import InMemoryIssueProvider
 __all__ = [
     "InMemoryAuthStore",
     "InMemoryCalendarService",
+    "InMemoryConnectionRepository",
     "InMemoryDocumentStorage",
     "InMemoryIssueProvider",
     "InMemoryStateStore",

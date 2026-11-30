@@ -19,6 +19,10 @@ RELEASED = (
     "a5edecc4e0ddd9fc118e48db5340ed81670ef2ffb388e9e8cedddd0a67c9663c",
     # 2. sign-in tables (#107)
     "7fff6399a1b376be477186903d2f1f983da81e2ca6842dedb0bddb52497e7a68",
+    # 3. connection tables (#111)
+    "fa6ddebd85911ddd96c124e099e09898aadd1a6ca3acfcb88ec69bf6f7188f50",
+    # 4. approved_plans.user_id (#111)
+    "ed9e375ecaff589d206d33391d93c7d664c49e9141e94dbce94c157c9093b305",
 )
 
 DAY = date(2026, 11, 30)
@@ -71,7 +75,15 @@ def test_a_database_from_before_migrations_keeps_its_data(
     first.close()
     with psycopg.connect(empty_postgres_url) as conn:
         conn.execute("DROP TABLE schema_migrations")
-        for table in ("login_codes", "auth_requests", "sessions", "users"):
+        conn.execute("ALTER TABLE approved_plans DROP COLUMN user_id")
+        for table in (
+            "connect_requests",
+            "provider_connections",
+            "login_codes",
+            "auth_requests",
+            "sessions",
+            "users",
+        ):
             conn.execute(f"DROP TABLE {table}")
 
     store = connect(empty_postgres_url)

@@ -1,10 +1,11 @@
 """POST /v1/focus-day end to end, with the in-memory providers.
 
-The fakes are chosen through the same *_PROVIDER variables as the real
-providers, and failures are injected per step through each fake's
-FailureSchedule. A booking is two calls, propose then confirm
-(`Service.book`); a failure meant for the confirm call is injected between
-the two (`Service.propose`, then `Service.confirm`).
+The caller is signed in and has connected each provider to a fake account
+(tests/app_support.py); the fake connectors are chosen through the same
+*_CONNECTOR variables as the real ones. Failures are injected per step
+through each fake account's FailureSchedule. A booking is two calls, propose
+then confirm (`Service.book`); a failure meant for the confirm call is
+injected between the two (`Service.propose`, then `Service.confirm`).
 """
 
 import copy
@@ -24,7 +25,6 @@ from fastapi.testclient import TestClient
 from issue_tracker_contract.errors import ErrorCode, ServiceError
 from issue_tracker_contract.models import MAX_LIST_LIMIT, Issue
 
-from ospsd_team4_product.factories import Providers
 from ospsd_team4_product.fakes import (
     InMemoryCalendarService,
     InMemoryDocumentStorage,
@@ -33,17 +33,10 @@ from ospsd_team4_product.fakes import (
 )
 from ospsd_team4_product.main import app
 from ospsd_team4_product.store import CalendarBlock, StoreError
-from tests.helpers import FAKE_AUTH_ENV
+from tests import app_support
+from tests.app_support import FAKES
 
-FAKES = {
-    "TRACKER_PROVIDER": "ospsd_team4_product.fakes:InMemoryIssueProvider",
-    "CALENDAR_PROVIDER": "ospsd_team4_product.fakes:InMemoryCalendarService",
-    "STORAGE_PROVIDER": "ospsd_team4_product.fakes:InMemoryDocumentStorage",
-    "DEFAULT_TIMEZONE": "America/New_York",
-    "DEFAULT_WORKING_WINDOW": "09:00-17:00",
-    "DEFAULT_MINUTES": "90",
-    "STATE_DB_URL": "memory://",
-} | FAKE_AUTH_ENV
+__all__ = ["FAKES"]
 
 REQUEST: dict[str, Any] = {
     "assignee": "tyler",
@@ -61,20 +54,34 @@ SECRET = "token=sk-live-SECRET"
 
 
 class Service:
-    """A running app plus the fake providers it built at startup."""
+    """A running app, signed in as tyler, whose three connections are to the
+    fake accounts `tyler-<provider>`; `tracker`, `calendar` and `storage`
+    are those accounts' in-memory data."""
 
     def __init__(self, client: TestClient) -> None:
         self.client = client
-        providers: Providers = client.app.state.providers  # type: ignore[attr-defined]
-        assert isinstance(providers.tracker, InMemoryIssueProvider)
-        assert isinstance(providers.calendar, InMemoryCalendarService)
-        assert isinstance(providers.storage, InMemoryDocumentStorage)
-        store = client.app.state.store  # type: ignore[attr-defined]
+        app = client.app
+        app_support.bind_clock(app)
+        self.sign_in()
+        self.user_id = self.session.user_id
+        app_support.connect_all(app, self.user_id, "tyler")
+        tracker = app_support.account("trello", "tyler-trello")
+        calendar = app_support.account("google_calendar", "tyler-google_calendar")
+        storage = app_support.account("dropbox", "tyler-dropbox")
+        assert isinstance(tracker, InMemoryIssueProvider)
+        assert isinstance(calendar, InMemoryCalendarService)
+        assert isinstance(storage, InMemoryDocumentStorage)
+        store = app.state.store  # type: ignore[attr-defined]
         assert isinstance(store, InMemoryStateStore)
-        self.tracker = providers.tracker
-        self.calendar = providers.calendar
-        self.storage = providers.storage
+        self.tracker = tracker
+        self.calendar = calendar
+        self.storage = storage
         self.store = store
+
+    def sign_in(self) -> None:
+        """A new session at the app's current time (sessions expire)."""
+        self.session = app_support.sign_in(self.client.app)
+        self.client.headers.update(self.session.headers)
 
     def post(self, body: dict[str, Any]) -> Any:
         return self.client.post("/v1/focus-day", json=body)
