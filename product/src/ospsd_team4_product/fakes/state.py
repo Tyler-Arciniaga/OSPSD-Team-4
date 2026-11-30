@@ -16,6 +16,7 @@ from ospsd_team4_product.fakes._failures import FailureSchedule
 from ospsd_team4_product.store import (
     CalendarBlock,
     PlanBlock,
+    PlanOwnedByAnotherUser,
     ProgressEntry,
     check_blocks,
     check_remaining,
@@ -42,9 +43,17 @@ class InMemoryStateStore:
         self.failures.check("save_plan")
         check_blocks(blocks)
         with self._lock:
+            owner = self._owners.get((assignee, day))
+            if owner is not None and owner != user_id:
+                raise PlanOwnedByAnotherUser
             self._plans.pop((assignee, day), None)  # re-insert: newest save last
             self._plans[(assignee, day)] = tuple(blocks)
             self._owners[(assignee, day)] = user_id
+
+    def plan_owner(self, assignee: str, day: date) -> uuid.UUID | None:
+        self.failures.check("plan_owner")
+        with self._lock:
+            return self._owners.get((assignee, day))
 
     def delete_plans(self, user_id: uuid.UUID) -> None:
         self.failures.check("delete_plans")

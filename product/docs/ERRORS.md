@@ -317,6 +317,15 @@ Approval rules (#90, [Propose and confirm](#propose-and-confirm)):
 | `approved_plan` | sent together with `replay`; `replay.plan` is the approved plan      |
 | `approved_plan.*` | not a plan (`blocks` and `unscheduled`, as in a response)          |
 
+Another user's saved day (until #109 removes `assignee`): if the plan saved
+for `assignee` and `day` was booked by a different signed-in user, saving
+would replace their plan, so `validate` fails with `access_denied` (403),
+not retryable, nothing applied, before any provider call: `Another user's
+plan is saved for this assignee and day. Choose another assignee.` A plan
+saved before sign-in existed (no user) is not protected. If the state store
+cannot be read for this check, `validate` fails with `internal_error` (500),
+retryable (`The saved plans could not be read. Try again later.`).
+
 ## `check_doc` (storage)
 
 Source: `src/ospsd_team4_product/adapters/storage.py` (`check_doc_absent`).
@@ -459,6 +468,13 @@ with:
 | Store error  | Code             | HTTP | retryable | may_have_applied |
 | ------------ | ---------------- | ---- | --------- | ---------------- |
 | `StoreError` | `internal_error` | 500  | yes       | no               |
+| `PlanOwnedByAnotherUser` | `access_denied` | 403 | no | yes        |
+
+`PlanOwnedByAnotherUser` happens only if another user saved this day after
+this run's `validate` check passed. Their plan is left as it is; this run's
+events and doc exist (`Another user saved a plan for this assignee and day
+while this one was being booked, so it was not saved. Your calendar blocks
+and standup doc were created.`).
 
 Message: `Your calendar blocks and standup doc are done, but the plan could
 not be saved. Retry with replay to save it.` By then every event exists and

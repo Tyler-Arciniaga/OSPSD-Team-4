@@ -80,7 +80,12 @@ from ospsd_team4_product.planner import (
     parse_interval,
     plan_day,
 )
-from ospsd_team4_product.store import CalendarBlock, StateStore, StoreError
+from ospsd_team4_product.store import (
+    CalendarBlock,
+    PlanOwnedByAnotherUser,
+    StateStore,
+    StoreError,
+)
 
 INVALID_REQUEST = "The request is invalid"
 PLAN_CHANGED = "The plan changed since you reviewed it"
@@ -88,6 +93,15 @@ SAVE_FAILED = (
     "Your calendar blocks and standup doc are done, but the plan could not be"
     " saved. Retry with replay to save it."
 )
+OTHER_USERS_PLAN = (
+    "Another user's plan is saved for this assignee and day. Choose another assignee."
+)
+OTHER_USERS_PLAN_AFTER_BOOKING = (
+    "Another user saved a plan for this assignee and day while this one was"
+    " being booked, so it was not saved. Your calendar blocks and standup doc"
+    " were created."
+)
+OWNER_UNREADABLE = "The saved plans could not be read. Try again later."
 
 
 @dataclass(frozen=True)
@@ -325,6 +339,7 @@ class FocusDay:
         progress = _Progress()
         try:
             inputs = self._inputs(request)
+            self._check_not_another_users_plan(inputs)
             progress.done("validate")
             if inputs.replay_plan is None:
                 self._storage.check_doc_absent(inputs.path)
@@ -397,6 +412,30 @@ class FocusDay:
             raise _invalid(exc) from None
         return replace(inputs, replay_plan=replay_plan, replay_created=replay_created)
 
+    def _check_not_another_users_plan(self, inputs: _Inputs) -> None:
+        """Refuse, before any provider call, a day whose saved plan another
+        user booked: saving would replace it (403 `access_denied`).
+        TODO(#109): plans are keyed by user_id and this check goes."""
+        if self._user_id is None:
+            return
+        try:
+            owner = self._store.plan_owner(inputs.assignee, inputs.day)
+        except StoreError as exc:
+            raise StepError(
+                "validate",
+                ErrorCode.INTERNAL_ERROR,
+                OWNER_UNREADABLE,
+                retryable=True,
+                cause=exc.cause or "store_error",
+            ) from None
+        if owner is not None and owner != self._user_id:
+            raise StepError(
+                "validate",
+                ErrorCode.ACCESS_DENIED,
+                OTHER_USERS_PLAN,
+                cause="plan_owned_by_another_user",
+            )
+
     def _plan(self, issues: list[PlanIssue], inputs: _Inputs) -> Plan:
         try:
             remaining = self._store.get_remaining(inputs.assignee)
@@ -440,6 +479,15 @@ class FocusDay:
             self._store.save_plan(
                 inputs.assignee, inputs.day, blocks, user_id=self._user_id
             )
+        except PlanOwnedByAnotherUser:
+            # Only if another user saved this day after `validate` checked.
+            raise StepError(
+                "save_plan",
+                ErrorCode.ACCESS_DENIED,
+                OTHER_USERS_PLAN_AFTER_BOOKING,
+                may_have_applied=True,
+                cause="plan_owned_by_another_user",
+            ) from None
         except StoreError as exc:
             # Nothing was saved (the write is one transaction), and saving
             # replaces the day's plan, so a replay can simply repeat it.

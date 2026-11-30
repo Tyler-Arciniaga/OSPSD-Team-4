@@ -690,7 +690,14 @@ Error mappings and response bodies:
     their own connections.
 - **Until #109:** plans are still keyed by `assignee`. Focus-day records the
   booking user in `approved_plans.user_id`, which is what disconnecting
-  deletes by. #109 re-keys the state by `user_id` and replaces that column.
+  deletes by. Because `assignee` is still the client's, a save never
+  replaces a plan another user booked: focus-day checks the owner at
+  `validate` (403 `access_denied`, before any provider call), and the save
+  itself only updates a plan with no owner or the same owner, which covers
+  a race between the two. Without this, Bob could book Alice's assignee
+  and day, take ownership of her plan and delete it by disconnecting.
+  Other users' plans are still readable through issue-status. #109
+  re-keys the state by `user_id` and replaces that column and these checks.
   Pending approvals are deleted on disconnect once #116 exists.
 
 ### Token encryption

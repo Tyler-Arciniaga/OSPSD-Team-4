@@ -125,6 +125,14 @@ SAVE_FAILED = "The plan could not be saved"
 UNAVAILABLE = "The state store is unavailable"
 
 
+class PlanOwnedByAnotherUser(Exception):
+    """`save_plan` refused to replace a plan another signed-in user booked
+    (the plan is unchanged). Plans are still keyed by the client's
+    `assignee`, so without this any user could overwrite, and then delete
+    by disconnecting, someone else's plan. TODO(#109): plans are keyed by
+    user_id and this goes."""
+
+
 class StateStore(Protocol):
     def save_plan(
         self,
@@ -136,7 +144,16 @@ class StateStore(Protocol):
     ) -> None:
         """Save the plan, recording `user_id` (the signed-in user who booked
         it) so disconnecting can delete it (`delete_plans`, #111).
-        TODO(#109): plans are re-keyed by user_id and `assignee` goes."""
+        TODO(#109): plans are re-keyed by user_id and `assignee` goes.
+
+        Raises PlanOwnedByAnotherUser, saving nothing, if the saved plan for
+        (assignee, day) was booked by another user. A plan saved before #111
+        (no user) can be replaced by anyone."""
+        ...
+
+    def plan_owner(self, assignee: str, day: date) -> uuid.UUID | None:
+        """The user who booked the saved plan for (assignee, day); None if
+        there is none, or it was saved before #111 with no user."""
         ...
 
     def delete_plans(self, user_id: uuid.UUID) -> None:
@@ -296,12 +313,18 @@ class PostgresStateStore:
         with self._transaction(SAVE_FAILED) as conn:
             # Locks the (assignee, day) row, so concurrent saves of the same
             # plan run one after the other; the last one wins.
-            conn.execute(
+            # Another user's plan is left alone: the conditional update
+            # touches no row, and raising rolls the transaction back.
+            saved = conn.execute(
                 "INSERT INTO approved_plans (assignee, day, user_id)"
                 " VALUES (%s, %s, %s) ON CONFLICT (assignee, day)"
-                " DO UPDATE SET saved_at = now(), user_id = EXCLUDED.user_id",
+                " DO UPDATE SET saved_at = now(), user_id = EXCLUDED.user_id"
+                " WHERE approved_plans.user_id IS NULL"
+                " OR approved_plans.user_id = EXCLUDED.user_id",
                 (assignee, day, user_id),
             )
+            if saved.rowcount == 0:
+                raise PlanOwnedByAnotherUser
             conn.execute(
                 "DELETE FROM plan_blocks WHERE assignee = %s AND day = %s",
                 (assignee, day),
@@ -329,6 +352,15 @@ class PostgresStateStore:
     def delete_plans(self, user_id: uuid.UUID) -> None:
         with self._transaction() as conn:
             delete_user_plans(conn, user_id)
+
+    def plan_owner(self, assignee: str, day: date) -> uuid.UUID | None:
+        with self._transaction() as conn:
+            row = conn.execute(
+                "SELECT user_id FROM approved_plans WHERE assignee = %s AND day = %s",
+                (assignee, day),
+            ).fetchone()
+        owner: uuid.UUID | None = None if row is None else row[0]
+        return owner
 
     def get_plan(self, assignee: str, day: date) -> tuple[CalendarBlock, ...] | None:
         with self._transaction() as conn:
