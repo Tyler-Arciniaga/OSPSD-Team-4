@@ -2,7 +2,7 @@ import asyncio
 
 import httpx
 
-from ospsd_team4_product.agent.tools import get_issue_status
+from ospsd_team4_agent.tools import get_issue_status
 from ospsd_team4_product.models import IssueStatusQuery
 
 

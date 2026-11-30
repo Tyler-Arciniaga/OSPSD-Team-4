@@ -28,11 +28,15 @@ dependencies = [
     # The shared state store (store.py). `binary` bundles libpq, which the
     # slim image lacks; `pool` keeps a few connections open per instance.
     "psycopg[binary,pool]>=3.3.9",
+    "httpx>=0.28.1",
 ]
 
 [build-system]
 requires = ["uv_build>=0.12.17,<0.13"]
 build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = ["ospsd_team4_product", "ospsd_team4_agent"]
 
 # Every package is pinned to an immutable release tag. Never pin a branch.
 [tool.uv.sources]

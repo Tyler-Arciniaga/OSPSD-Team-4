@@ -21,5 +21,5 @@ async def get_issue_status(
 
     result = response.json()
     if not isinstance(result, dict):
-        raise ValueError("Expected an issue-status object from the product API.")
+        raise TypeError("Expected an issue-status object from the product API.")
     return result

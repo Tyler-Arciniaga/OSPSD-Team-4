@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.14"
 resolution-markers = [
     "python_full_version >= '3.15'",
@@ -292,7 +292,7 @@ wheels = [
 [[package]]
 name = "cloud-storage-api"
 version = "0.2.0"
-source = { git = "https://github.com/Dayana20/ospsd26-cloud-storage?subdirectory=src%2Fcloud_storage_api&tag=0.3.1#664afc92f7cc0b2ee51cde6ddfa088cc3b37206c" }
+source = { git = "https://github.com/Dayana20/ospsd26-cloud-storage.git?subdirectory=src%2Fcloud_storage_api&rev=0.3.1#664afc92f7cc0b2ee51cde6ddfa088cc3b37206c" }
 
 [[package]]
 name = "cloud-storage-client-api"
@@ -1193,6 +1193,7 @@ dependencies = [
     { name = "cloud-storage-api" },
     { name = "dropbox-client-impl" },
     { name = "fastapi", extra = ["standard"] },
+    { name = "httpx" },
     { name = "psycopg", extra = ["binary", "pool"] },
     { name = "pydantic" },
     { name = "team-4-issue-tracker-trello" },
@@ -1213,6 +1214,7 @@ requires-dist = [
     { name = "cloud-storage-api", git = "https://github.com/Dayana20/ospsd26-cloud-storage.git?subdirectory=src%2Fcloud_storage_api&rev=0.3.1" },
     { name = "dropbox-client-impl", git = "https://github.com/Shreyas191/OSPSD-Team-3.git?subdirectory=src%2Fdropbox_client_impl&tag=v0.3.0" },
     { name = "fastapi", extras = ["standard"], specifier = ">=0.142.2" },
+    { name = "httpx", specifier = ">=0.28.1" },
     { name = "psycopg", extras = ["binary", "pool"], specifier = ">=3.3.9" },
     { name = "pydantic", specifier = ">=2.14" },
     { name = "team-4-issue-tracker-trello", git = "https://github.com/Tyler-Arciniaga/OSPSD-Team-4.git?subdirectory=team-4-trello-impl&tag=team-4-issue-tracker-trello-v1.0.0" },
