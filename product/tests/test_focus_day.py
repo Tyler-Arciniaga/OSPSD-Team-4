@@ -1246,3 +1246,32 @@ def test_replay_after_a_save_failure_saves_without_new_events(
     assert body["created"] == first["created"]
     assert service.calendar.failures.calls("create") == 3
     assert service.store.get_plan("tyler", DAY) == saved_blocks(body)
+
+
+def test_remaining_work_reduces_next_day_block_duration(
+    service: Service,
+) -> None:
+    service.store.set_remaining("lebron", "demo-1", 25)
+
+    response = service.propose(
+        REQUEST
+        | {
+            "assignee": "lebron",
+            "busy": [],
+            "default_minutes": 90,
+        }
+    )
+
+    blocks = response.json()["plan"]["blocks"]
+
+    assert blocks[0]["issue_id"] == "demo-1"
+    assert blocks[0]["start"] == "2026-11-18T09:00:00-05:00"
+    assert blocks[0]["end"] == "2026-11-18T09:23:00-05:00"
+
+    assert blocks[1]["issue_id"] == "demo-2"
+    assert blocks[1]["start"] == "2026-11-18T09:23:00-05:00"
+    assert blocks[1]["end"] == "2026-11-18T10:53:00-05:00"
+
+    assert blocks[2]["issue_id"] == "demo-3"
+    assert blocks[2]["start"] == "2026-11-18T10:53:00-05:00"
+    assert blocks[2]["end"] == "2026-11-18T12:23:00-05:00"
