@@ -95,7 +95,17 @@ class ConnectionService(Protocol):
         settings: Mapping[str, object] | None = None,
     ) -> ConnectionRecord:
         """Store a new active connection for tokens from `Connector.exchange`,
-        replacing any previous one (with a new `id`)."""
+        replacing any previous one (with a new `id`). See
+        RepositoryConnectionService.record_connection for reconnecting the
+        same or another account."""
+        ...
+
+    def disconnect(
+        self, user_id: uuid.UUID, provider: Provider
+    ) -> ConnectionRecord | None:
+        """Delete the connection (and, for PLAN_PROVIDERS, the user's saved
+        plans, in one transaction) and return it, with its tokens for
+        revoking, or None if there was none."""
         ...
 
 

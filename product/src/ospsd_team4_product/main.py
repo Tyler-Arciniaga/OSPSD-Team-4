@@ -69,7 +69,10 @@ from ospsd_team4_product.connections.connector import (
 from ospsd_team4_product.connections.crypto import load_cipher
 from ospsd_team4_product.connections.flow import ConnectFlow
 from ospsd_team4_product.connections.routes import router as connections_router
-from ospsd_team4_product.connections.service import RepositoryConnectionService
+from ospsd_team4_product.connections.service import (
+    ConnectionService,
+    RepositoryConnectionService,
+)
 from ospsd_team4_product.errors import ProductErrorCode, Step, StepError
 from ospsd_team4_product.factories import (
     build_auth_store,
@@ -288,7 +291,7 @@ def _providers(
     request: Request, user_id: uuid.UUID, needs: Collection[Provider], step: Step
 ) -> ProviderSet:
     """The caller's own providers for `needs`; raises StepError."""
-    connections: RepositoryConnectionService = request.app.state.connections
+    connections: ConnectionService = request.app.state.connections
     try:
         return connections.providers_for(user_id, needs)
     except (ReconnectRequired, ProviderTemporarilyUnavailable) as exc:

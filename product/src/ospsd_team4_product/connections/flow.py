@@ -42,7 +42,7 @@ from ospsd_team4_product.connections.repository import (
     ConnectRequest,
 )
 from ospsd_team4_product.connections.service import (
-    RepositoryConnectionService,
+    ConnectionService,
     revoke_quietly,
 )
 
@@ -100,7 +100,7 @@ class ConnectFlow:
     def __init__(
         self,
         *,
-        service: RepositoryConnectionService,
+        service: ConnectionService,
         repository: ConnectionRepository,
         connectors: ConnectorSet,
         session_active: Callable[[uuid.UUID], bool],
