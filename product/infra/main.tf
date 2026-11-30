@@ -1,9 +1,19 @@
 locals {
   # Set by hand in the environment group named by var.secrets_env_group_id,
   # so their values never reach Terraform state. The service refuses to start
-  # if the calendar token file is missing or unreadable, if Dropbox cannot
-  # be built without its credentials, or if STATE_DB_URL is unset or its
+  # without TOKEN_ENCRYPTION_KEYS, or if STATE_DB_URL is unset or its
   # database cannot be reached.
+  #
+  # Since per-user connections (#111) it also refuses to start if any old
+  # shared developer credential (TRELLO_TOKEN, TRELLO_LIST_ID,
+  # CALENDAR_TOKEN_FILE, DROPBOX_REFRESH_TOKEN) or old *_PROVIDER variable is
+  # set, so none of them may be here or in the environment group.
+  # TRELLO_API_KEY and the Dropbox app key and secret identify our apps, not
+  # a user; the real connectors (#112, #114) will use them.
+  #
+  # TOKEN_ENCRYPTION_KEYS encrypts users' provider tokens at rest
+  # (product/README.md, "Configuration"). Losing it means every user must
+  # reconnect.
   #
   # The three Clerk values come from one Clerk OAuth application
   # (docs/evidence/clerk-setup.md), so they are kept together here even
@@ -22,40 +32,43 @@ locals {
   secret_names = {
     env_vars = [
       "TRELLO_API_KEY",
-      "TRELLO_TOKEN",
-      "TRELLO_LIST_ID",
       "DROPBOX_APP_KEY",
       "DROPBOX_APP_SECRET",
-      "DROPBOX_REFRESH_TOKEN",
+      "TOKEN_ENCRYPTION_KEYS",
       "STATE_DB_URL",
       "CLERK_ISSUER",
       "CLERK_CLIENT_ID",
       "CLERK_CLIENT_SECRET",
     ]
-    secret_files = [var.calendar_token_file_name]
+    secret_files = []
+  }
+
+  # Each provider's connector (#111). Only the fake connectors exist until
+  # the real ones land (#112 Trello, #113 Google Calendar, #114 Dropbox);
+  # each then replaces its fake here, for production only.
+  fake_connectors = {
+    TRELLO_CONNECTOR          = { value = "ospsd_team4_product.fakes.connectors:FakeTrelloConnector" }
+    GOOGLE_CALENDAR_CONNECTOR = { value = "ospsd_team4_product.fakes.connectors:FakeGoogleCalendarConnector" }
+    DROPBOX_CONNECTOR         = { value = "ospsd_team4_product.fakes.connectors:FakeDropboxConnector" }
   }
 
   # Configuration only, no secrets. The provider replaces a service's whole
   # variable list on each change, so every service variable is declared here.
-  production_env_vars = {
-    TRACKER_PROVIDER    = { value = "team_4_issue_tracker_trello:TrelloIssueProvider" }
-    CALENDAR_PROVIDER   = { value = "team5_calendar:create_calendar_service" }
-    STORAGE_PROVIDER    = { value = "dropbox_client_impl:DropboxDocumentStorage" }
-    CALENDAR_TOKEN_FILE = { value = "/etc/secrets/${var.calendar_token_file_name}" }
-    DEFAULT_TIMEZONE    = { value = var.default_timezone }
-    PUBLIC_BASE_URL     = { value = local.production_url }
-  }
+  production_env_vars = merge(local.fake_connectors, {
+    DEFAULT_TIMEZONE = { value = var.default_timezone }
+    PUBLIC_BASE_URL  = { value = local.production_url }
+  })
 
-  # The disposable service selects the in-memory providers through the same
-  # variables. It needs no credentials and is not linked to the secrets. Its
-  # state store is in memory too (STATE_DB_URL=memory://): Render allows one
-  # free database per workspace, and that one is production's.
-  disposable_env_vars = {
-    TRACKER_PROVIDER  = { value = "ospsd_team4_product.fakes:InMemoryIssueProvider" }
-    CALENDAR_PROVIDER = { value = "ospsd_team4_product.fakes:InMemoryCalendarService" }
-    STORAGE_PROVIDER  = { value = "ospsd_team4_product.fakes:InMemoryDocumentStorage" }
-    STATE_DB_URL      = { value = "memory://" }
-    DEFAULT_TIMEZONE  = { value = var.default_timezone }
+  # The disposable service uses the fake connectors too. It needs no
+  # credentials and is not linked to the secrets. Its state store is in
+  # memory (STATE_DB_URL=memory://): Render allows one free database per
+  # workspace, and that one is production's.
+  disposable_env_vars = merge(local.fake_connectors, {
+    STATE_DB_URL     = { value = "memory://" }
+    DEFAULT_TIMEZONE = { value = var.default_timezone }
+    # A throwaway key, not a secret: the disposable service holds no real
+    # tokens and loses everything when it restarts.
+    TOKEN_ENCRYPTION_KEYS = { value = "1:ZGlzcG9zYWJsZS1vbmx5LXRva2VuLWtleS0wMDAwMDA=" }
     # Placeholders, so the service starts (it checks only their format).
     # Signing in on the disposable service does not work: it has no Clerk
     # application, and the placeholder is not a credential.
@@ -63,7 +76,7 @@ locals {
     CLERK_ISSUER        = { value = "https://disposable-placeholder.clerk.accounts.dev" }
     CLERK_CLIENT_ID     = { value = "disposable-placeholder" }
     CLERK_CLIENT_SECRET = { value = "disposable-placeholder-not-a-secret" }
-  }
+  })
 }
 
 # The product service, running the image the product release workflow built.
@@ -119,8 +132,7 @@ resource "render_web_service" "disposable" {
   }
 }
 
-# Gives production (only) the credentials and the calendar token file in the
-# hand-made environment group. This resource's state holds only IDs.
+# Gives production (only) the secrets in the hand-made environment group. This resource's state holds only IDs.
 resource "render_env_group_link" "secrets" {
   env_group_id = var.secrets_env_group_id
   service_ids  = [render_web_service.product.id]
