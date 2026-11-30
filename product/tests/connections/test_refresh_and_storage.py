@@ -4,6 +4,7 @@ shared developer credentials (#111 acceptance criteria)."""
 
 import logging
 import threading
+import time
 import uuid
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -17,20 +18,34 @@ from scripts import rotate_token_key
 
 from ospsd_team4_product.auth.store import PostgresAuthStore
 from ospsd_team4_product.config import SHARED_CREDENTIAL_VARIABLES, ConfigError
-from ospsd_team4_product.connections.connector import ConnectorSet, TokenSet
+from ospsd_team4_product.connections.connector import (
+    REFRESH_TIMEOUT,
+    ConnectorSet,
+    ProviderTemporarilyUnavailable,
+    TokenSet,
+)
 from ospsd_team4_product.connections.crypto import (
     DecryptionFailed,
     new_key_entry,
     parse_keys,
 )
+from ospsd_team4_product.connections.repository import REFRESH_LOCK_WAIT
 from ospsd_team4_product.connections.service import (
     REFRESH_MARGIN,
     RepositoryConnectionService,
 )
 from ospsd_team4_product.connections.store import PostgresConnectionRepository
+from ospsd_team4_product.fakes.connection_repository import (
+    InMemoryConnectionRepository,
+)
 from ospsd_team4_product.fakes.connectors import fake_connectors
 from ospsd_team4_product.main import app
-from ospsd_team4_product.store import UNAVAILABLE, PostgresStateStore, StoreError
+from ospsd_team4_product.store import (
+    CONNECT_TIMEOUT_SECONDS,
+    UNAVAILABLE,
+    PostgresStateStore,
+    StoreError,
+)
 from tests import app_support
 from tests.connections.api import Api
 from tests.connections.support import Clock, complete_oauth
@@ -459,3 +474,75 @@ def test_startup_refuses_a_shared_credential(
         pass
 
     assert "developer-secret-value-123" not in caplog.text
+
+
+# Bounding the refresh lock
+
+
+def test_a_refresh_gives_up_before_the_lock_wait_and_the_pool_wait() -> None:
+    """A refresh holds its row lock and a pooled connection, and waiters hold
+    one each: a refresh must end before waiters give up, and waiters must
+    give up before another user's request would wait for the pool."""
+    assert REFRESH_TIMEOUT < REFRESH_LOCK_WAIT
+    assert REFRESH_LOCK_WAIT < timedelta(seconds=CONNECT_TIMEOUT_SECONDS)
+
+
+def held_refresh_times_out(service: RepositoryConnectionService, hold: Any) -> None:
+    """While `hold` keeps Alice's row locked, her refresh gives up with a
+    retryable error instead of waiting; nothing is refreshed or changed."""
+    alice = ALICE_ID
+    with hold:
+        started = time.monotonic()
+        with pytest.raises(ProviderTemporarilyUnavailable):
+            service.tokens(alice, "trello")
+        assert time.monotonic() - started < 2
+    assert service.tokens(alice, "trello").access_token  # then it refreshes
+
+
+ALICE_ID = uuid.uuid4()
+SHORT_WAIT = timedelta(milliseconds=200)
+
+
+def test_a_waiter_gives_up_on_a_held_refresh_lock_in_memory() -> None:
+    clock = Clock()
+    fakes = fake_connectors(now=clock)
+    repository = InMemoryConnectionRepository(lock_wait=SHORT_WAIT)
+    service = RepositoryConnectionService(repository, fakes.connector_set(), now=clock)
+    service.record_connection(ALICE_ID, "trello", complete_oauth(fakes.trello, "a"))
+    clock.advance(INTO_MARGIN)
+    before = repository.get(ALICE_ID, "trello")
+
+    held_refresh_times_out(service, repository.lock_for_refresh(ALICE_ID, "trello"))
+
+    assert fakes.trello.server.calls("refresh") == 1  # only the one after
+    assert before is not None
+
+
+def test_a_waiter_gives_up_on_a_held_refresh_lock_in_postgres(
+    pool: PostgresStateStore, postgres_url: str
+) -> None:
+    clock = Clock()
+    fakes = fake_connectors(now=clock)
+    repository = PostgresConnectionRepository(
+        pool.pool, parse_keys(app_support.TEST_KEYS), lock_wait=SHORT_WAIT
+    )
+    service = RepositoryConnectionService(repository, fakes.connector_set(), now=clock)
+    alice = make_user(pool, "alice")
+    service.record_connection(alice, "trello", complete_oauth(fakes.trello, "a"))
+    clock.advance(INTO_MARGIN)
+    before = _raw(postgres_url, alice)
+
+    # Another instance mid-refresh: its own connection holds the row lock.
+    with psycopg.connect(postgres_url) as other, other.transaction():
+        other.execute(
+            "SELECT 1 FROM provider_connections WHERE user_id = %s FOR UPDATE",
+            (alice,),
+        )
+        started = time.monotonic()
+        with pytest.raises(ProviderTemporarilyUnavailable):
+            service.tokens(alice, "trello")
+        assert time.monotonic() - started < 2
+        assert _raw(postgres_url, alice) == before
+    assert fakes.trello.server.calls("refresh") == 0
+    assert service.tokens(alice, "trello").access_token
+    assert fakes.trello.server.calls("refresh") == 1

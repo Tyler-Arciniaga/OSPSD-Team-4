@@ -22,14 +22,18 @@ import uuid
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, ClassVar, cast
 
 import psycopg
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
-from ospsd_team4_product.connections.connector import Provider, TokenSet
+from ospsd_team4_product.connections.connector import (
+    Provider,
+    ProviderTemporarilyUnavailable,
+    TokenSet,
+)
 from ospsd_team4_product.connections.crypto import (
     DecryptionFailed,
     TokenCipher,
@@ -37,6 +41,7 @@ from ospsd_team4_product.connections.crypto import (
     associated_data,
 )
 from ospsd_team4_product.connections.repository import (
+    REFRESH_LOCK_WAIT,
     ConnectionRecord,
     ConnectRequest,
     RowStatus,
@@ -233,9 +238,16 @@ class PostgresConnectionRepository:
     # (tests/connections) overrides it, to show the race it prevents.
     _LOCK_CLAUSE: ClassVar[str] = " FOR UPDATE"
 
-    def __init__(self, pool: ConnectionPool, cipher: TokenCipher) -> None:
+    def __init__(
+        self,
+        pool: ConnectionPool,
+        cipher: TokenCipher,
+        *,
+        lock_wait: timedelta = REFRESH_LOCK_WAIT,
+    ) -> None:
         self._pool = pool
         self._codec = _Codec(cipher)
+        self._lock_wait_ms = int(lock_wait.total_seconds() * 1000)
 
     @contextmanager
     def _transaction(self) -> Iterator[psycopg.Connection[Any]]:
@@ -310,11 +322,22 @@ class PostgresConnectionRepository:
         self, user_id: uuid.UUID, provider: Provider
     ) -> Iterator[_Locked]:
         with self._transaction() as conn:
-            row = conn.execute(
-                f"SELECT {_COLUMNS} FROM provider_connections"
-                f" WHERE user_id = %s AND provider = %s{self._LOCK_CLAUSE}",
-                (user_id, provider),
-            ).fetchone()
+            # Waiting holds this pooled connection, so the wait is bounded:
+            # past it the caller gets a retryable error, not a long stall.
+            conn.execute(
+                "SELECT set_config('lock_timeout', %s, true)",
+                (f"{self._lock_wait_ms}ms",),
+            )
+            try:
+                row = conn.execute(
+                    f"SELECT {_COLUMNS} FROM provider_connections"
+                    f" WHERE user_id = %s AND provider = %s{self._LOCK_CLAUSE}",
+                    (user_id, provider),
+                ).fetchone()
+            except psycopg.errors.LockNotAvailable:
+                raise ProviderTemporarilyUnavailable(
+                    provider, "another request is refreshing this connection"
+                ) from None
             record = None if row is None else self._codec.record(row)
             yield _Locked(conn, self._codec, user_id, provider, record)
 

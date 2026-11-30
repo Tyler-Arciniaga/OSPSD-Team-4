@@ -17,10 +17,17 @@ import uuid
 from collections.abc import Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Literal, Protocol
 
 from ospsd_team4_product.connections.connector import Provider, TokenSet
+
+# How long `lock_for_refresh` waits for another caller's refresh of the
+# same connection before giving up with ProviderTemporarilyUnavailable
+# (a retryable `provider_error`). Longer than a refresh may take
+# (connector.REFRESH_TIMEOUT), so a waiter normally gets the other caller's
+# new tokens; it bounds how long a waiter holds a database connection.
+REFRESH_LOCK_WAIT = timedelta(seconds=4)
 
 # The `status` column. `reconnect_required` rows hold no tokens.
 RowStatus = Literal["active", "reconnect_required"]
@@ -101,7 +108,8 @@ class ConnectionRepository(Protocol):
     ) -> AbstractContextManager[LockedConnection]:
         """Lock the row so that, across every instance, only one caller at a
         time can refresh it. An exception inside the block discards every
-        change made through the lock."""
+        change made through the lock. Raises ProviderTemporarilyUnavailable
+        if another caller holds the lock for longer than REFRESH_LOCK_WAIT."""
         ...
 
     def delete(

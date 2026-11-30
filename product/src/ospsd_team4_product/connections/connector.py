@@ -14,7 +14,7 @@ types (tests/test_import_boundary.py).
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Literal, NamedTuple, Protocol, cast, get_args
 
 from calendar_contract import CalendarService
@@ -27,6 +27,14 @@ Provider = Literal["trello", "google_calendar", "dropbox"]
 PROVIDERS: tuple[Provider, ...] = get_args(Provider)
 
 ReconnectReason = Literal["not_connected", "expired", "revoked"]
+
+# The longest `Connector.refresh` may take, network included. A refresh runs
+# while its row is locked and a database connection is held (the refresh
+# lock), so a refresh that hangs would hold connections every other user
+# needs. It is kept below the lock wait (repository.REFRESH_LOCK_WAIT),
+# which is below the pool's wait for a connection (store.py,
+# CONNECT_TIMEOUT_SECONDS); tests/connections checks the order.
+REFRESH_TIMEOUT = timedelta(seconds=3)
 
 
 @dataclass(frozen=True)
@@ -121,7 +129,13 @@ class Connector[P](Protocol):
     def refresh(self, tokens: TokenSet) -> TokenSet:
         """New tokens, carrying over the refresh token if the provider does
         not rotate it. Raises ReconnectRequired(reason="revoked") on
-        `invalid_grant`."""
+        `invalid_grant`.
+
+        Must give up within REFRESH_TIMEOUT (set the HTTP client's timeout
+        to it) and raise ProviderTemporarilyUnavailable: it runs under the
+        refresh lock. The service does not cut it short itself, because a
+        refresh abandoned after the provider rotated the refresh token would
+        lose the new one."""
         ...
 
     def revoke(self, tokens: TokenSet) -> bool:

@@ -11,10 +11,15 @@ import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 
-from ospsd_team4_product.connections.connector import Provider, TokenSet
+from ospsd_team4_product.connections.connector import (
+    Provider,
+    ProviderTemporarilyUnavailable,
+    TokenSet,
+)
 from ospsd_team4_product.connections.repository import (
+    REFRESH_LOCK_WAIT,
     ConnectionRecord,
     ConnectRequest,
 )
@@ -38,9 +43,15 @@ class _Locked:
 
 
 class InMemoryConnectionRepository:
-    def __init__(self, delete_plans: Callable[[uuid.UUID], None] | None = None) -> None:
+    def __init__(
+        self,
+        delete_plans: Callable[[uuid.UUID], None] | None = None,
+        *,
+        lock_wait: timedelta = REFRESH_LOCK_WAIT,
+    ) -> None:
         """`delete_plans`: the in-memory state store's, for `delete`."""
         self._delete_plans = delete_plans
+        self._lock_wait = lock_wait.total_seconds()
         self._rows: dict[tuple[uuid.UUID, Provider], ConnectionRecord] = {}
         self._requests: dict[bytes, ConnectRequest] = {}
         self._lock = threading.Lock()
@@ -88,10 +99,16 @@ class InMemoryConnectionRepository:
     ) -> Iterator[_Locked]:
         with self._lock:
             row_lock = self._row_locks.setdefault((user_id, provider), threading.Lock())
-        with row_lock:
+        if not row_lock.acquire(timeout=self._lock_wait):
+            raise ProviderTemporarilyUnavailable(
+                provider, "another request is refreshing this connection"
+            )
+        try:
             # Changes go straight to the rows; on an exception there are none
             # to discard, because the service only writes after it succeeds.
             yield _Locked(self, user_id, provider)
+        finally:
+            row_lock.release()
 
     def delete(
         self, user_id: uuid.UUID, provider: Provider, *, delete_plans: bool = False

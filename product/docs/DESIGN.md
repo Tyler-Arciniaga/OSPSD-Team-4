@@ -661,6 +661,22 @@ Error mappings and response bodies:
     the same transaction. `invalid_grant` marks the row
     `reconnect_required`, deletes its ciphertext and logs a security event.
     A transient failure changes nothing and is retryable.
+  - **Bounding the lock:** the refresh runs while its row is locked and a
+    pooled database connection is held, and every waiter holds one too.
+    Unbounded, one user's slow provider could take every connection in the
+    pool (5) and fail other users' requests. So a connector's `refresh`
+    must give up within `REFRESH_TIMEOUT` (3 s), and waiters give up after
+    `REFRESH_LOCK_WAIT` (4 s, `lock_timeout`) with a retryable
+    `provider_error`. Both are below the pool's 5-second wait, and a test
+    keeps that order. The service does not cut a refresh short itself: a
+    refresh abandoned after the provider rotated the refresh token would
+    lose it.
+  - **Alternative, if the timeouts prove flaky or don't hold up at our
+    scale:** take the lock with `FOR UPDATE NOWAIT` (or `SKIP LOCKED`). A
+    request that finds the row locked returns its connection to the pool,
+    backs off briefly, and re-reads the row for the winner's new token, so
+    no request holds a connection while it waits. It costs a retry loop
+    and its tuning.
   - **Disconnect:** the row is deleted first, so new work stops at once,
     together with the user's saved plans if the provider was the calendar
     or the tracker (decision 12: their events and issues belong to those
