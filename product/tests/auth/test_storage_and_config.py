@@ -245,3 +245,4 @@ def test_the_client_secret_is_not_in_repr() -> None:
     config = load_auth_config(FAKE_AUTH_ENV)
 
     assert FAKE_AUTH_ENV["CLERK_CLIENT_SECRET"] not in repr(config)
+    assert FAKE_AUTH_ENV["CLERK_SECRET_KEY"] not in repr(config)

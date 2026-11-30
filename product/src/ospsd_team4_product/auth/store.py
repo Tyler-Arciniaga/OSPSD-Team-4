@@ -20,9 +20,11 @@ from datetime import datetime, timedelta
 from typing import Any, Protocol
 
 import psycopg
+from psycopg import sql
 from psycopg_pool import ConnectionPool
 
 from ospsd_team4_product.auth.models import (
+    Account,
     AuthRequest,
     CurrentUser,
     LoginCode,
@@ -32,6 +34,7 @@ from ospsd_team4_product.auth.models import (
     SessionInfo,
     User,
 )
+from ospsd_team4_product.schema import USER_DATA_TABLES
 from ospsd_team4_product.store import UNAVAILABLE, StoreError
 
 
@@ -118,6 +121,20 @@ class AuthStore(Protocol):
         without a session to guard (unused, rejected, or whose session was
         deleted). A login code of a live session is kept, so using it again
         still revokes that session."""
+        ...
+
+    # Account management (#110)
+
+    def get_account(self, user_id: uuid.UUID) -> Account | None: ...
+
+    def set_display_name(self, user_id: uuid.UUID, display_name: str) -> Account | None:
+        """Store the new name; None if the user no longer exists."""
+        ...
+
+    def delete_user(self, user_id: uuid.UUID) -> str | None:
+        """Delete every row of the user in every table of USER_DATA_TABLES,
+        then the `users` row, in one transaction. Returns the user's Clerk
+        user ID, or None if there was no such user."""
         ...
 
 
@@ -392,3 +409,37 @@ class PostgresAuthStore:
                 "DELETE FROM login_codes WHERE expires_at <= %s AND session_id IS NULL",
                 (now,),
             )
+
+    def get_account(self, user_id: uuid.UUID) -> Account | None:
+        with self._transaction() as conn:
+            row = conn.execute(
+                "SELECT id, display_name, created_at FROM users WHERE id = %s",
+                (user_id,),
+            ).fetchone()
+        return None if row is None else Account(*row)
+
+    def set_display_name(self, user_id: uuid.UUID, display_name: str) -> Account | None:
+        with self._transaction() as conn:
+            row = conn.execute(
+                "UPDATE users SET display_name = %s WHERE id = %s"
+                " RETURNING id, display_name, created_at",
+                (display_name, user_id),
+            ).fetchone()
+        return None if row is None else Account(*row)
+
+    def delete_user(self, user_id: uuid.UUID) -> str | None:
+        with self._transaction() as conn:
+            # Explicit deletes, table by table, rather than relying only on
+            # ON DELETE CASCADE: the list is checked against every table that
+            # references `users` (tests/auth/test_account.py).
+            for table in USER_DATA_TABLES:
+                conn.execute(
+                    sql.SQL("DELETE FROM {} WHERE user_id = %s").format(
+                        sql.Identifier(table)
+                    ),
+                    (user_id,),
+                )
+            row = conn.execute(
+                "DELETE FROM users WHERE id = %s RETURNING clerk_user_id", (user_id,)
+            ).fetchone()
+        return None if row is None else str(row[0])

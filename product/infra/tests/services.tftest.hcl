@@ -62,7 +62,7 @@ run "production_starts_on_the_bootstrap_digest_with_the_connectors" {
   }
   assert {
     condition = alltrue([
-      for name in ["CLERK_ISSUER", "CLERK_CLIENT_ID", "CLERK_CLIENT_SECRET"] :
+      for name in ["CLERK_ISSUER", "CLERK_CLIENT_ID", "CLERK_CLIENT_SECRET", "CLERK_SECRET_KEY"] :
       contains(output.required_secrets.env_vars, name) && !contains(keys(render_web_service.product.env_vars), name)
     ])
     error_message = "Production's Clerk values must come from the env group, set by hand, never from Terraform."
@@ -119,7 +119,7 @@ run "disposable_service_runs_the_fakes_without_secrets" {
   }
   assert {
     condition = alltrue([
-      for name in ["PUBLIC_BASE_URL", "CLERK_ISSUER", "CLERK_CLIENT_ID", "CLERK_CLIENT_SECRET"] :
+      for name in ["PUBLIC_BASE_URL", "CLERK_ISSUER", "CLERK_CLIENT_ID", "CLERK_CLIENT_SECRET", "CLERK_SECRET_KEY"] :
       contains(keys(render_web_service.disposable[0].env_vars), name)
     ])
     error_message = "The disposable service must have every sign-in variable, or it refuses to start."

@@ -6,6 +6,10 @@ authorize URL the service redirected to and returns the code Clerk would
 send to /auth/callback. The token endpoint checks what real Clerk checks
 (client_secret_basic, the redirect URI and the PKCE verifier) and returns
 an ID token, which `id_token` lets a test tamper with.
+
+It also serves the one Backend API call the service makes, deleting a user
+(`DELETE https://api.clerk.com/v1/users/{id}` with the secret key), and
+records each deletion.
 """
 
 import base64
@@ -28,6 +32,8 @@ ISSUER = FAKE_AUTH_ENV["CLERK_ISSUER"]
 CLIENT_ID = FAKE_AUTH_ENV["CLERK_CLIENT_ID"]
 CLIENT_SECRET = FAKE_AUTH_ENV["CLERK_CLIENT_SECRET"]
 CALLBACK_URL = FAKE_AUTH_ENV["PUBLIC_BASE_URL"] + "/auth/callback"
+SECRET_KEY = FAKE_AUTH_ENV["CLERK_SECRET_KEY"]
+BACKEND_API = "https://api.clerk.com"
 
 
 def new_key() -> rsa.RSAPrivateKey:
@@ -54,9 +60,13 @@ class FakeClerk:
     kid: str = "test-key-1"
     grants: dict[str, Grant] = field(default_factory=dict)
     # Every secret the fake made or saw, for the log scan.
-    secrets_seen: set[str] = field(default_factory=lambda: {CLIENT_SECRET})
+    secrets_seen: set[str] = field(default_factory=lambda: {CLIENT_SECRET, SECRET_KEY})
     jwks_requests: int = 0
     token_requests: int = 0
+    # Backend API: the Clerk user IDs deleted, and a status to fail with
+    # (or an exception to raise) instead of deleting.
+    deleted_users: list[str] = field(default_factory=list)
+    delete_user_failure: int | Exception | None = None
     # Replaces the ID token before it is returned (claims, header, key).
     id_token: Callable[[dict[str, Any], FakeClerk], str] | None = None
 
@@ -131,7 +141,21 @@ class FakeClerk:
         if request.method == "POST" and url == f"{ISSUER}/oauth/token":
             self.token_requests += 1
             return self._token(request)
+        prefix = f"{BACKEND_API}/v1/users/"
+        if request.method == "DELETE" and url.startswith(prefix):
+            return self._delete_user(request, url.removeprefix(prefix))
         return httpx.Response(404)
+
+    def _delete_user(self, request: httpx.Request, user_id: str) -> httpx.Response:
+        if request.headers.get("authorization") != f"Bearer {SECRET_KEY}":
+            return httpx.Response(401, json={"errors": [{"code": "unauthorized"}]})
+        failure = self.delete_user_failure
+        if isinstance(failure, Exception):
+            raise failure
+        if failure is not None:
+            return httpx.Response(failure, json={"errors": [{"code": "failed"}]})
+        self.deleted_users.append(user_id)
+        return httpx.Response(200, json={"id": user_id, "deleted": True})
 
     def _token(self, request: httpx.Request) -> httpx.Response:
         expected = base64.b64encode(f"{CLIENT_ID}:{CLIENT_SECRET}".encode()).decode()

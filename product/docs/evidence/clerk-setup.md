@@ -33,6 +33,8 @@ what changed where they differed. If Clerk's behaviour changes, update
 5. Put the values in the Render environment group by hand (never in the
    repository): `CLERK_ISSUER`, `CLERK_CLIENT_ID`, `CLERK_CLIENT_SECRET`, and
    set `PUBLIC_BASE_URL`.
+6. (#110) Copy the instance's Backend API **secret key** (`sk_...`) from
+   Configure → API keys into `CLERK_SECRET_KEY` in the same group.
 
 ## How the answers were collected
 
@@ -149,6 +151,19 @@ Answer: yes. The hosted sign-in page ("Sign in to FocusDay", development
 mode) shows only "Continue with Google".
 
 Evidence: [clerk-signin.png](clerk-signin.png).
+
+### 6. (#110) Deleting a Clerk user through the Backend API
+
+Assumed by the code (`ClerkClient.delete_user`) and the fake: `DELETE
+https://api.clerk.com/v1/users/{clerk_user_id}` with `Authorization: Bearer
+<CLERK_SECRET_KEY>`, returning 200 when deleted and 404 for an unknown user
+(treated as already deleted). Anything else is a failure, logged as
+`account_delete_clerk_failed`. The reference page could not be fetched
+while building #110 (it returned 404 to an automated fetch).
+
+- Endpoint, method and authentication confirmed: TODO
+- Status for an unknown user: TODO
+- One real deletion: the user disappears from the dashboard's Users list: TODO
 
 ## Follow-ups
 

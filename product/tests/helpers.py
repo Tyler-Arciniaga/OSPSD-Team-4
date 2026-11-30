@@ -12,6 +12,7 @@ FAKE_AUTH_ENV = {
     "CLERK_ISSUER": "https://fake-clerk.clerk.accounts.dev",
     "CLERK_CLIENT_ID": "fake-clerk-client-id",
     "CLERK_CLIENT_SECRET": "fake-clerk-client-secret-0000",
+    "CLERK_SECRET_KEY": "sk_test_fake-clerk-secret-key-0000",
 }
 
 

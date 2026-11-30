@@ -60,6 +60,7 @@ FAKE_DB_PASSWORD="fake-disposable-db-password-0000"
 FAKE_CLERK_SECRET="fake-disposable-clerk-secret-0000"
 # A throwaway token encryption key: nothing it encrypts outlives the run.
 FAKE_TOKEN_KEY="1:ZmFrZS1kaXNwb3NhYmxlLXRva2VuLWtleS0wMDAwMDA="
+FAKE_CLERK_SECRET_KEY="fake-disposable-clerk-secret-key-0000"
 
 # Sign-in configuration (startup requires it). Clerk is never contacted.
 SIGN_IN=(
@@ -67,6 +68,7 @@ SIGN_IN=(
   -e CLERK_ISSUER=https://fake-disposable.clerk.accounts.dev
   -e CLERK_CLIENT_ID=fake-disposable-clerk-client
   -e CLERK_CLIENT_SECRET="$FAKE_CLERK_SECRET"
+  -e CLERK_SECRET_KEY="$FAKE_CLERK_SECRET_KEY"
 )
 FAKE_CONNECTORS=(
   -e TRELLO_CONNECTOR=ospsd_team4_product.fakes.connectors:FakeTrelloConnector
@@ -127,7 +129,7 @@ expect_startup_failure() {
   grep -q "$expected" <<<"$output" && pass "${description}: names ${expected}" \
     || fail "${description}: does not name ${expected}"
   grep -qe "$FAKE_TRELLO_KEY" -e "$FAKE_DROPBOX_KEY" -e "ZmFrZS1kaXNwb3NhYmxl" \
-    -e "$FAKE_DB_PASSWORD" -e "$FAKE_CLERK_SECRET" <<<"$output" \
+    -e "$FAKE_DB_PASSWORD" -e "$FAKE_CLERK_SECRET" -e "$FAKE_CLERK_SECRET_KEY" <<<"$output" \
     && fail "${description}: printed a configured value" \
     || pass "${description}: prints no configured value"
 }
@@ -192,7 +194,7 @@ tables="$(docker exec "$DB_CONTAINER" psql -U focus_day -d focus_day -tAc \
   || fail "connection tables: '${tables}'"
 
 logs="$(docker logs "$CONTAINER" 2>&1)"
-grep -qe "$FAKE_TRELLO_KEY" -e "$FAKE_DB_PASSWORD" -e "$FAKE_CLERK_SECRET" <<<"$logs" \
+grep -qe "$FAKE_TRELLO_KEY" -e "$FAKE_DB_PASSWORD" -e "$FAKE_CLERK_SECRET" -e "$FAKE_CLERK_SECRET_KEY" <<<"$logs" \
   && fail "logs contain a credential" || pass "logs contain no credential"
 
 echo

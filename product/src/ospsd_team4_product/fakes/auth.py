@@ -7,11 +7,12 @@ both). One lock serializes every operation, standing in for row locks.
 import threading
 import uuid
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, replace
-from datetime import datetime, timedelta
+from dataclasses import asdict, dataclass, field, replace
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from ospsd_team4_product.auth.models import (
+    Account,
     AuthRequest,
     CurrentUser,
     LoginCode,
@@ -28,6 +29,8 @@ class _UserRow:
     id: uuid.UUID
     clerk_user_id: str
     display_name: str
+    # Like the column's default, now(): the database's clock, not the service's.
+    created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
 
 @dataclass(frozen=True)
@@ -268,3 +271,42 @@ class InMemoryAuthStore:
                 )
                 if code.code.expires_at <= now and not guards:
                     del self._codes[key]
+
+    # Account management (#110)
+
+    def _row_by_id(self, user_id: uuid.UUID) -> _UserRow | None:
+        return next((row for row in self._users.values() if row.id == user_id), None)
+
+    @staticmethod
+    def _account(row: _UserRow) -> Account:
+        return Account(
+            id=row.id, display_name=row.display_name, created_at=row.created_at
+        )
+
+    def get_account(self, user_id: uuid.UUID) -> Account | None:
+        with self._lock:
+            row = self._row_by_id(user_id)
+            return None if row is None else self._account(row)
+
+    def set_display_name(self, user_id: uuid.UUID, display_name: str) -> Account | None:
+        with self._lock:
+            row = self._row_by_id(user_id)
+            if row is None:
+                return None
+            row = replace(row, display_name=display_name)
+            self._users[row.clerk_user_id] = row
+            return self._account(row)
+
+    def delete_user(self, user_id: uuid.UUID) -> str | None:
+        with self._lock:
+            for key, code in list(self._codes.items()):
+                if code.code.user_id == user_id:
+                    del self._codes[key]
+            for session_id, session in list(self._sessions.items()):
+                if session.user_id == user_id:
+                    del self._sessions[session_id]
+            row = self._row_by_id(user_id)
+            if row is None:
+                return None
+            del self._users[row.clerk_user_id]
+            return row.clerk_user_id

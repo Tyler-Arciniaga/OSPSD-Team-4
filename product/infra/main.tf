@@ -17,8 +17,10 @@ locals {
   #
   # The three Clerk values come from one Clerk OAuth application
   # (docs/evidence/clerk-setup.md), so they are kept together here even
-  # though only CLERK_CLIENT_SECRET is secret. The service refuses to start
-  # without any of them.
+  # though only CLERK_CLIENT_SECRET is secret. CLERK_SECRET_KEY is the same
+  # instance's Backend API secret key, used to delete a Clerk user when an
+  # account is deleted (#110). The service refuses to start without any of
+  # them.
   #
   # STATE_DB_URL is the Internal Database URL of the state database
   # (product/docs/DEPLOYMENT.md, "State database"). The database is created
@@ -39,6 +41,7 @@ locals {
       "CLERK_ISSUER",
       "CLERK_CLIENT_ID",
       "CLERK_CLIENT_SECRET",
+      "CLERK_SECRET_KEY",
     ]
     secret_files = []
   }
@@ -76,6 +79,7 @@ locals {
     CLERK_ISSUER        = { value = "https://disposable-placeholder.clerk.accounts.dev" }
     CLERK_CLIENT_ID     = { value = "disposable-placeholder" }
     CLERK_CLIENT_SECRET = { value = "disposable-placeholder-not-a-secret" }
+    CLERK_SECRET_KEY    = { value = "disposable-placeholder-not-a-secret" }
   })
 }
 

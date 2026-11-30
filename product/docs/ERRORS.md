@@ -32,6 +32,7 @@ Level 4.1 adds product-level codes in the same `{"error": {"code",
 | ----------------- | ----------- | ---- |
 | `unauthenticated` | 401         | A missing, malformed, unknown, expired or revoked credential: no or a non-`Bearer` `Authorization` header, an unknown or expired access token, a revoked session; also a rejected login code (`POST /auth/token`) or refresh token (`POST /auth/refresh`) |
 | `reconnect_required` | 409      | A provider connection the operation needs is missing, expired or revoked ([below](#reconnect_required)) |
+| `reauthentication_required` | 403 | A sensitive action (`PATCH /v1/me`, `DELETE /v1/me`) on a session whose sign-in with Clerk was more than 15 minutes ago. Refreshing the session does not reset this; only signing in again does ([Account errors](#account-errors)) |
 
 `unauthenticated` is one response for every case, so a caller cannot tell
 which check failed: the message is always `Sign in again.`, and the
@@ -135,6 +136,32 @@ If the state database cannot be reached (a `StoreError`):
 Both are retryable: nothing was changed. They are logged as an outage,
 without a stack trace, not as `unexpected_error`. A login code whose
 exchange failed this way can be retried within its 60 seconds.
+
+## Account errors
+
+`GET`, `PATCH` and `DELETE /v1/me` (`src/ospsd_team4_product/auth/account.py`)
+use the plain `{"error": {"code", "message"}}` shape, with
+`Cache-Control: no-store`. A missing or bad credential is the 401
+`unauthenticated` response above, checked before anything else.
+
+| Status | Code | When | Changed |
+| ------ | ---- | ---- | ------- |
+| 422 | `invalid_input` | `PATCH`: `display_name` is missing, not a string, contains a control character (Unicode category `C*`, e.g. `\n`, `\x00`, a zero-width space), or is not 1 to 40 characters after trimming; or the body has another field (such as a user ID). `details` names the field. `DELETE`: the body is not exactly `{"confirm": true}` | Nothing |
+| 403 | `reauthentication_required` | The session's sign-in is more than 15 minutes old. Message: `Sign in again to confirm this change, then retry.` | Nothing |
+| 500 | `internal_error` | The state database is unreachable ([Sign-in errors](#sign-in-errors)) | `DELETE`: provider connections may already be disconnected; the account and its data are not deleted, and retrying is safe |
+
+`DELETE /v1/me` returns 204 even when part of the cleanup outside this
+service fails, because the local deletion is what releases the user's data
+and claims:
+
+| Failure | Response | Logged |
+| ------- | -------- | ------ |
+| Revoking a provider token fails (or the provider does not confirm it) | 204; the connection row is already deleted | `account_delete_revoke_failed` (warning) with `user_id`, `provider` and `outcome` |
+| Deleting the Clerk user fails (an error status, a network error or a timeout) | 204; the local deletion stands | `account_delete_clerk_failed` (error) with `user_id`, `clerk_user_id` and `outcome`, so the Clerk user can be deleted by hand from the Clerk dashboard |
+
+Every deletion logs `account_deleted` with `user_id`, `revoke_failures`
+and `clerk` (`deleted` or `failed`). No event holds a token, a secret or
+a display name.
 
 ## Step errors
 
@@ -700,7 +727,7 @@ exits before serving requests. Messages name the variable, never its value.
 | `Missing required configuration: STATE_DB_URL`                    | `STATE_DB_URL` is unset or empty                             |
 | `STATE_DB_URL must be a postgresql:// URL (or memory:// for the in-memory store)` | the value is not a `postgresql://` or `postgres://` URL with a host, nor exactly `memory://` |
 | `Cannot connect to state database; check STATE_DB_URL`            | the database could not be reached within 5 seconds, rejected the credentials, or the tables could not be created |
-| `Missing required configuration: <VAR>`                           | `PUBLIC_BASE_URL`, `CLERK_ISSUER`, `CLERK_CLIENT_ID` or `CLERK_CLIENT_SECRET` is unset or blank |
+| `Missing required configuration: <VAR>`                           | `PUBLIC_BASE_URL`, `CLERK_ISSUER`, `CLERK_CLIENT_ID`, `CLERK_CLIENT_SECRET` or `CLERK_SECRET_KEY` is unset or blank |
 | `PUBLIC_BASE_URL must be an https:// URL (http:// only on localhost or 127.0.0.1)` | not an `https://` URL (or `http://` on a local host), or it has a query or fragment |
 | `CLERK_ISSUER must be an https:// URL`                            | not an `https://` URL, or it has a query or fragment         |
 

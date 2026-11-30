@@ -50,6 +50,7 @@ services:
       CLERK_ISSUER: https://placeholder.clerk.accounts.dev
       CLERK_CLIENT_ID: placeholder
       CLERK_CLIENT_SECRET: placeholder
+      CLERK_SECRET_KEY: placeholder
       PORT: "8000"
     ports:
       - "127.0.0.1:8001:8000"
