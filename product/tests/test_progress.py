@@ -1,9 +1,13 @@
 """End-to-end tests for POST /v1/progress."""
 
+import json
 from datetime import date
 from typing import Any
 
 import pytest
+from calendar_contract import CalendarError
+from calendar_contract import ErrorCode as CalendarCode
+from issue_tracker_contract.errors import ErrorCode, ServiceError
 
 from tests.test_focus_day import REQUEST, Service
 
@@ -270,3 +274,225 @@ def test_identical_confirmation_is_safe_to_retry(
 
     assert len(logs_before) == 2
     assert all(entry.applied for entry in logs_before)
+
+
+def test_calendar_failure_prevents_issue_deletion(
+    service: Service,
+) -> None:
+    assert service.book(REQUEST).status_code == 200
+
+    proposal = post_progress(service, PROGRESS_REQUEST)
+    assert proposal.status_code == 200
+
+    events_before = dict(service.calendar.events)
+    issues_before = list(service.tracker.issues)
+
+    service.calendar.failures.fail(
+        "replace",
+        CalendarError(
+            CalendarCode.PROVIDER_UNAVAILABLE,
+            "Calendar unavailable",
+            retryable=True,
+        ),
+    )
+
+    response = post_progress(
+        service,
+        PROGRESS_REQUEST
+        | {
+            "confirm": True,
+            "actions": proposal.json()["actions"],
+        },
+    )
+
+    assert response.status_code == 502
+    body = response.json()
+    assert body["error"]["code"] == "provider_error"
+
+    assert body["status"] == "partial"
+    assert body["failed_step"] == "mark_blocks_done"
+    assert body["error"]["retryable"] is True
+
+    assert service.calendar.events == events_before
+    assert service.tracker.issues == issues_before
+    assert service.tracker.failures.calls("delete_issue") == 0
+    assert service.store.get_remaining(ASSIGNEE) == {}
+
+    entries = service.store.get_log(ASSIGNEE, DAY)
+    assert len(entries) == 2
+    assert all(not entry.applied for entry in entries)
+
+
+def test_tracker_failure_can_be_retried_safely(
+    service: Service,
+) -> None:
+    booked = service.book(REQUEST)
+    assert booked.status_code == 200
+
+    event_id = booked.json()["created"]["demo-1"]
+
+    proposal = post_progress(service, PROGRESS_REQUEST)
+    assert proposal.status_code == 200
+
+    confirmation = PROGRESS_REQUEST | {
+        "confirm": True,
+        "actions": proposal.json()["actions"],
+    }
+
+    service.tracker.failures.fail(
+        "delete_issue",
+        ServiceError(
+            ErrorCode.PROVIDER_ERROR,
+            "Tracker unavailable",
+        ),
+    )
+
+    first = post_progress(service, confirmation)
+
+    assert first.status_code == 502
+    body = first.json()
+
+    assert body["status"] == "partial"
+    assert body["failed_step"] == "delete_issues"
+    assert body["error"]["retryable"] is True
+
+    assert service.calendar.events[event_id].title == ("Done: Draft the design doc")
+
+    assert "demo-1" in {issue.id for issue in service.tracker.issues}
+
+    entries = service.store.get_log(ASSIGNEE, DAY)
+    assert len(entries) == 2
+    assert all(not entry.applied for entry in entries)
+    assert service.store.get_remaining(ASSIGNEE) == {}
+
+    replace_calls = service.calendar.failures.calls("replace")
+
+    second = post_progress(service, confirmation)
+
+    assert second.status_code == 200
+    assert second.json()["status"] == "ok"
+
+    assert service.calendar.events[event_id].title == ("Done: Draft the design doc")
+
+    assert service.calendar.failures.calls("replace") == replace_calls
+
+    assert "demo-1" not in {issue.id for issue in service.tracker.issues}
+
+    assert service.store.get_remaining(ASSIGNEE) == {"demo-3": 25}
+
+    entries = service.store.get_log(ASSIGNEE, DAY)
+    assert len(entries) == 2
+    assert all(entry.applied for entry in entries)
+
+
+def test_missing_calendar_event_does_not_block_progress(
+    service: Service,
+) -> None:
+    booked = service.book(REQUEST)
+    assert booked.status_code == 200
+
+    event_id = booked.json()["created"]["demo-1"]
+    del service.calendar.events[event_id]
+
+    proposal = post_progress(service, PROGRESS_REQUEST)
+    assert proposal.status_code == 200
+
+    response = post_progress(
+        service,
+        PROGRESS_REQUEST
+        | {
+            "confirm": True,
+            "actions": proposal.json()["actions"],
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "ok"
+
+    assert event_id not in service.calendar.events
+    assert "demo-1" not in {issue.id for issue in service.tracker.issues}
+
+    assert service.store.get_remaining(ASSIGNEE) == {"demo-3": 25}
+    assert all(entry.applied for entry in service.store.get_log(ASSIGNEE, DAY))
+
+
+def test_missing_tracker_issue_does_not_block_progress(
+    service: Service,
+) -> None:
+    booked = service.book(REQUEST)
+    assert booked.status_code == 200
+
+    event_id = booked.json()["created"]["demo-1"]
+
+    service.tracker.issues = [
+        issue for issue in service.tracker.issues if issue.id != "demo-1"
+    ]
+
+    proposal = post_progress(service, PROGRESS_REQUEST)
+    assert proposal.status_code == 200
+
+    response = post_progress(
+        service,
+        PROGRESS_REQUEST
+        | {
+            "confirm": True,
+            "actions": proposal.json()["actions"],
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "ok"
+
+    assert service.calendar.events[event_id].title == ("Done: Draft the design doc")
+
+    assert service.store.get_remaining(ASSIGNEE) == {"demo-3": 25}
+    assert all(entry.applied for entry in service.store.get_log(ASSIGNEE, DAY))
+
+
+def test_progress_failure_logging_does_not_expose_secrets(
+    service: Service,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    assert service.book(REQUEST).status_code == 200
+
+    proposal = post_progress(service, PROGRESS_REQUEST)
+    assert proposal.status_code == 200
+
+    secret = "token=private-provider-secret"
+
+    service.tracker.failures.fail(
+        "delete_issue",
+        ServiceError(ErrorCode.PROVIDER_ERROR, secret),
+    )
+
+    caplog.clear()
+
+    response = post_progress(
+        service,
+        PROGRESS_REQUEST
+        | {
+            "confirm": True,
+            "actions": proposal.json()["actions"],
+        },
+    )
+
+    assert response.status_code == 502
+    assert secret not in caplog.text
+
+    records = [
+        json.loads(record.getMessage())
+        for record in caplog.records
+        if '"progress_failed"' in record.getMessage()
+    ]
+
+    assert len(records) == 1
+
+    record = records[0]
+
+    assert record["event"] == "progress_failed"
+    assert record["step"] == "delete_issues"
+    assert record["code"] == "provider_error"
+    assert record["http_status"] == 502
+    assert record["retryable"] is True
+    assert record["may_have_applied"] is True
+    assert "message" not in record
