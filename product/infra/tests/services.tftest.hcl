@@ -8,9 +8,16 @@ mock_provider "render" {}
 variables {
   bootstrap_image_digest = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
   secrets_env_group_id   = "evg-test0000000000000000"
+
+  # Not a module variable: the test's own list. Startup refuses any of these
+  # since per-user connections (#111): product/src/ospsd_team4_product/config.py.
+  refused_variables = [
+    "TRACKER_PROVIDER", "CALENDAR_PROVIDER", "STORAGE_PROVIDER",
+    "TRELLO_TOKEN", "TRELLO_LIST_ID", "CALENDAR_TOKEN_FILE", "DROPBOX_REFRESH_TOKEN",
+  ]
 }
 
-run "production_starts_on_the_bootstrap_digest_with_the_real_providers" {
+run "production_starts_on_the_bootstrap_digest_with_the_connectors" {
   assert {
     condition     = render_web_service.product.runtime_source.image.digest == var.bootstrap_image_digest
     error_message = "The service must start on the bootstrap digest."
@@ -20,20 +27,22 @@ run "production_starts_on_the_bootstrap_digest_with_the_real_providers" {
     error_message = "The service must run images from the product repository."
   }
   assert {
-    condition     = render_web_service.product.env_vars["CALENDAR_PROVIDER"].value == "team5_calendar:create_calendar_service"
-    error_message = "Production must use Team 5's calendar."
+    condition = alltrue([
+      for name in ["TRELLO_CONNECTOR", "GOOGLE_CALENDAR_CONNECTOR", "DROPBOX_CONNECTOR"] :
+      contains(keys(render_web_service.product.env_vars), name)
+    ])
+    error_message = "Production must set every *_CONNECTOR variable, or it refuses to start."
   }
   assert {
-    condition     = render_web_service.product.env_vars["STORAGE_PROVIDER"].value == "dropbox_client_impl:DropboxDocumentStorage"
-    error_message = "Production must use Team 3's storage."
+    condition = alltrue([
+      for name in var.refused_variables :
+      !contains(keys(render_web_service.product.env_vars), name) && !contains(output.required_secrets.env_vars, name)
+    ])
+    error_message = "Production refuses to start with an old provider variable or shared credential set."
   }
   assert {
-    condition     = render_web_service.product.env_vars["TRACKER_PROVIDER"].value == "team_4_issue_tracker_trello:TrelloIssueProvider"
-    error_message = "Production must use our tracker package."
-  }
-  assert {
-    condition     = render_web_service.product.env_vars["CALENDAR_TOKEN_FILE"].value == "/etc/secrets/google-calendar-token.json"
-    error_message = "CALENDAR_TOKEN_FILE must point at the mounted secret file."
+    condition     = contains(output.required_secrets.env_vars, "TOKEN_ENCRYPTION_KEYS") && !contains(keys(render_web_service.product.env_vars), "TOKEN_ENCRYPTION_KEYS")
+    error_message = "Production's TOKEN_ENCRYPTION_KEYS must come from the env group, set by hand, never from Terraform."
   }
   assert {
     condition     = render_env_group_link.secrets.service_ids == toset([render_web_service.product.id])
@@ -46,6 +55,17 @@ run "production_starts_on_the_bootstrap_digest_with_the_real_providers" {
   assert {
     condition     = contains(output.required_secrets.env_vars, "STATE_DB_URL")
     error_message = "STATE_DB_URL must be listed as a secret set by hand in the env group."
+  }
+  assert {
+    condition     = render_web_service.product.env_vars["PUBLIC_BASE_URL"].value == "https://ospsd-team4-product.onrender.com"
+    error_message = "PUBLIC_BASE_URL must default to the service's onrender.com URL."
+  }
+  assert {
+    condition = alltrue([
+      for name in ["CLERK_ISSUER", "CLERK_CLIENT_ID", "CLERK_CLIENT_SECRET"] :
+      contains(output.required_secrets.env_vars, name) && !contains(keys(render_web_service.product.env_vars), name)
+    ])
+    error_message = "Production's Clerk values must come from the env group, set by hand, never from Terraform."
   }
   assert {
     condition     = length(render_web_service.disposable) == 0 && output.disposable_service_id == null
@@ -81,14 +101,32 @@ run "disposable_service_runs_the_fakes_without_secrets" {
   }
   assert {
     condition = alltrue([
-      for name in ["TRACKER_PROVIDER", "CALENDAR_PROVIDER", "STORAGE_PROVIDER"] :
-      startswith(render_web_service.disposable[0].env_vars[name].value, "ospsd_team4_product.fakes:")
+      for name in ["TRELLO_CONNECTOR", "GOOGLE_CALENDAR_CONNECTOR", "DROPBOX_CONNECTOR"] :
+      startswith(render_web_service.disposable[0].env_vars[name].value, "ospsd_team4_product.fakes.connectors:")
     ])
-    error_message = "The disposable service must select the in-memory providers."
+    error_message = "The disposable service must select the fake connectors."
   }
   assert {
-    condition     = !contains(keys(render_web_service.disposable[0].env_vars), "CALENDAR_TOKEN_FILE")
-    error_message = "The disposable service needs no calendar token."
+    condition = alltrue([
+      for name in var.refused_variables :
+      !contains(keys(render_web_service.disposable[0].env_vars), name)
+    ])
+    error_message = "The disposable service refuses to start with an old provider variable or shared credential set."
+  }
+  assert {
+    condition     = contains(keys(render_web_service.disposable[0].env_vars), "TOKEN_ENCRYPTION_KEYS")
+    error_message = "The disposable service must have a token encryption key, or it refuses to start."
+  }
+  assert {
+    condition = alltrue([
+      for name in ["PUBLIC_BASE_URL", "CLERK_ISSUER", "CLERK_CLIENT_ID", "CLERK_CLIENT_SECRET"] :
+      contains(keys(render_web_service.disposable[0].env_vars), name)
+    ])
+    error_message = "The disposable service must have every sign-in variable, or it refuses to start."
+  }
+  assert {
+    condition     = render_web_service.disposable[0].env_vars["PUBLIC_BASE_URL"].value == "https://ospsd-team4-product-disposable.onrender.com"
+    error_message = "The disposable service's PUBLIC_BASE_URL must be its own URL."
   }
   assert {
     condition     = render_web_service.disposable[0].env_vars["STATE_DB_URL"].value == "memory://"
@@ -102,6 +140,26 @@ run "disposable_service_runs_the_fakes_without_secrets" {
     condition     = render_web_service.product.runtime_source.image.digest == "sha256:1111111111111111111111111111111111111111111111111111111111111111"
     error_message = "Creating the disposable service must not touch production's digest."
   }
+}
+
+run "public_base_url_can_be_overridden" {
+  command = plan
+  variables {
+    public_base_url = "https://focus-day.onrender.com"
+  }
+
+  assert {
+    condition     = render_web_service.product.env_vars["PUBLIC_BASE_URL"].value == "https://focus-day.onrender.com"
+    error_message = "A given public_base_url must replace the default."
+  }
+}
+
+run "rejects_a_public_base_url_with_a_trailing_slash" {
+  command = plan
+  variables {
+    public_base_url = "https://focus-day.onrender.com/"
+  }
+  expect_failures = [var.public_base_url]
 }
 
 run "rejects_a_tag_as_the_digest" {

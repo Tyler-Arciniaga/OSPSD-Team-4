@@ -7,7 +7,7 @@ The error mapping is documented in product/docs/ERRORS.md
 import logging
 from typing import Final
 
-from calendar_contract import CalendarError, CalendarService, CreateEvent
+from calendar_contract import CalendarError, CalendarService, CreateEvent, ReplaceEvent
 from calendar_contract import ErrorCode as CalendarCode
 from issue_tracker_contract.errors import ErrorCode
 from pydantic import ValidationError
@@ -20,6 +20,7 @@ logger = logging.getLogger(__name__)
 STEP: Final[Step] = "create_events"
 
 TITLE_PREFIX = "Focus: "
+DONE_PREFIX = "Done: "
 # The contract sets no length limit; this keeps calendar entries readable.
 MAX_TITLE_LENGTH = 120
 ELLIPSIS = "..."
@@ -123,3 +124,57 @@ class CalendarAdapter:
         except Exception as exc:  # noqa: BLE001
             raise _unexpected(exc, write=False) from None
         return True
+
+    def mark_block_done(self, event_id: str, issue_title: str) -> None:
+        """Mark an existing calendar block done without changing its times."""
+        step: Step = "mark_blocks_done"
+        write = False
+
+        try:
+            event = self._service.get(event_id)
+
+            title = DONE_PREFIX + " ".join(issue_title.split())
+            if len(title) > MAX_TITLE_LENGTH:
+                title = title[: MAX_TITLE_LENGTH - len(ELLIPSIS)].rstrip() + ELLIPSIS
+
+            if event.title == title:
+                return
+
+            request = ReplaceEvent(
+                title=title,
+                start=event.start,
+                end=event.end,
+            )
+
+            write = True
+            self._service.replace(event_id, request)
+
+        except CalendarError as exc:
+            if exc.code == CalendarCode.NOT_FOUND:
+                return
+
+            error = _translate_error(exc, write=write)
+
+            raise StepError(
+                step,
+                error.code,
+                (
+                    "The calendar did not confirm the event update"
+                    if error.may_have_applied
+                    else error.message
+                ),
+                retryable=error.retryable,
+                may_have_applied=error.may_have_applied,
+                cause=error.cause,
+            ) from None
+
+        except Exception as exc:  # noqa: BLE001
+            error = _unexpected(exc, write=write)
+
+            raise StepError(
+                step,
+                error.code,
+                "The calendar returned an unusable response",
+                may_have_applied=error.may_have_applied,
+                cause=error.cause,
+            ) from None

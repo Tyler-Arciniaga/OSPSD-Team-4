@@ -12,16 +12,20 @@
 #   - the image records the commit, runs as non-root, and holds no .env,
 #     .git, Terraform or credential files;
 #   - bad configuration stops startup, naming the variable and printing no
-#     configured value: nothing set; the real partner providers without the
-#     calendar token file; the real providers with a placeholder token file
-#     but no Dropbox credentials (this also proves the tracker, Team 5 and
-#     Team 3 packages import and build inside the image); STATE_DB_URL
-#     unset, not a postgresql:// URL, or naming an unreachable database;
-#   - with the in-memory providers (selected through the same variables)
-#     and a throwaway Postgres container as the state store, /healthz and
-#     /readyz answer, /readyz reports the commit, POST /v1/focus-day
-#     proposes a plan without booking it, then, confirmed with that plan,
-#     completes all seven steps, and the plan is in the database.
+#     configured value: nothing set; a shared developer credential
+#     (TRELLO_TOKEN) or an old *_PROVIDER variable set (#111); no
+#     TOKEN_ENCRYPTION_KEYS; STATE_DB_URL unset, not a postgresql:// URL, or
+#     naming an unreachable database; no sign-in configuration
+#     (PUBLIC_BASE_URL and the Clerk variables);
+#   - with the fake connectors (selected through the same *_CONNECTOR
+#     variables as the real ones) and a throwaway Postgres container as the
+#     state store, /healthz and /readyz answer, /readyz reports the commit,
+#     startup created the connection tables, and POST /v1/focus-day and
+#     GET /v1/connections refuse a request with no session (401).
+#
+#   A full focus-day run needs a signed-in user with connected providers,
+#   which needs a test session for the smoke user (#109, #119); until then it
+#   is covered by the test suite (tests/connections, tests/test_focus_day.py).
 #
 # Usage: product/scripts/disposable_env.sh       (from a clean checkout)
 #        IMAGE_REF=<repo>@sha256:<digest> EXPECTED_COMMIT=<sha> product/scripts/disposable_env.sh
@@ -49,26 +53,28 @@ PORT="${DISPOSABLE_PORT:-18100}"
 # Same major version as docker-compose.yml and CI.
 POSTGRES_IMAGE="postgres:17-alpine"
 
-FAKES=(
-  -e TRACKER_PROVIDER=ospsd_team4_product.fakes:InMemoryIssueProvider
-  -e CALENDAR_PROVIDER=ospsd_team4_product.fakes:InMemoryCalendarService
-  -e STORAGE_PROVIDER=ospsd_team4_product.fakes:InMemoryDocumentStorage
-)
-REAL=(
-  -e TRACKER_PROVIDER=team_4_issue_tracker_trello:TrelloIssueProvider
-  -e CALENDAR_PROVIDER=team5_calendar:create_calendar_service
-  -e STORAGE_PROVIDER=dropbox_client_impl:DropboxDocumentStorage
-)
 # Fake values. The checks below prove none of them is ever printed.
 FAKE_TRELLO_KEY="fake-disposable-trello-key-0000"
 FAKE_DROPBOX_KEY="fake-disposable-dropbox-key-0000"
 FAKE_DB_PASSWORD="fake-disposable-db-password-0000"
-STATE_DB_URL="postgresql://focus_day:${FAKE_DB_PASSWORD}@${DB_CONTAINER}:5432/focus_day"
+FAKE_CLERK_SECRET="fake-disposable-clerk-secret-0000"
+# A throwaway token encryption key: nothing it encrypts outlives the run.
+FAKE_TOKEN_KEY="1:ZmFrZS1kaXNwb3NhYmxlLXRva2VuLWtleS0wMDAwMDA="
 
-TOKEN_DIR="$(mktemp -d)"
-printf '{"token": "fake-disposable-google-token-0000"}\n' >"${TOKEN_DIR}/token.json"
-chmod 755 "$TOKEN_DIR"
-chmod 644 "${TOKEN_DIR}/token.json"
+# Sign-in configuration (startup requires it). Clerk is never contacted.
+SIGN_IN=(
+  -e PUBLIC_BASE_URL=http://127.0.0.1:8000
+  -e CLERK_ISSUER=https://fake-disposable.clerk.accounts.dev
+  -e CLERK_CLIENT_ID=fake-disposable-clerk-client
+  -e CLERK_CLIENT_SECRET="$FAKE_CLERK_SECRET"
+)
+FAKE_CONNECTORS=(
+  -e TRELLO_CONNECTOR=ospsd_team4_product.fakes.connectors:FakeTrelloConnector
+  -e GOOGLE_CALENDAR_CONNECTOR=ospsd_team4_product.fakes.connectors:FakeGoogleCalendarConnector
+  -e DROPBOX_CONNECTOR=ospsd_team4_product.fakes.connectors:FakeDropboxConnector
+)
+FAKES=("${FAKE_CONNECTORS[@]}" -e TOKEN_ENCRYPTION_KEYS="$FAKE_TOKEN_KEY" "${SIGN_IN[@]}")
+STATE_DB_URL="postgresql://focus_day:${FAKE_DB_PASSWORD}@${DB_CONTAINER}:5432/focus_day"
 
 failures=0
 pass() { printf '  PASS  %s\n' "$1"; }
@@ -80,7 +86,6 @@ fail() {
 cleanup() {
   docker rm -f "$CONTAINER" "$DB_CONTAINER" >/dev/null 2>&1 || true
   docker network rm "$NETWORK" >/dev/null 2>&1 || true
-  rm -rf "$TOKEN_DIR"
   if [[ "${KEEP_IMAGE:-0}" != "1" ]]; then
     docker rmi -f "$IMAGE" >/dev/null 2>&1 || true
   fi
@@ -121,29 +126,30 @@ expect_startup_failure() {
     || fail "${description}: started"
   grep -q "$expected" <<<"$output" && pass "${description}: names ${expected}" \
     || fail "${description}: does not name ${expected}"
-  grep -qe "$FAKE_TRELLO_KEY" -e "$FAKE_DROPBOX_KEY" -e "fake-disposable-google-token" \
-    -e "$FAKE_DB_PASSWORD" <<<"$output" \
+  grep -qe "$FAKE_TRELLO_KEY" -e "$FAKE_DROPBOX_KEY" -e "ZmFrZS1kaXNwb3NhYmxl" \
+    -e "$FAKE_DB_PASSWORD" -e "$FAKE_CLERK_SECRET" <<<"$output" \
     && fail "${description}: printed a configured value" \
     || pass "${description}: prints no configured value"
 }
 
 echo "Starting with bad configuration"
-expect_startup_failure "nothing configured" "TRACKER_PROVIDER" \
-  -e TRELLO_API_KEY="$FAKE_TRELLO_KEY"
-expect_startup_failure "real providers, no token file" "CALENDAR_TOKEN_FILE" \
-  "${REAL[@]}" -e TRELLO_API_KEY="$FAKE_TRELLO_KEY"
-expect_startup_failure "real providers, no Dropbox credentials" "STORAGE_PROVIDER" \
-  "${REAL[@]}" -e TRELLO_API_KEY="$FAKE_TRELLO_KEY" \
-  -e DROPBOX_APP_KEY="$FAKE_DROPBOX_KEY" \
-  -v "${TOKEN_DIR}/token.json:/etc/secrets/token.json:ro" \
-  -e CALENDAR_TOKEN_FILE=/etc/secrets/token.json \
-  -e STATE_DB_URL=memory://
+expect_startup_failure "nothing configured" "TRELLO_CONNECTOR" \
+  -e TRELLO_API_KEY="$FAKE_TRELLO_KEY" -e STATE_DB_URL=memory:// "${SIGN_IN[@]}"
+expect_startup_failure "a shared developer credential" "TRELLO_TOKEN is set" \
+  "${FAKES[@]}" -e STATE_DB_URL=memory:// -e TRELLO_TOKEN="$FAKE_TRELLO_KEY"
+expect_startup_failure "an old provider variable" "TRACKER_PROVIDER is no longer used" \
+  "${FAKES[@]}" -e STATE_DB_URL=memory:// \
+  -e TRACKER_PROVIDER=ospsd_team4_product.fakes:InMemoryIssueProvider
+expect_startup_failure "no token encryption key" "Missing required configuration: TOKEN_ENCRYPTION_KEYS" \
+  "${FAKE_CONNECTORS[@]}" "${SIGN_IN[@]}" -e STATE_DB_URL=memory://
 expect_startup_failure "no state database" "Missing required configuration: STATE_DB_URL" \
   "${FAKES[@]}"
 expect_startup_failure "state database not Postgres" "STATE_DB_URL must be a postgresql:// URL" \
   "${FAKES[@]}" -e STATE_DB_URL="mysql://focus_day:${FAKE_DB_PASSWORD}@db/focus_day"
 expect_startup_failure "state database unreachable" "Cannot connect to state database" \
   "${FAKES[@]}" -e STATE_DB_URL="postgresql://focus_day:${FAKE_DB_PASSWORD}@127.0.0.1:1/focus_day"
+expect_startup_failure "no sign-in configuration" "Missing required configuration: PUBLIC_BASE_URL" \
+  "${FAKE_CONNECTORS[@]}" -e TOKEN_ENCRYPTION_KEYS="$FAKE_TOKEN_KEY" -e STATE_DB_URL=memory://
 
 echo "Starting a throwaway state database"
 docker network create "$NETWORK" >/dev/null
@@ -155,7 +161,7 @@ for _ in $(seq 1 60); do
   sleep 1
 done
 
-echo "Starting with the in-memory providers on port ${PORT}"
+echo "Starting with the fake connectors on port ${PORT}"
 docker run -d --name "$CONTAINER" --network "$NETWORK" -p "127.0.0.1:${PORT}:8000" -e PORT=8000 \
   "${FAKES[@]}" -e STATE_DB_URL="$STATE_DB_URL" -e TRELLO_API_KEY="$FAKE_TRELLO_KEY" "$IMAGE" >/dev/null
 
@@ -172,33 +178,21 @@ echo "  /readyz -> ${ready}"
 [[ "$ready" == *' 200' ]] && pass "/readyz 200" || fail "/readyz not 200"
 [[ "$ready" == *"\"commit\":\"${COMMIT}\""* ]] && pass "/readyz reports commit" || fail "/readyz commit mismatch"
 
-FOCUS_DAY_BODY='{"assignee": "disposable", "day": "2026-11-18"}'
-proposal="$(curl -sS -w ' %{http_code}' -X POST "http://127.0.0.1:${PORT}/v1/focus-day" \
-  -H 'content-type: application/json' -d "$FOCUS_DAY_BODY" || true)"
-[[ "$proposal" == *' 200' && "$proposal" == *'"status":"proposed"'* && "$proposal" == *'"name":"create_events","status":"skipped"'* ]] \
-  && pass "POST /v1/focus-day without confirm proposes a plan and books nothing" \
-  || fail "focus-day proposal: ${proposal}"
+for route in "POST /v1/focus-day" "GET /v1/connections"; do
+  status="$(curl -sS -o /dev/null -w '%{http_code}' -X "${route% *}" \
+    "http://127.0.0.1:${PORT}${route#* }" -H 'content-type: application/json' \
+    -d '{"assignee": "disposable", "day": "2026-11-18"}' || true)"
+  [[ "$status" == "401" ]] && pass "${route} without a session: 401" \
+    || fail "${route} without a session: ${status}"
+done
 
-# The confirm: the same body plus the proposal's plan (without the status code).
-confirm="$(jq -c --argjson body "$FOCUS_DAY_BODY" \
-  '$body + {confirm: true, approved_plan: .plan}' <<<"${proposal% *}" || true)"
-result="$(curl -sS -w ' %{http_code}' -X POST "http://127.0.0.1:${PORT}/v1/focus-day" \
-  -H 'content-type: application/json' -d "$confirm" || true)"
-[[ "$result" == *' 200' && "$result" == *'"status":"ok"'* ]] \
-  && pass "POST /v1/focus-day with confirm books the approved plan" \
-  || fail "POST /v1/focus-day: ${result}"
-[[ "$result" == *'"failed_step":null'* && "$result" == *'"path":"/standups/2026-11-18-disposable.md"'* ]] \
-  && pass "every step ran and the doc was written" || fail "unexpected focus-day body"
-[[ "$result" == *'{"name":"save_plan","status":"ok","error":null}'* ]] \
-  && pass "the save_plan step ran" || fail "save_plan step missing or not ok"
-
-saved="$(docker exec "$DB_CONTAINER" psql -U focus_day -d focus_day -tAc \
-  "SELECT count(*) FROM plan_blocks WHERE assignee = 'disposable' AND day = '2026-11-18'" 2>&1 || true)"
-[[ "$saved" == "3" ]] && pass "the plan's 3 blocks are in the state database" \
-  || fail "state database holds '${saved}' blocks for the plan"
+tables="$(docker exec "$DB_CONTAINER" psql -U focus_day -d focus_day -tAc \
+  "SELECT count(*) FROM information_schema.tables WHERE table_name IN ('provider_connections', 'connect_requests')" 2>&1 || true)"
+[[ "$tables" == "2" ]] && pass "startup created the connection tables" \
+  || fail "connection tables: '${tables}'"
 
 logs="$(docker logs "$CONTAINER" 2>&1)"
-grep -qe "$FAKE_TRELLO_KEY" -e "$FAKE_DB_PASSWORD" <<<"$logs" \
+grep -qe "$FAKE_TRELLO_KEY" -e "$FAKE_DB_PASSWORD" -e "$FAKE_CLERK_SECRET" <<<"$logs" \
   && fail "logs contain a credential" || pass "logs contain no credential"
 
 echo

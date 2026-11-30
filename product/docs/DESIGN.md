@@ -28,8 +28,10 @@
 ## Overview
 
 `ospsd-team4-product` is a separate service, in the same repository as our
-HW2 issue service, with two operations. `GET /v1/issue-status` answers a
+HW2 issue service, with three operations. `GET /v1/issue-status` answers a
 question about one issue ([Issue status](#issue-status)).
+`POST /v1/progress` records completed and unfinished work against an
+approved plan ([Report progress](#report-progress)).
 `POST /v1/focus-day` is called twice for each day
 ([Propose, then confirm](#propose-then-confirm), #90): first to **propose**
 a plan, which books nothing, and then, once the owner has approved that
@@ -52,10 +54,12 @@ busy, it:
 7. returns the status of every step.
 
 Currently, the steps are fixed and there is no LLM. Each implementation is reached only
-through its shared contract package and is chosen by configuration
-(`TRACKER_PROVIDER`, `CALENDAR_PROVIDER`, `STORAGE_PROVIDER`, each a
-`module:attr` import path). In-memory fakes are selected through the same
-variables for tests and the disposable environment. The state database is
+through its shared contract package, built per request from the calling
+user's own connection, with a connector chosen by configuration
+(`TRELLO_CONNECTOR`, `GOOGLE_CALENDAR_CONNECTOR`, `DROPBOX_CONNECTOR`, each a
+`module:attr` import path; [Provider connections](#provider-connections)).
+Fake connectors are selected through the same variables for tests and the
+disposable environment. The state database is
 chosen by `STATE_DB_URL`.
 
 **The service cannot see the real calendar.** The calendar contract has
@@ -71,6 +75,7 @@ caller sends, and conflict avoidance is only as good as that list.
 | --- | --- |
 | HTTP layer | Startup (lifespan), request schema, `/healthz` and `/readyz`, JSON responses, the HW1-shaped handlers for `404`, `405` and `500`, one log line per failed request |
 | Orchestrator | Validates all input first, runs the steps in order, handles replay, builds the response from what happened |
+| Progress | `progress.py`: validates progress reports, proposes actions, applies confirmed calendar and tracker changes, and records remaining work |
 | Planner | Pure function: inputs are issues, day, window, and busy intervals ; outputs are event blocks and unscheduled issues |
 | Standup doc | Pure: the doc path from validated input and the doc bytes from the plan |
 | Adapters | The only code that knows contract exceptions. Turns each provider failure into a HW1 compatible `StepError` naming its step |
@@ -107,9 +112,12 @@ orchestrator.FocusDay.run
 6. response: status (proposed or ok), steps (7 in total, validate first), plan, issues_truncated,
    and on ok also created, doc  (or the error body with failed_step details)
 
-Startup (lifespan): config.py resolves *_PROVIDER paths and checks STATE_DB_URL -> factories.py
-builds the three providers once and connects to the state database (creating its tables) -> any
+Startup (lifespan): config.py refuses shared developer credentials and checks STATE_DB_URL ->
+load_connectors builds the three connectors from *_CONNECTOR, TOKEN_ENCRYPTION_KEYS is parsed ->
+factories.py connects to the state database (creating its tables); no provider is built -> any
 problem exits before serving, naming the variable (ERRORS.md, Startup errors)
+Per request: current_user -> providers_for(user, needs) builds the caller's own providers, or
+409 reconnect_required before any provider call
 ```
 
 ### Request trace
@@ -315,8 +323,7 @@ Contract quotes are from `calendar-contract` `v0.1.0`
   a proposal leaves the fake calendar, storage and state store empty; an
   edited time, a removed block, an edited title, a reordering and an issue
   added or closed on the tracker are each rejected with 412 and write
-  nothing. The release smoke check confirms an edited plan against the
-  deployed service and expects 412.
+  nothing.
 - **Revisit when:** blocks can be edited before approval; then the
   confirm step must accept the owner's edits instead of an exact match.
 
@@ -400,9 +407,15 @@ Contract quotes are from `calendar-contract` `v0.1.0`
   approved plans"). The plan saved is the one the owner confirmed
   ([Propose, then confirm](#propose-then-confirm)). Every write is an upsert in one
   transaction, and uniqueness and ranges are database constraints, so
-  concurrent requests on different instances converge on one row. Tables
-  are created at startup if missing (under an advisory lock, so instances
-  starting together do not race). The in-memory `InMemoryStateStore`
+  concurrent requests on different instances converge on one row. Every
+  table, the sign-in tables included, is defined in `schema.py` as an
+  ordered, append-only list of migrations; at startup the store applies
+  the ones the database has not had, records them in
+  `schema_migrations`, and does it in one transaction under an advisory
+  lock, so instances starting together do not race. A change to a table
+  is a new migration, never an edit of a released one
+  (`tests/test_schema.py` pins their text), and stays additive while the
+  previous release can still be rolled back to. The in-memory `InMemoryStateStore`
   (`STATE_DB_URL=memory://`) follows the same rules for tests and the
   disposable service; `tests/test_store.py` runs the same tests on both.
 - **Alternatives:**
@@ -429,6 +442,299 @@ Contract quotes are from `calendar-contract` `v0.1.0`
   `docker-compose.yml` runs two instances by hand.
 - **Revisit when:** the free database's limits matter (see Known
   limitations), or the state grows beyond these three records.
+
+## Report progress
+
+`POST /v1/progress` (`progress.py`) implements the RFD's second key
+scenario (#86). A developer reports completed or unfinished work against
+their approved plan for a particular day.
+
+Level 2 accepts structured input. Interpreting plain-language progress
+reports is the responsibility of the Level 3 agent.
+
+### Request and approval
+
+```json
+{
+  "assignee": "tyler",
+  "day": "2026-11-19",
+  "reports": [
+    {"issue_id": "card-a", "remaining_percent": 0},
+    {"issue_id": "card-c", "remaining_percent": 25}
+  ],
+  "confirm": false,
+  "actions": null
+}
+```
+
+A remaining percentage of 0 means the issue is finished. Values from 1
+to 99 represent unfinished work. Issues omitted from the report are
+left unchanged.
+
+The operation follows the same propose-then-confirm approach as focus-day:
+
+1. A proposal validates the reports against the saved approved plan and
+   returns the actions without modifying providers or stored state.
+2. The caller reviews the proposed actions.
+3. A confirmation sends the same reports with `confirm: true` and the
+   returned `actions` unchanged.
+4. The service recomputes the actions and rejects any mismatch with
+   412 `precondition_failed` before performing writes.
+
+### Architecture and execution
+
+```
+Caller
+  | POST /v1/progress
+  v
+main.py
+  |
+  v
+progress.Progress.run
+  |
+  |-- validate -----------> StateStore.get_plan
+  |
+  |   Proposal: return actions without writes
+  |   Confirm: compare approved actions before writes
+  |
+  |-- log_progress -------> StateStore
+  |-- mark_blocks_done ---> CalendarAdapter --> CalendarService
+  |-- delete_issues ------> TrackerAdapter  --> IssueProvider
+  |-- record_remaining ---> StateStore
+  v
+Response: status, steps, actions
+```
+
+The operation executes five steps:
+
+| Step | Responsibility |
+| --- | --- |
+| `validate` | Validate reports, retrieve the approved plan and verify confirmed actions |
+| `log_progress` | Record pending reports with `applied: false` |
+| `mark_blocks_done` | Rename completed calendar blocks to `Done: <issue title>`, preserving their start and end times |
+| `delete_issues` | Remove completed issues through the tracker contract |
+| `record_remaining` | Save unfinished percentages, clear completed issues' remaining shares and mark pending reports as applied |
+
+Completed issues produce a `mark_block_done` action followed by a
+`delete_issue` action. Unfinished issues produce a `record_remaining`
+action.
+
+All calendar updates run before tracker deletions. This prevents
+tracker deletions from proceeding when a calendar update has failed.
+
+### Remaining-work scheduling
+
+The remaining share of an unfinished issue is stored by assignee and
+issue ID. Subsequent focus-day planning reads these shares and adjusts
+each issue's block duration:
+
+```
+block_minutes = ceil(default_minutes * remaining_percent / 100)
+```
+
+For example, an issue with 25 percent remaining and a default duration
+of 90 minutes receives a 23-minute block in a subsequent plan.
+
+Issues without a stored remaining share receive the full default block
+duration. Existing calendar blocks are not shortened retroactively.
+
+The planner remains a pure function: the orchestrator reads the stored
+remaining shares and passes the adjusted durations to the planner.
+
+### Design decisions
+
+- **Constraint:** progress must be approved before changing the calendar,
+  tracker or stored progress.
+- **Approach:** return structured actions and require the caller to send
+  them back unchanged. The service validates approval independently of
+  the client.
+- **Alternative:** store proposals under server-generated identifiers.
+  Rejected because this introduces additional proposal state and expiry
+  rules.
+- **Tradeoff:** two requests are required, but the service does not need
+  to persist unapproved proposals.
+
+Completed issues are deleted through the tracker contract rather than
+through Trello-specific operations. Calendar updates use the existing
+calendar contract's `get` and `replace` operations.
+
+The remaining percentage is applied to the default block duration
+rather than a separate per-issue estimate. This keeps the scheduling
+rule simple without introducing provider-specific estimation fields.
+
+### Partial failures and recovery
+
+The operation does not provide a transaction across external providers.
+Instead, it records pending progress before applying external changes.
+
+If a step fails, subsequent steps are skipped. Progress entries that
+have not been marked as applied remain pending.
+
+The caller can retry the same confirmed request after addressing the
+failure:
+
+- Previously applied identical reports are skipped.
+- Calendar blocks already marked done are not renamed again.
+- Missing calendar events are treated as successful no-ops.
+- Missing tracker issues are treated as successful no-ops.
+- Progress log entries are updated rather than duplicated.
+
+Successful external changes are not rolled back when a later step fails.
+
+### Verification
+
+The progress tests use the existing in-memory providers and state store,
+without requiring external credentials or network access.
+
+| Behavior | Evidence |
+| --- | --- |
+| Proposals perform no writes | `test_progress_proposal_has_no_side_effects` |
+| Confirmation applies the approved actions | `test_confirm_progress_applies_all_actions` |
+| Invalid reports are rejected | `test_invalid_progress_is_rejected` |
+| Missing approved plans are rejected | `test_progress_requires_approved_plan` |
+| Modified, reordered or removed actions are rejected | `test_changed_actions_are_rejected` |
+| Identical confirmations can be retried | `test_identical_confirmation_is_safe_to_retry` |
+| Calendar failures prevent tracker deletions | `test_calendar_failure_prevents_issue_deletion` |
+| Partial tracker failures can be recovered | `test_tracker_failure_can_be_retried_safely` |
+| Missing external resources do not block completion | `test_missing_calendar_event_does_not_block_progress`, `test_missing_tracker_issue_does_not_block_progress` |
+| Failure logging does not expose credentials | `test_progress_failure_logging_does_not_expose_secrets` |
+
+Progress tests are in `tests/test_progress.py`. The carry-over scheduling
+regression test is in `tests/test_focus_day.py`.
+
+Error mappings and response bodies:
+[ERRORS.md](ERRORS.md#post-v1progress).
+
+### Provider connections
+
+- **Constraint:** Level 4.1 requires every provider call to use the calling
+  user's own access, never a developer's shared account, with OAuth flows
+  bound to the user who started them, tokens stored encrypted against the
+  user, coordinated refreshes, and a disconnect that stops new work,
+  deletes credentials and revokes at the provider (#106 decisions 8, 10, 12
+  and 14; #111).
+- **Approach:** `connections/`:
+  - **`connector.py`:** one `Connector` per provider knows its OAuth flow
+    (`authorize_url`, `exchange`, `identity`, `refresh`, `revoke`) and how
+    to `build` its contract provider from one user's tokens. Real ones are
+    #112 to #114; `fakes/connectors.py` has in-memory OAuth servers whose
+    accounts each have their own tracker, calendar and storage.
+  - **Tables** (migrations 3 and 4 in `schema.py`): `provider_connections`, one row per (user,
+    provider), with a new `id` on every connect, `status`
+    (`active` | `reconnect_required`), the account, scopes, settings and
+    the tokens as ciphertext ([Token encryption](#token-encryption)); and
+    `connect_requests`, pending connects found by `sha256(state)`.
+  - **Connect** (`flow.py`, `routes.py`): `POST /v1/connections/{provider}`
+    saves `sha256(state)`, the PKCE verifier, the caller's user and session,
+    for 10 minutes, and returns the consent URL. The callback consumes that
+    row once (`DELETE … RETURNING`) and stores nothing if it is missing,
+    expired, for another provider, from a session signed out since, if the
+    provider returned `error`, or if the granted scopes are narrower than
+    `required_scopes`. The connection is stored under the user who started
+    the connect, whoever's browser finishes it, which defeats login CSRF.
+  - **Reconnect** (`service.py`, `record_connection`): connecting a
+    provider that is already connected replaces the row (new `id`).
+    - The **same** account keeps the stored refresh token when the new
+      exchange returned none, and keeps its settings. Google issues a
+      refresh token only on an account's first consent, so without this a
+      second connect would leave a connection that dies within the hour,
+      and every later connect would fail the same way. The old grant is not
+      revoked: Google revokes a whole grant, which would include the new
+      tokens. (At Trello the earlier token stays valid until it expires.)
+    - A **different** account is treated as a disconnect followed by a
+      connect: for the calendar and tracker, the user's saved plans are
+      deleted in the same transaction as the new row (their events and
+      issues are in the old account), and the old grant is then revoked,
+      best effort.
+  - **Per request** (`service.py`): `providers_for(user, needs)` checks
+    every needed connection, then builds only those providers. Focus-day
+    needs all three; issue-status needs Trello; progress needs Trello and
+    Google Calendar. An unusable connection
+    fails the first step with 409 `reconnect_required` before any provider
+    call, and there is no fallback to another account.
+  - **Refresh:** an access token expiring within 120 seconds is refreshed
+    under `SELECT … FOR UPDATE` on its row. The row is re-read under the
+    lock, because another instance may have refreshed it meanwhile, so
+    across N instances exactly one refresh reaches the provider. Every
+    returned token, including a rotated refresh token (Trello), is saved in
+    the same transaction. `invalid_grant` marks the row
+    `reconnect_required`, deletes its ciphertext and logs a security event.
+    A transient failure changes nothing and is retryable.
+  - **Bounding the lock:** the refresh runs while its row is locked and a
+    pooled database connection is held, and every waiter holds one too.
+    Unbounded, one user's slow provider could take every connection in the
+    pool (5) and fail other users' requests. So a connector's `refresh`
+    must give up within `REFRESH_TIMEOUT` (3 s), and waiters give up after
+    `REFRESH_LOCK_WAIT` (4 s, `lock_timeout`) with a retryable
+    `provider_error`. Both are below the pool's 5-second wait, and a test
+    keeps that order. The service does not cut a refresh short itself: a
+    refresh abandoned after the provider rotated the refresh token would
+    lose it.
+  - **Alternative, if the timeouts prove flaky or don't hold up at our
+    scale:** take the lock with `FOR UPDATE NOWAIT` (or `SKIP LOCKED`). A
+    request that finds the row locked returns its connection to the pool,
+    backs off briefly, and re-reads the row for the winner's new token, so
+    no request holds a connection while it waits. It costs a retry loop
+    and its tuning.
+  - **Disconnect:** the row is deleted first, so new work stops at once,
+    together with the user's saved plans if the provider was the calendar
+    or the tracker (decision 12: their events and issues belong to those
+    accounts), in one transaction. If that fails, nothing is deleted and
+    nothing is revoked, so the user's retry does all of it; a partial
+    disconnect would otherwise answer the retry with 204 and leave the
+    plans and the grant behind. Only then is the grant revoked, best
+    effort. A failed revoke still returns 200, with a `revoke_url` for
+    doing it by hand.
+  - No endpoint takes a connection or user ID, so a user can only name
+    their own connections.
+- **Until #109:** plans are still keyed by `assignee`. Focus-day records the
+  booking user in `approved_plans.user_id`, which is what disconnecting
+  deletes by. Because `assignee` is still the client's, a save never
+  replaces a plan another user booked: focus-day checks the owner at
+  `validate` (403 `access_denied`, before any provider call), and the save
+  itself only updates a plan with no owner or the same owner, which covers
+  a race between the two. Without this, Bob could book Alice's assignee
+  and day, take ownership of her plan and delete it by disconnecting.
+  Progress makes the same check at `validate`: reporting on a plan another
+  user booked would rename her events, delete issues by her IDs in the
+  caller's own tracker and record her remaining work. A plan with no owner
+  (saved before #111) can still be booked over and reported on.
+  Other users' plans are still readable through issue-status. #109
+  re-keys the state by `user_id` and replaces that column and these checks.
+  Pending approvals are deleted on disconnect once #116 exists.
+
+### Token encryption
+
+- **Constraint:** a database leak or backup must not expose users'
+  provider tokens, and the key must never be in the database (decision 10).
+- **Approach (option 1):** AES-256-GCM (`cryptography`'s `AESGCM`,
+  `connections/crypto.py`). Each token is encrypted with a fresh 12-byte
+  random nonce, stored as `nonce ‖ ciphertext` in `access_ct` and
+  `refresh_ct`, and the row records the `key_version` used. Keys come only
+  from `TOKEN_ENCRYPTION_KEYS` (`<version>:<base64 32 bytes>`, the first one
+  current). Startup refuses a missing value, a key that is not 32 bytes or
+  not base64, and duplicate versions, naming the variable but never the
+  value.
+- **Associated data:** `{user_id}:{provider}:{field}` (`field` is `access`
+  or `refresh`). A ciphertext copied into another user's row, the other
+  provider or the other field fails to decrypt instead of being used.
+- **Rotation:** put the new key first, keeping the old one after it, and
+  deploy. Then run `scripts/rotate_token_key.py`, which re-encrypts every
+  row under the current key, each under its row lock, and remove the old
+  key. Rows written with a key that is no longer listed fail to decrypt.
+- **A lost key:** every stored token is unrecoverable. Every user must
+  reconnect each provider; nothing else is lost. A row that does not
+  decrypt is read as `reconnect_required` (409, `reason: revoked`, and
+  `GET /v1/connections` shows it), and `connection_undecryptable` is
+  logged. The row itself is not changed, so a key that was only left out of
+  `TOKEN_ENCRYPTION_KEYS` by mistake restores every connection once it is
+  added back. Key rotation reads strictly and stops at such a row. Keep the key in the secret
+  store with a backup separate from the database's backups.
+- **Upgrade path:** envelope encryption with a cloud KMS (Google Cloud KMS
+  or AWS KMS). A per-row data key is wrapped by a KMS key that never leaves
+  the KMS, so rotation and access are audited and a stolen environment
+  variable is not enough. The row format already carries a `key_version`
+  for that change.
 
 ## Issue status
 
@@ -486,13 +792,14 @@ Error bodies: [ERRORS.md](ERRORS.md#get-v1issue-status).
 
 | Layer | Code | Knows about |
 | --- | --- | --- |
-| Our API | `main.py`, `models.py`, `orchestrator.py`, `issue_status.py`, `planner.py`, `doc.py` | Our own models, `StepError` and the HW1 error codes (`issue_tracker_contract.errors`); never a provider interface or type |
+| Our API | `main.py`, `models.py`, `orchestrator.py`, `progress.py`, `issue_status.py`, `planner.py`, `doc.py` | Our own models, `StepError` and the HW1 error codes (`issue_tracker_contract.errors`); never a provider interface or type |
 | Adapters | `adapters/` | The shared contracts (`issue-tracker-contract`, `calendar-contract`, `cloud-storage-api`); they translate contract results and errors into our types |
 | Implementations | Trello, Team 5, Team 3 packages | Reached only through the contract interfaces; never imported by name |
 
 The state store sits beside the adapters: the operations use the
-`StateStore` protocol and `StoreError`, and only `store.py` imports the
-database driver.
+`StateStore` protocol and `StoreError`, and only `store.py` and the
+sign-in store (`auth/store.py`) import the database driver. `schema.py`
+is plain SQL that only `store.py` runs.
 
 `tests/test_import_boundary.py` fails the build if any module imports an
 implementation or SDK, if anything other than the adapters, factories and
@@ -517,12 +824,15 @@ call, so a rejected request has no side effect:
 A problem found in stages 1 or 2 is reported as its own step, `validate`,
 so the response shows the request never reached the planner (F3).
 
-**How implementations are selected.** `TRACKER_PROVIDER`, `CALENDAR_PROVIDER`
-and `STORAGE_PROVIDER` each name a `module:attr`. At startup, `config.py`
-imports the module and `factories.py` builds each provider once and checks
-that it implements its contract interface. Provider-specific arguments
-(`token_file`) are supplied only there. The fakes are selected through the
-same variables, so tests and the disposable service exercise the same path.
+**How implementations are selected.** `TRELLO_CONNECTOR`,
+`GOOGLE_CALENDAR_CONNECTOR` and `DROPBOX_CONNECTOR` each name a
+`module:attr`. At startup, `config.py` imports the module and
+`connections/connector.py` (`load_connectors`) builds each connector once
+and checks that it is a `Connector` for that provider. No provider is built
+at startup: each request builds the caller's own from their connection
+([Provider connections](#provider-connections)). The fake connectors are
+selected through the same variables, so tests and the disposable service
+exercise the same path.
 
 **How credentials stay out of the repository.** Credentials exist only as
 environment variables and one mounted secret file:
@@ -550,8 +860,8 @@ environment variables and one mounted secret file:
 5. An uncertain write is never retried automatically, and is reported with
    `may_have_applied: true`.
 6. Invalid input never reaches a provider.
-7. Bad configuration, a provider that cannot be built, or an unreachable
-   state database stops startup. The service never serves requests
+7. Bad configuration, a connector that cannot be built, a shared
+   developer credential, or an unreachable state database stops startup. The service never serves requests
    half-configured.
 8. A run without `replay` books nothing if the doc for its assignee and day
    exists, or if storage cannot say whether it does (F5).
@@ -599,8 +909,9 @@ failure of a read step during the proposal has the same body.
 | Replay, recorded events all exist | 200, `ok` | No new events; doc rewritten with the same bytes | Nothing | `test_replay_skips_events_that_exist`; live in the evidence |
 | Replay after an event was deleted (NOT_FOUND) | 200, `ok` | That event recreated with a new ID in `created`; others unchanged | Keep the new response | `test_replay_recreates_an_event_that_was_not_found`; live in the evidence |
 | Replay, but `get` itself fails | The calendar's code, step `create_events` | Unchanged; nothing created after the failed check | Replay again later | `test_replay_stops_when_an_event_cannot_be_checked` |
-| Bad configuration (missing or malformed `*_PROVIDER`, unreadable `CALENDAR_TOKEN_FILE`, bad default) | Service does not start | No service: logs `startup_config_invalid` naming the variable, exits | Operator fixes the variable; the release's disposable check catches this before deploy | `test_startup_fails_on_bad_config`, `test_config.py`, `disposable_env.sh` |
-| A provider cannot be built (for example missing Dropbox credentials) | Service does not start | As above, naming `STORAGE_PROVIDER` | Operator sets the credentials in the Render environment group | `test_startup_fails_when_a_provider_cannot_be_built` |
+| Bad configuration (missing or malformed `*_CONNECTOR`, bad `TOKEN_ENCRYPTION_KEYS`, a shared developer credential set, bad default) | Service does not start | No service: logs `startup_config_invalid` naming the variable, exits | Operator fixes the variable; the release's disposable check catches this before deploy | `test_startup_fails_on_bad_config`, `test_config.py`, `disposable_env.sh` |
+| A connector cannot be built (for example missing OAuth client credentials) | Service does not start | As above, naming the provider | Operator sets the credentials in the Render environment group | `test_startup_fails_when_a_connector_cannot_be_built` |
+| A user's connection is missing, expired or revoked | That user's operations | 409 `reconnect_required` before any provider call; other users unaffected | The user reconnects (`POST /v1/connections/{provider}`) | `tests/connections/test_endpoints.py`, `test_refresh_and_storage.py` |
 | `STATE_DB_URL` missing or not a `postgresql://` URL, or its database unreachable | Service does not start | As above, naming `STATE_DB_URL`; the URL is never printed | Operator sets the Internal Database URL in the environment group, or brings the database back (DEPLOYMENT.md, State database) | `test_startup_fails_on_bad_state_db_url`, `test_startup_fails_when_the_state_database_is_unreachable`, `disposable_env.sh` |
 | A bug in this service | 500 `internal_error`, plain HW1 shape | Whatever ran before it | Report it; the log has the traceback | Handler in `main.py` |
 
@@ -620,8 +931,12 @@ faulty release created; they have to be removed by hand
   booking needs manual cleanup. A replay keeps the original plan.
 - The assignee is a label; a product-side issue-to-assignee mapping is future
   work.
-- One fixed block length per request (`default_minutes`); no per-issue
-  estimates, since the tracker contract has none.
+- Block durations use `default_minutes`, adjusted by any stored remaining
+  percentage. Independent per-issue time estimates are not supported,
+  since the tracker contract has none.
+- Progress recovery supports sequential retries of identical confirmations.
+  Concurrent or conflicting progress reports are not guaranteed to be
+  atomic across external providers.
 - Team 5's Google app runs in Testing mode, whose refresh tokens can expire
   after 7 days. The token must be renewed before demos and grading.
 - The storage contract has no folder operation and does not promise that
@@ -639,6 +954,15 @@ faulty release created; they have to be removed by hand
   the Level 3 agent. Approval proves only that the caller sent back the
   plan it was shown; without authentication (F7) it does not prove who
   approved it.
+- **Possible follow-up, Google refresh tokens (#113):** reconnecting the
+  same Google account keeps the stored refresh token (Provider connections,
+  Reconnect). One case is left: after `invalid_grant` the stored tokens are
+  deleted, so there is nothing to keep, and if Google still holds the grant
+  (a Testing-mode refresh token expiring after 7 days, above) the next
+  consent may again return no refresh token. If that happens, the Google
+  connector can ask for `access_type=offline&prompt=consent` on every
+  connect, so Google always returns a refresh token. The cost is the
+  consent screen on every connect.
 - **The free state database is temporary.** Render's free Postgres
   [expires 30 days after creation](https://render.com/docs/free), and is
   deleted after a further 14-day grace period unless it is upgraded to a

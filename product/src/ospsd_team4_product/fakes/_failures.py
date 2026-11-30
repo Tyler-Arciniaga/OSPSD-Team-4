@@ -28,3 +28,7 @@ class FailureSchedule:
 
     def calls(self, operation: str) -> int:
         return self._calls[operation]
+
+    def total_calls(self) -> int:
+        """Calls of every operation, so a test can assert none was made."""
+        return sum(self._calls.values())

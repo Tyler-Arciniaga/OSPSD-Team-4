@@ -37,10 +37,19 @@ services:
     build:
       context: .
     environment: &api-env
-      TRACKER_PROVIDER: ospsd_team4_product.fakes:InMemoryIssueProvider
-      CALENDAR_PROVIDER: ospsd_team4_product.fakes:InMemoryCalendarService
-      STORAGE_PROVIDER: ospsd_team4_product.fakes:InMemoryDocumentStorage
+      TRELLO_CONNECTOR: ospsd_team4_product.fakes.connectors:FakeTrelloConnector
+      GOOGLE_CALENDAR_CONNECTOR: ospsd_team4_product.fakes.connectors:FakeGoogleCalendarConnector
+      DROPBOX_CONNECTOR: ospsd_team4_product.fakes.connectors:FakeDropboxConnector
+      # Local only: a throwaway key. Real deployments set their own secret
+      # key (README, "Configuration").
+      TOKEN_ENCRYPTION_KEYS: "1:bG9jYWwtY29tcG9zZS1vbmx5LXRva2VuLWtleS0wMDA="
       STATE_DB_URL: postgresql://focus_day:focus_day@db:5432/focus_day
+      # Placeholders so the instances start; signing in needs a real Clerk
+      # instance (docs/evidence/clerk-setup.md).
+      PUBLIC_BASE_URL: http://127.0.0.1:8001
+      CLERK_ISSUER: https://placeholder.clerk.accounts.dev
+      CLERK_CLIENT_ID: placeholder
+      CLERK_CLIENT_SECRET: placeholder
       PORT: "8000"
     ports:
       - "127.0.0.1:8001:8000"

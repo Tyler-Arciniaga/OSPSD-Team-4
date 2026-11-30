@@ -7,6 +7,7 @@ PostgresStateStore (tests/test_store.py runs the same tests on both).
 """
 
 import threading
+import uuid
 from collections.abc import Sequence
 from dataclasses import replace
 from datetime import date
@@ -15,6 +16,7 @@ from ospsd_team4_product.fakes._failures import FailureSchedule
 from ospsd_team4_product.store import (
     CalendarBlock,
     PlanBlock,
+    PlanOwnedByAnotherUser,
     ProgressEntry,
     check_blocks,
     check_remaining,
@@ -28,15 +30,37 @@ class InMemoryStateStore:
         self._plans: dict[tuple[str, date], tuple[CalendarBlock, ...]] = {}
         self._remaining: dict[tuple[str, str], int] = {}
         self._log: dict[tuple[str, date, str], ProgressEntry] = {}
+        self._owners: dict[tuple[str, date], uuid.UUID | None] = {}
 
     def save_plan(
-        self, assignee: str, day: date, blocks: Sequence[CalendarBlock]
+        self,
+        assignee: str,
+        day: date,
+        blocks: Sequence[CalendarBlock],
+        *,
+        user_id: uuid.UUID | None = None,
     ) -> None:
         self.failures.check("save_plan")
         check_blocks(blocks)
         with self._lock:
+            owner = self._owners.get((assignee, day))
+            if owner is not None and owner != user_id:
+                raise PlanOwnedByAnotherUser
             self._plans.pop((assignee, day), None)  # re-insert: newest save last
             self._plans[(assignee, day)] = tuple(blocks)
+            self._owners[(assignee, day)] = user_id
+
+    def plan_owner(self, assignee: str, day: date) -> uuid.UUID | None:
+        self.failures.check("plan_owner")
+        with self._lock:
+            return self._owners.get((assignee, day))
+
+    def delete_plans(self, user_id: uuid.UUID) -> None:
+        self.failures.check("delete_plans")
+        with self._lock:
+            for key in [k for k, owner in self._owners.items() if owner == user_id]:
+                del self._owners[key]
+                self._plans.pop(key, None)
 
     def get_plan(self, assignee: str, day: date) -> tuple[CalendarBlock, ...] | None:
         self.failures.check("get_plan")

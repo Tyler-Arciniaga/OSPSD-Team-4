@@ -70,3 +70,31 @@ class TrackerAdapter:
             issues=[PlanIssue(id=issue.id, title=issue.title) for issue in issues],
             truncated=len(issues) >= MAX_LIST_LIMIT,
         )
+
+    def delete_issue(self, issue_id: str) -> None:
+        """Delete a completed issue. Missing issues are already applied."""
+        try:
+            self._provider.delete_issue(issue_id)
+        except ServiceError as exc:
+            if exc.code == ErrorCode.NOT_FOUND:
+                return
+            raise StepError(
+                "delete_issues",
+                exc.code,
+                exc.message,
+                retryable=exc.code == ErrorCode.PROVIDER_ERROR,
+                may_have_applied=exc.code == ErrorCode.PROVIDER_ERROR,
+                cause=exc.cause,
+            ) from None
+        except Exception as exc:  # noqa: BLE001
+            logger.error(
+                "tracker raised an unexpected exception: %s",
+                type(exc).__name__,
+            )
+            raise StepError(
+                "delete_issues",
+                ErrorCode.PROVIDER_ERROR,
+                "The issue tracker did not confirm deletion",
+                may_have_applied=True,
+                cause=type(exc).__name__,
+            ) from None

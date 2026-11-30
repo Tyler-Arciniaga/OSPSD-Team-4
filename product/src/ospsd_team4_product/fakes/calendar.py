@@ -1,6 +1,7 @@
 """In-memory CalendarService for tests and the disposable environment.
 
-Select it with `CALENDAR_PROVIDER=ospsd_team4_product.fakes:InMemoryCalendarService`.
+Each account of the fake Google Calendar connector (fakes/connectors.py)
+has one.
 It passes the shared `CalendarServiceConformance` suite
 (tests/test_fake_calendar_conformance.py). Events live only in this process.
 """
@@ -66,7 +67,7 @@ def calendar_outage_on_second_create() -> InMemoryCalendarService:
     """A calendar that goes down on its second `create`, then recovers.
 
     Select it with
-    `CALENDAR_PROVIDER=ospsd_team4_product.fakes:calendar_outage_on_second_create`
+    `GOOGLE_CALENDAR_CONNECTOR=ospsd_team4_product.fakes.connectors:FakeGoogleCalendarOutageConnector`
     to show a controlled `create_events` failure through the running service
     (docs/evidence/calendar-failure.md): the first block's event is created,
     the second raises a retryable PROVIDER_UNAVAILABLE, and every later call

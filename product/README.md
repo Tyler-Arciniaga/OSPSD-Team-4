@@ -5,7 +5,10 @@ product service. `POST /v1/focus-day` reads issues from our tracker and
 proposes focus blocks around the caller's busy times. Once the caller
 confirms that exact plan, it books the blocks in a calendar and writes a
 standup doc to cloud storage. `GET /v1/issue-status` answers whether an
-issue is scheduled, from its owner's approved plan. The tracker is our
+issue is scheduled, from its owner's approved plan.
+`POST /v1/progress` records completed and unfinished work against an
+approved plan after the caller reviews and confirms the proposed actions.
+The tracker is our
 Trello package, the calendar is Team 5's Google Calendar package, and the
 storage is Team 3's Dropbox package, each chosen by configuration.
 
@@ -14,7 +17,7 @@ storage is Team 3's Dropbox package, each chosen by configuration.
 | [docs/DESIGN.md](docs/DESIGN.md) | Architecture, a real request trace, decisions, failure modes |
 | [docs/ERRORS.md](docs/ERRORS.md) | Every error the service can return, and every startup error |
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | The release pipeline, Terraform and the one-time human setup |
-| [docs/evidence/](docs/evidence/) | Partner installs, the Dropbox round trip, a live focus-day run, a storage swap to Team 1's package, a controlled calendar failure, the TUI walkthrough |
+| [docs/evidence/](docs/evidence/) | Partner installs, the Dropbox round trip, a live focus-day run, a storage swap to Team 1's package, a controlled calendar failure, the TUI walkthrough, the Clerk setup |
 | [tui/README.md](tui/README.md) | `focus-day`, the terminal interface: getting started, screens, key bindings |
 
 This service is separate from the HW2 issue service at the repository root:
@@ -44,40 +47,44 @@ a log line naming the variable, never its value (see
 
 | Variable | Required | Meaning |
 | --- | --- | --- |
-| `TRACKER_PROVIDER` | yes | `module:attr` of a callable returning an `IssueProvider` |
-| `CALENDAR_PROVIDER` | yes | `module:attr` of a callable returning a `CalendarService` |
-| `STORAGE_PROVIDER` | yes | `module:attr` of a callable returning a `DocumentStorage` |
-| `CALENDAR_TOKEN_FILE` | if the calendar factory takes `token_file` (Team 5's does) | Absolute path to the Google OAuth token file |
+| `TRELLO_CONNECTOR` | yes | `module:attr` of a no-argument callable returning the Trello connector (`connections/connector.py` `Connector`) |
+| `GOOGLE_CALENDAR_CONNECTOR` | yes | The same, for Google Calendar |
+| `DROPBOX_CONNECTOR` | yes | The same, for Dropbox |
+| `TOKEN_ENCRYPTION_KEYS` | yes | Keys that encrypt users' provider tokens at rest: `<version>:<base64 of 32 bytes>`, comma-separated, the first one current, e.g. `2:<new>,1:<old>` during a rotation. A secret: never logged or printed. Generate one with `uv run python -c "from ospsd_team4_product.connections.crypto import new_key_entry; print(new_key_entry(1))"`. Losing it means every user must reconnect ([DESIGN.md, Token encryption](docs/DESIGN.md#token-encryption)) |
 | `STATE_DB_URL` | yes | The state database every instance shares: a `postgresql://user:password@host:port/database` URL, or `memory://` for the in-memory store (one process only, for tests and the disposable service). Holds a password: treat it as a secret ([DESIGN.md, State store](docs/DESIGN.md#state-store)) |
 | `DEFAULT_WORKING_WINDOW` | no, default `09:00-17:00` | Used when a request has no `working_window` |
 | `DEFAULT_MINUTES` | no, default `90` | Block length when a request has no `default_minutes` (1 to 1440) |
 | `DEFAULT_TIMEZONE` | no, default `America/New_York` | Used when a request has no `timezone` |
 | `GIT_SHA` | no | The commit `/readyz` reports (the image sets it) |
+| `PUBLIC_BASE_URL` | yes | This service's public URL, e.g. `https://<service>.onrender.com`. Must be `https://`, except `http://localhost` or `http://127.0.0.1` for local runs. Clerk redirects to `<PUBLIC_BASE_URL>/auth/callback` |
+| `CLERK_ISSUER` | yes | The Clerk instance's Frontend API URL, e.g. `https://<slug>.clerk.accounts.dev` (`https://` only). Must equal the ID token's `iss` ([evidence/clerk-setup.md](docs/evidence/clerk-setup.md)) |
+| `CLERK_CLIENT_ID` | yes | The Clerk OAuth application's client ID (the ID token's `aud`) |
+| `CLERK_CLIENT_SECRET` | yes | The Clerk OAuth application's client secret. A secret: never logged or printed |
 
-Provider values:
+Each user connects their own Trello, Google Calendar and Dropbox accounts
+(`POST /v1/connections/{provider}`), and every request uses only the
+caller's connections, built per request ([DESIGN.md, Provider
+connections](docs/DESIGN.md#provider-connections)). Connector values:
 
-| | Real implementation | In-memory fake (tests, disposable service) |
+| | Real connector | Fake (tests, disposable service) |
 | --- | --- | --- |
-| Tracker | `team_4_issue_tracker_trello:TrelloIssueProvider` | `ospsd_team4_product.fakes:InMemoryIssueProvider` |
-| Calendar | `team5_calendar:create_calendar_service` | `ospsd_team4_product.fakes:InMemoryCalendarService` |
-| Storage | `dropbox_client_impl:DropboxDocumentStorage` | `ospsd_team4_product.fakes:InMemoryDocumentStorage` |
+| Trello | #112 | `ospsd_team4_product.fakes.connectors:FakeTrelloConnector` |
+| Google Calendar | #113 | `ospsd_team4_product.fakes.connectors:FakeGoogleCalendarConnector` |
+| Dropbox | #114 | `ospsd_team4_product.fakes.connectors:FakeDropboxConnector` |
 
-Team 1's Dropbox package is also installed and can replace Team 3's by
-configuration alone: `STORAGE_PROVIDER=team1_dropbox:Team1DropboxStorage.from_env`,
-with the same three Dropbox variables
-([evidence/storage-swap.md](docs/evidence/storage-swap.md)).
-
-`CALENDAR_PROVIDER=ospsd_team4_product.fakes:calendar_outage_on_second_create`
-is a controlled calendar whose second `create` reports an outage, for
-showing the documented `create_events` error through a running service
+Each fake connector has an in-memory OAuth server whose accounts each have
+their own in-memory tracker, calendar or storage, so two users really see
+different data. `ospsd_team4_product.fakes.connectors:FakeGoogleCalendarOutageConnector`
+is a calendar whose second `create` reports an outage, for showing the
+documented `create_events` error through a running service
 ([evidence/calendar-failure.md](docs/evidence/calendar-failure.md)).
 
-The real implementations read their own credentials from the environment:
-`TRELLO_API_KEY`, `TRELLO_TOKEN`, `TRELLO_LIST_ID` (the list the service
-plans from), and `DROPBOX_APP_KEY`, `DROPBOX_APP_SECRET`,
-`DROPBOX_REFRESH_TOKEN`. Keep them, the Google token file and the
-production `STATE_DB_URL` outside the repository. How to obtain each one is in
-[DEPLOYMENT.md, One-time setup](docs/DEPLOYMENT.md#one-time-setup-human-only).
+**Removed (#111):** `TRACKER_PROVIDER`, `CALENDAR_PROVIDER`,
+`STORAGE_PROVIDER`, and the shared developer credentials `TRELLO_TOKEN`,
+`TRELLO_LIST_ID`, `CALENDAR_TOKEN_FILE` and `DROPBOX_REFRESH_TOKEN`. Startup
+refuses to start, naming the variable, if any of them is set, so no request
+can fall back to one developer's account. Keep `TOKEN_ENCRYPTION_KEYS` and
+the production `STATE_DB_URL` outside the repository.
 
 Team 3's package loads a `.env` file from the repository root on import,
 which is the HW2 service's. Export every variable above so nothing is picked
@@ -89,10 +96,16 @@ With the fakes and the in-memory state store, which need no credentials or
 database:
 
 ```sh
-export TRACKER_PROVIDER=ospsd_team4_product.fakes:InMemoryIssueProvider
-export CALENDAR_PROVIDER=ospsd_team4_product.fakes:InMemoryCalendarService
-export STORAGE_PROVIDER=ospsd_team4_product.fakes:InMemoryDocumentStorage
+export TRELLO_CONNECTOR=ospsd_team4_product.fakes.connectors:FakeTrelloConnector
+export GOOGLE_CALENDAR_CONNECTOR=ospsd_team4_product.fakes.connectors:FakeGoogleCalendarConnector
+export DROPBOX_CONNECTOR=ospsd_team4_product.fakes.connectors:FakeDropboxConnector
+export TOKEN_ENCRYPTION_KEYS="$(uv run python -c 'from ospsd_team4_product.connections.crypto import new_key_entry; print(new_key_entry(1))')"
 export STATE_DB_URL=memory://
+# Sign-in: placeholders start the service; signing in needs the real Clerk
+# values (docs/evidence/clerk-setup.md).
+export PUBLIC_BASE_URL=http://127.0.0.1:8000
+export CLERK_ISSUER=https://example.clerk.accounts.dev
+export CLERK_CLIENT_ID=placeholder CLERK_CLIENT_SECRET=placeholder
 uv run uvicorn ospsd_team4_product.main:app --port 8000
 ```
 
@@ -104,25 +117,36 @@ docker compose up -d db
 export STATE_DB_URL=postgresql://focus_day:focus_day@localhost:55432/focus_day
 ```
 
-Then, from another shell:
+Then, from another shell, signed in (`$TOKEN` is the access token from
+`POST /auth/token`, which needs the real Clerk values) and with each
+provider connected (open each `authorize_url` and approve):
 
 ```sh
 curl -s localhost:8000/readyz
+curl -s -X POST localhost:8000/v1/connections/trello -H "Authorization: Bearer $TOKEN"
+# {"authorize_url": "https://...", "expires_at": "..."}
+curl -s localhost:8000/v1/connections -H "Authorization: Bearer $TOKEN"
 
 BODY='{"assignee": "tyler", "day": "2026-11-19",
        "busy": [{"start": "2026-11-19T12:00:00-05:00", "end": "2026-11-19T13:00:00-05:00"}]}'
 
 # 1. Propose: returns {"status": "proposed", "plan": {...}} and books nothing.
-curl -s -X POST localhost:8000/v1/focus-day -H 'content-type: application/json' \
+curl -s -X POST localhost:8000/v1/focus-day -H "Authorization: Bearer $TOKEN" \
+    -H 'content-type: application/json' \
   -d "$BODY" | tee proposal.json
 
 # 2. Confirm: the same body plus "confirm": true and the plan from step 1.
 jq -c --argjson body "$BODY" '$body + {confirm: true, approved_plan: .plan}' proposal.json \
-  | curl -s -X POST localhost:8000/v1/focus-day -H 'content-type: application/json' -d @-
+  | curl -s -X POST localhost:8000/v1/focus-day -H "Authorization: Bearer $TOKEN" \
+    -H 'content-type: application/json' -d @-
 ```
 
 (`jq` only copies the plan into the second body; pasting it by hand works
-too.) The proposal runs `validate`, `check_doc`, `list_issues` and `plan`
+too.) Without a needed connection, focus-day, issue-status and progress
+return 409 `reconnect_required` before any provider call
+([ERRORS.md](docs/ERRORS.md#reconnect_required)).
+
+The proposal runs `validate`, `check_doc`, `list_issues` and `plan`
 and marks the other steps `skipped`. The confirm lists all seven steps
 (`validate`, `check_doc`, `list_issues`, `plan`, `create_events`,
 `write_standup_doc`, `save_plan`) as `ok`, and the doc is written to
@@ -143,6 +167,67 @@ the response
 ([DESIGN.md, 4.2](docs/DESIGN.md#replay-not-recompute)). Sending the same
 request again without `replay` once its doc exists returns 412
 `precondition_failed` on `check_doc` and books nothing.
+
+### Reporting progress
+
+After confirming a focus-day plan, the caller can report progress on
+the issues scheduled for that day.
+
+With the in-memory providers and the approved plan from the previous
+example:
+
+```sh
+PROGRESS='{"assignee": "tyler", "day": "2026-11-19",
+           "reports": [
+             {"issue_id": "demo-1", "remaining_percent": 0},
+             {"issue_id": "demo-3", "remaining_percent": 25}
+           ]}'
+
+# 1. Propose: returns the actions without modifying any state.
+curl -s -X POST localhost:8000/v1/progress -H "Authorization: Bearer $TOKEN" \
+  -H 'content-type: application/json' \
+  -d "$PROGRESS" | tee progress-proposal.json
+
+# 2. Confirm: send the same reports and the approved actions.
+jq -c --argjson body "$PROGRESS" \
+  '$body + {confirm: true, actions: .actions}' progress-proposal.json \
+  | curl -s -X POST localhost:8000/v1/progress -H "Authorization: Bearer $TOKEN" \
+      -H 'content-type: application/json' -d @-
+```
+
+A remaining percentage of 0 marks an issue as completed. Its calendar
+block is renamed to `Done: <issue title>` without changing its times,
+and the issue is deleted from the tracker.
+
+Values from 1 to 99 record unfinished work. Issues omitted from the
+report remain unchanged. Reported issues must belong to the saved
+approved plan for the supplied assignee and day.
+
+A proposal performs no writes. Confirmation requires the returned
+actions unchanged; modified, reordered or removed actions are rejected
+with 412 `precondition_failed`.
+
+A successful confirmation returns `status: ok` with all five steps:
+
+- `validate`
+- `log_progress`
+- `mark_blocks_done`
+- `delete_issues`
+- `record_remaining`
+
+Subsequent focus-day plans adjust block durations using the stored
+remaining percentage. For example, 25 percent remaining with a default
+duration of 90 minutes produces a 23-minute block, rounded up.
+
+If a provider fails during confirmation, the response identifies the
+failed step and whether the operation partially succeeded. After
+addressing the failure, the caller can retry the same confirmed request
+without duplicating applied progress entries.
+
+See [DESIGN.md, Report progress](docs/DESIGN.md#report-progress) and
+[ERRORS.md](docs/ERRORS.md#post-v1progress) for the workflow, recovery
+behavior and error mappings.
+
 
 ### Several instances
 
@@ -172,11 +257,12 @@ Or use the terminal interface, `focus-day`, which fills in the request
 from a form, shows the proposed plan on a day timeline, books it when you
 press `b` and retries with `replay` for you: see [tui/README.md](tui/README.md).
 
-With the real providers, set the three real `*_PROVIDER` values,
-`CALENDAR_TOKEN_FILE`, `STATE_DB_URL` and the six credentials instead. This books real
-events on the calendar account the token belongs to; the run recorded in
-[evidence/focus-day-live.md](docs/evidence/focus-day-live.md) shows the
-exact commands.
+Real providers are connected per user once their connectors exist
+(#112 Trello, #113 Google Calendar, #114 Dropbox): set the three real
+`*_CONNECTOR` values and each user connects their own accounts. The run
+recorded in [evidence/focus-day-live.md](docs/evidence/focus-day-live.md)
+predates per-user connections (#111) and used shared developer credentials,
+which the service now refuses.
 
 ## Endpoints
 
@@ -185,6 +271,30 @@ exact commands.
 | `GET /healthz` | Liveness: the process is serving |
 | `GET /readyz` | Readiness: configuration loaded; reports the deployed commit |
 | `POST /v1/focus-day` | The operation: propose a plan, then confirm it to book it; request, response and errors in [DESIGN.md](docs/DESIGN.md) and [ERRORS.md](docs/ERRORS.md) |
+| `POST /v1/progress` | Propose and confirm progress reports, complete issues and record remaining work; see [DESIGN.md](docs/DESIGN.md#report-progress) |
+| `GET /v1/issue-status` | Whether an issue is scheduled, how much is left, and whether its block passed with no report. Read-only; exactly one of `issue_id` and `title`, and an optional `day` ([DESIGN.md](docs/DESIGN.md#issue-status), [ERRORS.md](docs/ERRORS.md#get-v1issue-status)) |
+| `GET /auth/start` | Browser: begins "Continue with Google" through Clerk. Query: `redirect_uri=http://127.0.0.1:<port>/callback`, `state`, `code_challenge`, `code_challenge_method=S256` (the terminal's PKCE). Redirects to Clerk |
+| `GET /auth/callback` | Browser: Clerk's redirect back. Redirects to the terminal's `redirect_uri` with a one-time `code` (60 seconds) and its `state` |
+| `POST /auth/token` | `{code, code_verifier, redirect_uri}` → `{access_token, access_expires_in, refresh_token, refresh_expires_in, user: {id, display_name}}`. Access tokens (`fd_at_…`) last 1 hour |
+| `POST /auth/refresh` | `{refresh_token}` → new tokens, same shape. The refresh token (`fd_rt_…`) rotates on every use; reusing an old one revokes the session. Sessions end after 30 days without a refresh, 90 days at most |
+| `POST /auth/logout`, `POST /auth/logout-all` | `Authorization: Bearer <access token>`. Revoke this session, or every session of the user. 204. Signing out this session is idempotent (for 7 days after the session ends; a sign-in then deletes ended sessions); signing out everywhere needs a valid (unexpired, unrevoked) session, so a revoked token cannot sign the user out elsewhere |
+| `GET /v1/me` | `Authorization: Bearer <access token>` → `{id, display_name}` |
+| `POST /v1/connections/{provider}` | Signed in. Start connecting `trello`, `google_calendar` or `dropbox` → `{authorize_url, expires_at}` (10 minutes). Unknown provider: 404 |
+| `GET /v1/connections/{provider}/callback` | Browser: the provider's redirect back (`code`, `state`). Stores the connection under the user who started it and shows "Connected as <account>"; any problem shows a 400 page and stores nothing ([ERRORS.md](docs/ERRORS.md#connection-errors)) |
+| `GET /v1/connections` | Signed in. For each provider: `{provider, status: connected \| reconnect_required \| not_connected, account_label, scopes, connected_at, settings}`. Never tokens |
+| `DELETE /v1/connections/{provider}` | Signed in. Disconnect: deletes the connection (and, for `trello` or `google_calendar`, the user's saved plans), then revokes it at the provider → 200 `{revoked_at_provider}` (plus `revoke_url` if revoking failed); 204 if there was no connection |
+
+Sign-in errors and the 401 `unauthenticated` response are in
+[ERRORS.md](docs/ERRORS.md#sign-in-errors). `/v1/focus-day`,
+`/v1/progress`, `/v1/issue-status` and the connection endpoints (except the
+browser callback) require a session.
+
+After the focus-day request above, with the fakes:
+
+```sh
+curl -s 'localhost:8000/v1/issue-status?title=design&day=2026-11-19' \
+  -H "Authorization: Bearer $TOKEN"
+```
 
 ## Checks
 
@@ -202,10 +312,19 @@ the planner, every adapter error mapping, propose and confirm (including
 a plan that changed in between), every focus-day failure and replay path
 (including `save_plan`), the startup configuration errors, the
 import boundary (`tests/test_import_boundary.py`) and the post-deploy smoke
-check against the app in process.
+check against the app in process. The sign-in tests (`tests/auth/`) use a
+fake Clerk (a test RSA key, its JWKS and a token endpoint behind
+`httpx.MockTransport`) and run on both the in-memory and the Postgres store.
 
-The state store and multi-instance tests (`tests/test_store.py`,
-`tests/test_multi_instance.py`, and a few in `tests/test_health.py`) also
+Progress tests (`tests/test_progress.py`) cover read-only proposals,
+confirmed actions, input validation, approval mismatches, identical
+retries, partial provider failures, recovery, missing external resources
+and safe failure logging. The focus-day tests also cover scheduling
+adjustments based on stored remaining percentages.
+
+The state store, migration and multi-instance tests (`tests/test_store.py`,
+`tests/test_schema.py`, `tests/test_multi_instance.py`, the Postgres half of `tests/auth/`, and a
+few in `tests/test_health.py`) also
 need a Postgres they can wipe. Without `TEST_STATE_DB_URL` they are
 skipped; CI always runs them. To run them locally, use a separate database
 on the compose server:

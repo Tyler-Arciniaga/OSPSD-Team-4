@@ -23,6 +23,7 @@ def test_get_issue_status_by_title() -> None:
 
     assert asyncio.run(run_lookup()) == {"status": "ambiguous"}
 
+
 @pytest.mark.parametrize(
     ("status", "code"),
     [(404, "no_match"), (422, "invalid_input"), (503, "unavailable")],
