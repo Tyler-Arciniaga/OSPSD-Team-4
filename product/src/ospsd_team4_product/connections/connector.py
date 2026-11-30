@@ -22,6 +22,7 @@ from cloud_storage_api import DocumentStorage
 from issue_tracker_contract.interface import IssueProvider
 
 from ospsd_team4_product.config import ConfigError, resolve_import_path
+from ospsd_team4_product.errors import ProductErrorCode, Step, StepError
 
 Provider = Literal["trello", "google_calendar", "dropbox"]
 PROVIDERS: tuple[Provider, ...] = get_args(Provider)
@@ -73,6 +74,21 @@ class ReconnectRequired(Exception):
     def details(self) -> dict[str, str]:
         """The `details` of the 409 error body (#106, error codes)."""
         return {"provider": self.provider, "reason": self.reason}
+
+
+RECONNECT_MESSAGE = "Connect {provider} again, then retry."
+
+
+def reconnect_step_error(exc: ReconnectRequired, step: Step) -> StepError:
+    """The 409 `reconnect_required` failure of `step`, the same wherever a
+    ReconnectRequired is met (before an operation, or during one)."""
+    return StepError(
+        step,
+        ProductErrorCode.RECONNECT_REQUIRED,
+        RECONNECT_MESSAGE.format(provider=exc.provider),
+        details=exc.details,
+        cause=f"reconnect_required_{exc.reason}",
+    )
 
 
 class ProviderTemporarilyUnavailable(Exception):

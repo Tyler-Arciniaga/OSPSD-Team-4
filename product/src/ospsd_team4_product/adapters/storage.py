@@ -24,6 +24,7 @@ The error mapping is documented in product/docs/ERRORS.md ("check_doc
 """
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Final
 
@@ -42,6 +43,10 @@ from cloud_storage_api import (
 )
 from issue_tracker_contract.errors import ErrorCode
 
+from ospsd_team4_product.connections.connector import (
+    ReconnectRequired,
+    reconnect_step_error,
+)
 from ospsd_team4_product.errors import Step, StepError
 
 logger = logging.getLogger(__name__)
@@ -152,8 +157,24 @@ def translate(exc: Exception, step: Step = STEP) -> StepError:
 
 
 class StorageAdapter:
-    def __init__(self, storage: DocumentStorage) -> None:
+    """`on_reconnect_required` is called with a ReconnectRequired the storage
+    raised during a call (the provider rejected the user's token, #114),
+    before the 409 `reconnect_required` failure is raised, so the caller can
+    mark the connection. A failure of its own must not replace the 409:
+    handle it inside the callback."""
+
+    def __init__(
+        self,
+        storage: DocumentStorage,
+        on_reconnect_required: Callable[[ReconnectRequired], None] | None = None,
+    ) -> None:
         self._storage = storage
+        self._on_reconnect_required = on_reconnect_required
+
+    def _reconnect_failure(self, exc: ReconnectRequired, step: Step) -> StepError:
+        if self._on_reconnect_required is not None:
+            self._on_reconnect_required(exc)
+        return reconnect_step_error(exc, step)
 
     def check_doc_absent(self, path: str) -> None:
         """Raise StepError (412 on `check_doc`) if a file exists at `path`."""
@@ -161,6 +182,8 @@ class StorageAdapter:
             self._storage.get_metadata(path)
         except NotFoundError:
             return
+        except ReconnectRequired as exc:
+            raise self._reconnect_failure(exc, CHECK_DOC_STEP) from None
         except Exception as exc:  # noqa: BLE001  (every failure is translated)
             raise translate(exc, CHECK_DOC_STEP) from None
         raise doc_exists_already()
@@ -169,8 +192,8 @@ class StorageAdapter:
         """Create or replace the file at `path` (an already validated path)."""
         try:
             info = self._upsert(path, content)
-        except StepError:
-            raise
+        except ReconnectRequired as exc:
+            raise self._reconnect_failure(exc, STEP) from None
         except Exception as exc:  # noqa: BLE001  (every failure is translated)
             raise translate(exc) from None
         return StoredDoc(path=info.path, id=info.id)

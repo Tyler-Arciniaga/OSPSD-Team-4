@@ -15,6 +15,7 @@ from cloud_storage_api import (
 from issue_tracker_contract.errors import ErrorCode
 
 from ospsd_team4_product.adapters.storage import StorageAdapter, StoredDoc
+from ospsd_team4_product.connections.connector import ReconnectRequired
 from ospsd_team4_product.errors import StepError
 from ospsd_team4_product.fakes import InMemoryDocumentStorage
 
@@ -240,3 +241,43 @@ def test_check_failures_are_reads_that_applied_nothing(
     assert SECRET not in raised.value.message
     assert raised.value.__cause__ is None
 
+
+# A provider rejected the user's token during a call (#114)
+
+
+@pytest.mark.parametrize(
+    ("operation", "step"),
+    [("get_metadata", "check_doc"), ("replace", "write_standup_doc")],
+)
+def test_reconnect_required_is_a_409_and_is_reported_to_the_caller(
+    operation: str, step: str
+) -> None:
+    storage = InMemoryDocumentStorage()
+    seen: list[ReconnectRequired] = []
+    adapter = StorageAdapter(storage, on_reconnect_required=seen.append)
+    storage.failures.fail(operation, ReconnectRequired("dropbox", "revoked"))
+
+    with pytest.raises(StepError) as raised:
+        if step == "check_doc":
+            adapter.check_doc_absent(PATH)
+        else:
+            adapter.write_doc(PATH, b"new")
+
+    error = raised.value
+    assert error.step == step
+    assert error.code == "reconnect_required" and error.status == 409
+    assert error.details == {"provider": "dropbox", "reason": "revoked"}
+    assert error.cause == "reconnect_required_revoked"
+    assert error.retryable is False and error.may_have_applied is False
+    assert [(e.provider, e.reason) for e in seen] == [("dropbox", "revoked")]
+
+
+def test_reconnect_required_from_create_is_also_a_409() -> None:
+    storage = InMemoryDocumentStorage()
+    storage.failures.fail("create", ReconnectRequired("dropbox", "expired"))
+
+    with pytest.raises(StepError) as raised:
+        StorageAdapter(storage).write_doc(PATH, b"new")
+
+    assert raised.value.code == "reconnect_required"
+    assert raised.value.details == {"provider": "dropbox", "reason": "expired"}

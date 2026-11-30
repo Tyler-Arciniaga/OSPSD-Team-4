@@ -85,6 +85,7 @@ from ospsd_team4_product.connections.connector import (
     ReconnectRequired,
     connector_paths_from_env,
     load_connectors,
+    reconnect_step_error,
 )
 from ospsd_team4_product.connections.crypto import load_cipher
 from ospsd_team4_product.connections.flow import ConnectFlow
@@ -93,7 +94,7 @@ from ospsd_team4_product.connections.service import (
     ConnectionService,
     RepositoryConnectionService,
 )
-from ospsd_team4_product.errors import ProductErrorCode, Step, StepError
+from ospsd_team4_product.errors import Step, StepError
 from ospsd_team4_product.factories import (
     build_auth_store,
     build_connection_repository,
@@ -165,7 +166,6 @@ FOCUS_DAY_NEEDS: frozenset[Provider] = frozenset(
 ISSUE_STATUS_NEEDS: frozenset[Provider] = frozenset({"trello"})
 PROGRESS_NEEDS: frozenset[Provider] = frozenset({"trello", "google_calendar"})
 
-RECONNECT_MESSAGE = "Connect {provider} again, then retry."
 REFRESH_UNAVAILABLE = "{provider} is unavailable. Try again later."
 CONNECTIONS_UNAVAILABLE = "Your connections could not be read. Try again later."
 ME_PATH = "/v1/me"
@@ -367,13 +367,7 @@ def _connection_error(
     """A needed connection is unusable: 409 `reconnect_required`, or a
     retryable `provider_error` if refreshing it failed transiently."""
     if isinstance(exc, ReconnectRequired):
-        return StepError(
-            step,
-            ProductErrorCode.RECONNECT_REQUIRED,
-            RECONNECT_MESSAGE.format(provider=exc.provider),
-            details=exc.details,
-            cause=f"reconnect_required_{exc.reason}",
-        )
+        return reconnect_step_error(exc, step)
     return StepError(
         step,
         ErrorCode.PROVIDER_ERROR,
@@ -404,6 +398,27 @@ def _providers(
         ) from None
 
 
+def _mark_reconnect_required(
+    request: Request, user_id: uuid.UUID, exc: ReconnectRequired
+) -> None:
+    """A provider rejected the user's token during an operation: mark the
+    connection, so the next request fails fast with 409. A failure to mark
+    it is logged and never replaces the 409 the caller is about to get."""
+    connections: ConnectionService = request.app.state.connections
+    try:
+        connections.mark_reconnect_required(user_id, exc.provider)
+    except StoreError as store_error:
+        logger.error(
+            json.dumps(
+                {
+                    "event": "mark_reconnect_required_failed",
+                    "provider": exc.provider,
+                    "cause": store_error.cause or "store_error",
+                }
+            )
+        )
+
+
 @app.post(
     "/v1/focus-day",
     response_model=FocusDayProposal | FocusDayResponse,
@@ -428,7 +443,12 @@ def focus_day(
         operation = FocusDay(
             tracker=tracker,
             calendar=CalendarAdapter(providers.calendar),
-            storage=StorageAdapter(providers.storage),
+            storage=StorageAdapter(
+                providers.storage,
+                on_reconnect_required=lambda exc: _mark_reconnect_required(
+                    request, user.id, exc
+                ),
+            ),
             store=state.store,
             config=state.config,
             user_id=user.id,

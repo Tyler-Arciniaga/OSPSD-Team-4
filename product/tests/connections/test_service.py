@@ -344,3 +344,32 @@ def test_reconnecting_the_same_account_keeps_its_settings(world: World) -> None:
     assert kept is not None and kept.settings == {"list_id": "L1"}
     assert switched is not None and switched.settings == {}
 
+
+def test_mark_reconnect_required_drops_the_tokens_and_logs_no_token(
+    world: World, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A provider rejected the token during an operation (#114)."""
+    caplog.set_level(logging.INFO)
+    record = world.connect(ALICE, "dropbox", "alice-dropbox")
+    world.connect(BOB, "dropbox", "bob-dropbox")
+    assert record.tokens is not None
+    access = record.tokens.access_token
+
+    world.service.mark_reconnect_required(ALICE, "dropbox")
+
+    marked = world.repository.get(ALICE, "dropbox")
+    assert marked is not None
+    assert marked.status == "reconnect_required" and marked.tokens is None
+    assert world.service.status(ALICE)["dropbox"] == "reconnect_required"
+    assert world.service.status(BOB)["dropbox"] == "connected"
+    with pytest.raises(ReconnectRequired) as raised:
+        world.service.providers_for(ALICE, {"dropbox"})
+    assert raised.value.reason == "revoked"
+    assert "security event: dropbox rejected the access token" in caplog.text
+    assert access not in caplog.text
+
+
+def test_mark_reconnect_required_does_not_create_a_connection(world: World) -> None:
+    world.service.mark_reconnect_required(ALICE, "dropbox")
+
+    assert world.repository.get(ALICE, "dropbox") is None
