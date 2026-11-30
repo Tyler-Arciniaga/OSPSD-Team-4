@@ -4,7 +4,7 @@ from datetime import date
 
 import pytest
 
-from ospsd_team4_product.doc import doc_path, render_doc
+from ospsd_team4_product.doc import doc_path, render_doc, validate_assignee
 from ospsd_team4_product.fakes.storage import check_path
 from ospsd_team4_product.planner import Block, Plan, PlanInputError, Unscheduled
 
@@ -25,9 +25,9 @@ PLAN = Plan(
 )
 
 
-def test_doc_path_is_flat() -> None:
-    assert doc_path(DAY, "tyler") == "/standups/2026-11-18-tyler.md"
-    assert doc_path(DAY, "a.b_c-1") == "/standups/2026-11-18-a.b_c-1.md"
+def test_doc_path_is_at_the_root_and_does_not_name_the_assignee() -> None:
+    assert doc_path(DAY) == "/standup-2026-11-18.md"
+    check_path(doc_path(DAY))
 
 
 @pytest.mark.parametrize(
@@ -36,14 +36,14 @@ def test_doc_path_is_flat() -> None:
 )
 def test_bad_assignee_is_rejected(assignee: str) -> None:
     with pytest.raises(PlanInputError) as error:
-        doc_path(DAY, assignee)
+        validate_assignee(assignee)
 
     assert error.value.field == "assignee"
 
 
 @pytest.mark.parametrize("assignee", ["tyler", "...", "a.b", "-", "_", "x" * 64])
-def test_every_accepted_assignee_gives_a_valid_storage_path(assignee: str) -> None:
-    check_path(doc_path(DAY, assignee))
+def test_accepted_assignees(assignee: str) -> None:
+    assert validate_assignee(assignee) == assignee
 
 
 def test_render_doc() -> None:

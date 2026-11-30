@@ -16,12 +16,13 @@ def storage() -> InMemoryDocumentStorage:
     return InMemoryDocumentStorage(folders=("/a/b", "/s/day", "/t"))
 
 
-def test_starts_with_the_standups_folder_only() -> None:
+def test_starts_empty_and_creates_at_the_root() -> None:
     storage = InMemoryDocumentStorage()
 
-    assert storage.folders == {"/standups"}
-    assert storage.list_files("/standups") == []
-    storage.create("/standups/2026-11-18-tyler.md", b"x")
+    assert storage.folders == set()
+    assert storage.list_files("/") == []
+    storage.create("/standup-2026-11-18.md", b"x")
+    assert [f.path for f in storage.list_files("/")] == ["/standup-2026-11-18.md"]
 
 
 def test_create_in_a_missing_folder_is_not_found_and_changes_nothing() -> None:
@@ -33,7 +34,7 @@ def test_create_in_a_missing_folder_is_not_found_and_changes_nothing() -> None:
         storage.create("/standups/2026-11-18/doc.md", b"x")
 
     assert storage.files == {}
-    assert storage.folders == {"/standups"}
+    assert storage.folders == set()
 
 
 def test_make_parents_creates_missing_folders() -> None:

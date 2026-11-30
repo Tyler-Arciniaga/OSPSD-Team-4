@@ -18,7 +18,7 @@ from ospsd_team4_product.adapters.storage import StorageAdapter, StoredDoc
 from ospsd_team4_product.errors import StepError
 from ospsd_team4_product.fakes import InMemoryDocumentStorage
 
-PATH = "/standups/2026-11-18-tyler.md"
+PATH = "/standup-2026-11-18.md"
 SECRET = "Dropbox said /secret/path token=abc"
 
 
@@ -158,30 +158,19 @@ def test_errors_are_mapped_without_leaking_messages(
     assert raised.value.__cause__ is None
 
 
-def test_missing_doc_folder_is_a_configuration_failure() -> None:
-    storage = InMemoryDocumentStorage(folders=())
-
-    with pytest.raises(StepError) as raised:
-        StorageAdapter(storage).write_doc(PATH, b"new")
-
-    assert raised.value.step == "write_standup_doc"
-    assert raised.value.code == ErrorCode.SERVICE_NOT_CONFIGURED
-    assert raised.value.status == 503
-    assert raised.value.retryable is False
-    assert raised.value.may_have_applied is False
-    assert storage.files == {}
-    assert calls(storage) == {"replace": 1, "create": 1}
-
-
-def test_not_found_from_create_is_reported_without_leaking(
+def test_not_found_from_create_is_an_ordinary_not_found_without_leaking(
     storage: InMemoryDocumentStorage,
 ) -> None:
+    """There is no "folder missing" failure (#114): the doc is at the root,
+    which always exists, so this is mapped like any other storage failure."""
     storage.failures.fail("create", NotFoundError(SECRET))
 
     with pytest.raises(StepError) as raised:
         StorageAdapter(storage).write_doc(PATH, b"new")
 
-    assert raised.value.code == ErrorCode.SERVICE_NOT_CONFIGURED
+    assert raised.value.code == ErrorCode.NOT_FOUND
+    assert raised.value.cause == "storage_not_found"
+    assert raised.value.retryable is False
     assert SECRET not in raised.value.message
     assert raised.value.__cause__ is None
 
@@ -206,11 +195,6 @@ def test_absent_doc_passes_the_check(storage: InMemoryDocumentStorage) -> None:
     StorageAdapter(storage).check_doc_absent(PATH)
 
     assert storage.failures.calls("get_metadata") == 1
-
-
-def test_missing_doc_folder_passes_the_check() -> None:
-    """The folder is reported later, by write_standup_doc (503)."""
-    StorageAdapter(InMemoryDocumentStorage(folders=())).check_doc_absent(PATH)
 
 
 def test_existing_doc_fails_the_check(storage: InMemoryDocumentStorage) -> None:
@@ -255,3 +239,4 @@ def test_check_failures_are_reads_that_applied_nothing(
     assert raised.value.may_have_applied is False
     assert SECRET not in raised.value.message
     assert raised.value.__cause__ is None
+

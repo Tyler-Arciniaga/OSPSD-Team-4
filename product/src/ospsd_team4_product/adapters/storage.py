@@ -8,10 +8,9 @@ written as:
 3. `NotFoundError`: `create`.
 4. `ConflictError` from that `create` (someone created it in between):
    `replace` once more.
-5. `NotFoundError` from that `create`: the doc folder does not exist. The
-   contract does not promise that `create` makes missing parent folders, so
-   the folder is created once at setup, and its absence is reported as
-   `service_not_configured` (an operator has to create it).
+5. `NotFoundError` from that `create`: reported like any other failure
+   (`not_found`). The doc is at the root of the user's own storage (#114),
+   which always exists, so there is no folder to be missing.
 
 Anything else fails the step. The same plan always gives the same bytes, so
 repeating the whole write is safe: a provider failure whose outcome is
@@ -111,15 +110,6 @@ _MAPPING: tuple[tuple[type[StorageError], ErrorCode, str, bool, bool], ...] = (
 )
 
 
-def folder_missing() -> StepError:
-    return StepError(
-        STEP,
-        ErrorCode.SERVICE_NOT_CONFIGURED,
-        "The standup doc folder does not exist; an operator must create it",
-        cause="storage_doc_folder_missing",
-    )
-
-
 @dataclass(frozen=True)
 class StoredDoc:
     path: str
@@ -199,5 +189,3 @@ class StorageAdapter:
             return self._storage.create(path, content)
         except ConflictError:
             return replace()
-        except NotFoundError:
-            raise folder_missing() from None

@@ -48,7 +48,7 @@ def test_providers_for_returns_each_users_own_accounts(world: World) -> None:
             end=(START + timedelta(hours=1)).isoformat(),
         )
     )
-    bob.storage.create("/standups/bob.md", b"bob")
+    bob.storage.create("/bob.md", b"bob")
 
     alice = world.service.providers_for(ALICE, ALL)
     assert card.id not in {issue.id for issue in alice.tracker.list_issues(limit=50)}
@@ -56,7 +56,7 @@ def test_providers_for_returns_each_users_own_accounts(world: World) -> None:
     calendars = world.fakes.google_calendar.server.accounts
     assert event.id in calendars["bob-google_calendar"].resource.events
     assert calendars["alice-google_calendar"].resource.events == {}
-    assert [f.path for f in alice.storage.list_files("/standups")] == []
+    assert [f.path for f in alice.storage.list_files("/")] == []
     assert alice.tracker is not bob.tracker
 
 
@@ -343,3 +343,4 @@ def test_reconnecting_the_same_account_keeps_its_settings(world: World) -> None:
 
     assert kept is not None and kept.settings == {"list_id": "L1"}
     assert switched is not None and switched.settings == {}
+
