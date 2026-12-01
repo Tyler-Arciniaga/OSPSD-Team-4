@@ -2,8 +2,9 @@
 
 Checks the shared storage contract operations the product relies on, and
 answers the open question from the brief: does `create` make missing parent
-folders? The standup doc lives at /standups/<day>/<assignee>.md, so if it
-does not, the product must fall back to a flat path.
+folders? The standup doc lives at /standup-<day>.md, in the root of the
+user's own App Folder, so it needs no parent folder; this still records
+whether `create` makes them.
 
 Usage, from product/, with the Dropbox test account's credentials exported
 in the shell (never in a file in the repo):
@@ -37,13 +38,14 @@ from cloud_storage_api import (
 
 from ospsd_team4_product.adapters.storage import StorageAdapter
 from ospsd_team4_product.config import (
-    STORAGE_PROVIDER,
     ConfigError,
     resolve_import_path,
 )
 from ospsd_team4_product.errors import StepError
 
 DEFAULT_PROVIDER = "dropbox_client_impl:DropboxDocumentStorage"
+# This script's own variable: the service no longer reads it (#111).
+STORAGE_PROVIDER = "STORAGE_PROVIDER"
 
 
 @dataclass

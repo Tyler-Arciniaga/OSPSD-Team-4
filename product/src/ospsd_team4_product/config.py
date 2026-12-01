@@ -1,9 +1,15 @@
 """Startup configuration.
 
-Each provider is chosen by an import path of the form `module:attr`, naming a
-callable that returns the implementation (a class or a factory function).
-Resolving the paths happens here, through importlib, so no module in this
-package imports a provider package by name.
+Providers are no longer configured here: each user connects their own
+(#111), and each provider's connector is chosen by an import path of the
+form `module:attr` (TRELLO_CONNECTOR, GOOGLE_CALENDAR_CONNECTOR,
+DROPBOX_CONNECTOR, read in connections/connector.py). Resolving import paths
+happens here, through importlib, so no module in this package imports a
+provider package by name.
+
+Startup refuses any of the old shared developer credentials
+(SHARED_CREDENTIAL_VARIABLES) and the old provider variables
+(LEGACY_PROVIDER_VARIABLES), so no request can fall back to one account.
 
 A failure raises ConfigError naming the variable concerned. Messages never
 include a variable's value, so they are safe to print in deployment logs,
@@ -11,21 +17,44 @@ following the HW2 service's rule (app/config.py).
 """
 
 import importlib
-import inspect
 import os
 import re
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import time
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-TRACKER_PROVIDER = "TRACKER_PROVIDER"
-CALENDAR_PROVIDER = "CALENDAR_PROVIDER"
-STORAGE_PROVIDER = "STORAGE_PROVIDER"
-CALENDAR_TOKEN_FILE = "CALENDAR_TOKEN_FILE"
+# One developer's provider credentials (before #111). Any of them set
+# stops startup: every provider call uses the calling user's own connection.
+SHARED_CREDENTIAL_VARIABLES = (
+    "TRELLO_TOKEN",
+    "TRELLO_LIST_ID",
+    "CALENDAR_TOKEN_FILE",
+    "DROPBOX_REFRESH_TOKEN",
+)
+# Replaced by the *_CONNECTOR variables (#111).
+LEGACY_PROVIDER_VARIABLES = (
+    "TRACKER_PROVIDER",
+    "CALENDAR_PROVIDER",
+    "STORAGE_PROVIDER",
+)
 DEFAULT_WORKING_WINDOW = "DEFAULT_WORKING_WINDOW"
 DEFAULT_MINUTES = "DEFAULT_MINUTES"
 DEFAULT_TIMEZONE = "DEFAULT_TIMEZONE"
+STATE_DB_URL = "STATE_DB_URL"
+ENVIRONMENT = "ENVIRONMENT"
+
+# ENVIRONMENT values. Production (the default) serves no interactive API
+# docs (`/docs`, `/redoc`, `/openapi.json`).
+PRODUCTION = "production"
+DEVELOPMENT = "development"
+ENVIRONMENTS = (PRODUCTION, DEVELOPMENT)
+
+# STATE_DB_URL value that selects the in-memory store (fakes/state.py): one
+# process only, for tests and the disposable environment.
+MEMORY_STORE_URL = "memory://"
+POSTGRES_SCHEMES = ("postgresql", "postgres")
 
 # Used when the matching variable is unset or empty.
 FALLBACK_WORKING_WINDOW = "09:00-17:00"
@@ -34,10 +63,6 @@ FALLBACK_TIMEZONE = "America/New_York"
 
 # Longest focus block a caller or the configuration may ask for: one day.
 MAX_MINUTES = 24 * 60
-
-# A calendar factory that takes this keyword argument is given the value of
-# CALENDAR_TOKEN_FILE (Team 5's create_calendar_service does).
-TOKEN_FILE_PARAMETER = "token_file"
 
 _IDENTIFIER = r"[A-Za-z_][A-Za-z0-9_]*"
 _IMPORT_PATH = re.compile(
@@ -63,16 +88,13 @@ class WorkingWindow:
 
 @dataclass(frozen=True)
 class ProductConfig:
-    tracker_factory: Callable[..., object]
-    calendar_factory: Callable[..., object]
-    storage_factory: Callable[..., object]
-
-    # Set only when the calendar factory takes `token_file`.
-    calendar_token_file: str | None
-
     default_working_window: WorkingWindow
     default_minutes: int
     default_timezone: str
+
+    # A postgresql:// URL, or MEMORY_STORE_URL. It holds the database
+    # password, so it is left out of repr() and never logged.
+    state_db_url: str = field(repr=False)
 
 
 def resolve_import_path(
@@ -101,30 +123,6 @@ def resolve_import_path(
     if not callable(target):
         raise ConfigError(f"{variable} must name a callable")
     return target
-
-
-def takes_token_file(factory: Callable[..., object]) -> bool:
-    """Whether the factory accepts a `token_file` keyword argument."""
-    try:
-        parameters = inspect.signature(factory).parameters
-    except TypeError, ValueError:
-        return False
-    parameter = parameters.get(TOKEN_FILE_PARAMETER)
-    return parameter is not None and parameter.kind in (
-        inspect.Parameter.KEYWORD_ONLY,
-        inspect.Parameter.POSITIONAL_OR_KEYWORD,
-    )
-
-
-def _token_file(environ: Mapping[str, str]) -> str:
-    value = environ.get(CALENDAR_TOKEN_FILE)
-    if not value:
-        raise ConfigError(f"Missing required configuration: {CALENDAR_TOKEN_FILE}")
-    if not os.path.isabs(value):
-        raise ConfigError(f"{CALENDAR_TOKEN_FILE} must be an absolute path")
-    if not os.path.isfile(value) or not os.access(value, os.R_OK):
-        raise ConfigError(f"{CALENDAR_TOKEN_FILE} does not name a readable file")
-    return value
 
 
 def parse_working_window(value: str) -> WorkingWindow:
@@ -175,18 +173,62 @@ def _timezone(environ: Mapping[str, str]) -> str:
     return value
 
 
+def _state_db_url(environ: Mapping[str, str]) -> str:
+    value = environ.get(STATE_DB_URL)
+    if not value:
+        raise ConfigError(f"Missing required configuration: {STATE_DB_URL}")
+    if value == MEMORY_STORE_URL:
+        return value
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        parts = None
+    if parts is None or parts.scheme not in POSTGRES_SCHEMES or not parts.netloc:
+        raise ConfigError(
+            f"{STATE_DB_URL} must be a postgresql:// URL"
+            f" (or {MEMORY_STORE_URL} for the in-memory store)"
+        )
+    return value
+
+
+def check_no_shared_credentials(environ: Mapping[str, str]) -> None:
+    """Raise ConfigError naming the first old shared credential or provider
+    variable that is set (never its value)."""
+    for variable in SHARED_CREDENTIAL_VARIABLES:
+        if environ.get(variable):
+            raise ConfigError(
+                f"{variable} is set, but providers are connected per user"
+                " (POST /v1/connections/{provider}); remove it"
+            )
+    for variable in LEGACY_PROVIDER_VARIABLES:
+        if environ.get(variable):
+            raise ConfigError(
+                f"{variable} is no longer used; set the *_CONNECTOR variables"
+                " instead and remove it"
+            )
+
+
+def docs_enabled(environ: Mapping[str, str] = os.environ) -> bool:
+    """Whether to serve the interactive API docs: only when ENVIRONMENT is
+    exactly `development`. Read when the app is created; anything else
+    (including an invalid value, which startup then rejects) means none."""
+    return environ.get(ENVIRONMENT, "").strip() == DEVELOPMENT
+
+
+def load_environment(environ: Mapping[str, str] = os.environ) -> str:
+    """ENVIRONMENT, `production` when unset; raises ConfigError otherwise."""
+    value = environ.get(ENVIRONMENT, "").strip() or PRODUCTION
+    if value not in ENVIRONMENTS:
+        raise ConfigError(f"{ENVIRONMENT} must be {PRODUCTION} or {DEVELOPMENT}")
+    return value
+
+
 def load_config(environ: Mapping[str, str] = os.environ) -> ProductConfig:
     """Return the validated configuration, or raise ConfigError."""
-    tracker_factory = resolve_import_path(TRACKER_PROVIDER, environ)
-    calendar_factory = resolve_import_path(CALENDAR_PROVIDER, environ)
-    storage_factory = resolve_import_path(STORAGE_PROVIDER, environ)
-    token_file = _token_file(environ) if takes_token_file(calendar_factory) else None
+    check_no_shared_credentials(environ)
     return ProductConfig(
-        tracker_factory=tracker_factory,
-        calendar_factory=calendar_factory,
-        storage_factory=storage_factory,
-        calendar_token_file=token_file,
         default_working_window=_working_window(environ),
         default_minutes=_minutes(environ),
         default_timezone=_timezone(environ),
+        state_db_url=_state_db_url(environ),
     )

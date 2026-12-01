@@ -1,29 +1,30 @@
 """Post-deployment smoke check for the product service.
 
 Run by the product release workflow (.github/workflows/release-product.yml)
-after a deploy. It needs no credentials: the service holds them.
+after a deploy.
 
 1. Waits for /healthz, then for /readyz to be ready and report the commit.
-2. Calls POST /v1/focus-day, depending on the target:
+2. Sends signed-out requests to the user endpoints, which must each answer
+   401 `unauthenticated` before any provider is called: POST /v1/focus-day,
+   GET /v1/connections and GET /v1/me.
+3. If SMOKE_ACCESS_TOKEN holds a smoke user's access token (read from the
+   environment, never printed), also checks, signed in, that GET /v1/me
+   answers 200, that a focus-day proposal is accepted (200, or 409
+   `reconnect_required` while the smoke user has connected nothing), and that
+   a request that names a user (`user_id`) is refused with 422 `invalid_input`:
+   the acting user comes only from the session.
+   Without it, step 3 is skipped. How a live token is provisioned is #119's.
 
-   - `fakes` (the disposable service, which runs the in-memory providers):
-     a full run must create one event per block and write the doc; a replay
-     of that response must keep every event and skip `list_issues` and
-     `plan`.
-   - `live` (production, real providers): the day is fully booked, so the
-     plan has no blocks and no calendar event is created. The run still
-     reads the real tracker and writes the real doc, at the same path every
-     time (/standups/2000-01-03/release-smoke.md), so repeated releases
-     overwrite one file instead of adding more. The calendar is not
-     exercised: the service has no way to remove an event it creates.
+Every focus-day run belongs to the signed-in user (#109) and uses that
+user's own connected accounts. A release has no connected accounts of its
+own, so the full propose, confirm and replay flow is checked in process
+instead (tests/test_focus_day.py) and by hand after a release
+(docs/DEPLOYMENT.md).
 
-   Both targets also send an invalid request, which must fail the `plan`
-   step with 422 before any provider is called.
+It prints statuses and error codes only, and appends a summary to
+$GITHUB_STEP_SUMMARY when it is set.
 
-It prints step statuses and counts only, never issue titles or provider
-text, and appends a summary to $GITHUB_STEP_SUMMARY when it is set.
-
-Usage: uv run python scripts/smoke_check.py --url <base-url> --commit <sha> --mode fakes|live
+Usage: uv run python scripts/smoke_check.py --url <base-url> --commit <sha>
 Exit status: 0 if every check passed, 1 otherwise.
 """
 
@@ -40,19 +41,14 @@ READY_TIMEOUT_SECONDS = 300.0
 READY_POLL_SECONDS = 10.0
 REQUEST_TIMEOUT_SECONDS = 60.0
 
-SMOKE_ASSIGNEE = "release-smoke"
-FAKES_REQUEST: dict[str, Any] = {"assignee": SMOKE_ASSIGNEE, "day": "2026-11-18"}
-# 2000-01-03 is a Monday; the busy interval covers the whole working window.
-LIVE_REQUEST: dict[str, Any] = {
-    "assignee": SMOKE_ASSIGNEE,
-    "day": "2000-01-03",
-    "timezone": "America/New_York",
-    "working_window": {"start": "09:00", "end": "17:00"},
-    "busy": [
-        {"start": "2000-01-03T09:00:00-05:00", "end": "2000-01-03T17:00:00-05:00"}
-    ],
-}
-INVALID_REQUEST: dict[str, Any] = {"assignee": "../smoke", "day": "2026-11-18"}
+TOKEN_VARIABLE = "SMOKE_ACCESS_TOKEN"
+FOCUS_DAY_REQUEST: dict[str, Any] = {"day": "2026-11-18"}
+# (method, path, JSON body or None): each must refuse a signed-out caller.
+SIGNED_OUT_CHECKS: tuple[tuple[str, str, dict[str, Any] | None], ...] = (
+    ("POST", "/v1/focus-day", FOCUS_DAY_REQUEST),
+    ("GET", "/v1/connections", None),
+    ("GET", "/v1/me", None),
+)
 
 
 class Client(Protocol):
@@ -60,8 +56,10 @@ class Client(Protocol):
     a FastAPI TestClient in tests. Responses need `status_code` and `json()`.
     """
 
-    def get(self, url: str) -> Any: ...
-    def post(self, url: str, *, json: Any) -> Any: ...
+    def get(self, url: str, *, headers: dict[str, str] | None = None) -> Any: ...
+    def post(
+        self, url: str, *, json: Any, headers: dict[str, str] | None = None
+    ) -> Any: ...
 
 
 class SmokeError(Exception):
@@ -98,85 +96,75 @@ def wait_until_ready(
         sleep(poll)
 
 
-def _post(client: Client, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
-    response = client.post("/v1/focus-day", json=body)
+def check_signed_out(
+    client: Client, method: str, path: str, body: dict[str, Any] | None
+) -> str:
+    """A signed-out request must get 401 with the `unauthenticated` code."""
+    response = client.post(path, json=body) if method == "POST" else client.get(path)
+    what = f"signed-out {method} {path}"
     try:
         payload = response.json()
     except ValueError:
-        raise SmokeError(f"HTTP {response.status_code} with a non-JSON body") from None
-    if not isinstance(payload, dict):
-        raise SmokeError(f"HTTP {response.status_code} with a non-object body")
-    return response.status_code, payload
-
-
-def _steps(body: dict[str, Any]) -> dict[str, str]:
-    return {step["name"]: step["status"] for step in body.get("steps", [])}
-
-
-def _expect_ok(status: int, body: dict[str, Any], what: str) -> None:
-    if status != 200 or body.get("status") != "ok":
-        error = body.get("error") or {}
         raise SmokeError(
-            f"{what}: HTTP {status}, status {body.get('status')!r}, "
-            f"failed step {body.get('failed_step')!r}, code {error.get('code')!r}"
+            f"{what}: HTTP {response.status_code} with a non-JSON body"
+        ) from None
+    error = payload.get("error") if isinstance(payload, dict) else None
+    code = error.get("code") if isinstance(error, dict) else None
+    if response.status_code != 401 or code != "unauthenticated":
+        raise SmokeError(f"{what}: HTTP {response.status_code}, code {code!r}")
+    return f"{what}: 401 unauthenticated"
+
+
+def _error_code(payload: Any) -> object:
+    error = payload.get("error") if isinstance(payload, dict) else None
+    return error.get("code") if isinstance(error, dict) else None
+
+
+def check_signed_in(client: Client, access_token: str) -> list[str]:
+    """What a smoke user's session may do: read /v1/me, propose a focus day,
+    and not name a user. Nothing is booked or written."""
+    headers = {"Authorization": f"Bearer {access_token}"}
+    lines = []
+
+    me = client.get("/v1/me", headers=headers)
+    if me.status_code != 200:
+        raise SmokeError(f"signed-in GET /v1/me: HTTP {me.status_code}")
+    lines.append("signed-in GET /v1/me: 200")
+
+    proposal = client.post("/v1/focus-day", json=FOCUS_DAY_REQUEST, headers=headers)
+    code = _error_code(proposal.json())
+    if proposal.status_code == 200:
+        lines.append("signed-in POST /v1/focus-day: 200")
+    elif proposal.status_code == 409 and code == "reconnect_required":
+        lines.append("signed-in POST /v1/focus-day: 409 reconnect_required")
+    else:
+        raise SmokeError(
+            f"signed-in POST /v1/focus-day: HTTP {proposal.status_code}, code {code!r}"
         )
 
-
-def check_fakes(client: Client) -> list[str]:
-    status, first = _post(client, FAKES_REQUEST)
-    _expect_ok(status, first, "first run")
-    blocks = first["plan"]["blocks"]
-    if not blocks or len(first["created"]) != len(blocks):
+    named = client.post(
+        "/v1/focus-day",
+        json=FOCUS_DAY_REQUEST | {"user_id": "someone-else"},
+        headers=headers,
+    )
+    code = _error_code(named.json())
+    if named.status_code != 422 or code != "invalid_input":
         raise SmokeError(
-            f"first run: {len(blocks)} blocks but {len(first['created'])} events"
+            f"signed-in POST /v1/focus-day naming a user: HTTP {named.status_code},"
+            f" code {code!r}"
         )
-    if first["doc"]["path"] != f"/standups/2026-11-18/{SMOKE_ASSIGNEE}.md":
-        raise SmokeError("first run: the doc was written to an unexpected path")
-
-    replay = FAKES_REQUEST | {
-        "replay": {"plan": first["plan"], "created": first["created"]}
-    }
-    status, second = _post(client, replay)
-    _expect_ok(status, second, "replay")
-    if second["created"] != first["created"]:
-        raise SmokeError("replay: the events changed")
-    if _steps(second).get("list_issues") != "skipped":
-        raise SmokeError("replay: list_issues was not skipped")
-    return [
-        f"first run: ok, {len(blocks)} blocks, {len(first['created'])} events, doc written",
-        "replay: ok, every event kept, list_issues and plan skipped",
-    ]
+    lines.append("signed-in POST /v1/focus-day naming a user: 422 invalid_input")
+    return lines
 
 
-def check_live(client: Client) -> list[str]:
-    status, body = _post(client, LIVE_REQUEST)
-    _expect_ok(status, body, "booked day")
-    if body["plan"]["blocks"] or body["created"]:
-        raise SmokeError("booked day: a block or event was created")
-    if body["doc"]["path"] != f"/standups/2000-01-03/{SMOKE_ASSIGNEE}.md":
-        raise SmokeError("booked day: the doc was written to an unexpected path")
-    return [
-        (
-            f"booked day: ok, tracker read ({len(body['plan']['unscheduled'])} "
-            "issues, none scheduled), no events, doc written"
-        ),
-    ]
-
-
-def check_invalid(client: Client) -> str:
-    status, body = _post(client, INVALID_REQUEST)
-    if status != 422 or body.get("failed_step") != "plan":
-        raise SmokeError(
-            f"invalid request: HTTP {status}, failed step {body.get('failed_step')!r}"
-        )
-    return "invalid request: 422, rejected in the plan step"
-
-
-def run(client: Client, *, commit: str, mode: str, **ready: Any) -> list[str]:
+def run(
+    client: Client, *, commit: str, access_token: str | None = None, **ready: Any
+) -> list[str]:
     wait_until_ready(client, commit, **ready)
     lines = [f"ready with commit {commit}"]
-    lines += check_fakes(client) if mode == "fakes" else check_live(client)
-    lines.append(check_invalid(client))
+    lines += [check_signed_out(client, *check) for check in SIGNED_OUT_CHECKS]
+    if access_token:
+        lines += check_signed_in(client, access_token)
     return lines
 
 
@@ -191,24 +179,24 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--url", required=True)
     parser.add_argument("--commit", required=True)
-    parser.add_argument("--mode", required=True, choices=("fakes", "live"))
     args = parser.parse_args(argv)
 
     with httpx.Client(
         base_url=args.url.rstrip("/"), timeout=REQUEST_TIMEOUT_SECONDS
     ) as client:
+        token = os.environ.get(TOKEN_VARIABLE)
         try:
-            lines = run(client, commit=args.commit, mode=args.mode)
+            lines = run(client, commit=args.commit, access_token=token)
         except SmokeError as exc:
             print(f"Smoke check FAILED: {exc}")
-            _summary(
-                f"## Product smoke check: FAILED\n\n{args.url} ({args.mode}): {exc}"
-            )
+            _summary(f"## Product smoke check: FAILED\n\n{args.url}: {exc}")
             return 1
+    if not token:
+        lines.append(f"signed-in checks skipped: {TOKEN_VARIABLE} is not set")
     for line in lines:
         print(f"  PASS  {line}")
     _summary(
-        f"## Product smoke check: passed\n\n{args.url} ({args.mode}):\n\n"
+        f"## Product smoke check: passed\n\n{args.url}:\n\n"
         + "\n".join(f"- {line}" for line in lines)
     )
     return 0

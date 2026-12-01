@@ -17,14 +17,28 @@ dependencies = [
     # (docs/evidence/partner-installs.md, note 1; for cloud-storage-api,
     # Team 1's package: docs/evidence/storage-swap.md).
     "cloud-storage-api @ git+https://github.com/Dayana20/ospsd26-cloud-storage.git@0.3.1#subdirectory=src/cloud_storage_api",
-    # Implementations, selected at runtime by TRACKER_PROVIDER,
-    # CALENDAR_PROVIDER and STORAGE_PROVIDER.
+    # Implementations, built by the connectors selected with TRELLO_CONNECTOR,
+    # GOOGLE_CALENDAR_CONNECTOR and DROPBOX_CONNECTOR (connectors/).
     "team-4-issue-tracker-trello",
     "team5-calendar",
     "dropbox-client-impl",
     # Team 1's Dropbox storage, the swap-in alternative to Team 3's
-    # (STORAGE_PROVIDER=team1_dropbox:Team1DropboxStorage.from_env).
+    # (DROPBOX_CONNECTOR=ospsd_team4_product.connectors.dropbox:Team1DropboxConnector).
     "team1-dropbox-storage",
+    # The shared state store (store.py). `binary` bundles libpq, which the
+    # slim image lacks; `pool` keeps a few connections open per instance.
+    "psycopg[binary,pool]>=3.3.9",
+    # Sign-in (auth/): PyJWT verifies Clerk's ID tokens against its JWKS, and
+    # httpx calls Clerk's token and JWKS endpoints.
+    "pyjwt[crypto]>=2.10",
+    "httpx>=0.28.1",
+    # Provider tokens are encrypted at rest with AES-256-GCM
+    # (connections/crypto.py, #111).
+    "cryptography>=46",
+    # The Google Calendar connector (connectors/google_calendar.py, #113)
+    # builds `google.oauth2.credentials.Credentials` for team5-calendar, so it
+    # is a direct dependency, not only team5-calendar's.
+    "google-auth>=2.59",
 ]
 
 [build-system]
@@ -32,9 +46,11 @@ requires = ["uv_build>=0.12.17,<0.13"]
 build-backend = "uv_build"
 
 # Every package is pinned to an immutable release tag. Never pin a branch.
+[tool.uv.build-backend]
+module-name = ["ospsd_team4_product", "ospsd_team4_agent"]
 [tool.uv.sources]
-team-4-issue-tracker-trello = { git = "https://github.com/Tyler-Arciniaga/OSPSD-Team-4.git", tag = "team-4-issue-tracker-trello-v1.0.0", subdirectory = "team-4-trello-impl" }
-team5-calendar = { git = "https://github.com/juno-junhyuk-lee/OSPSD-Team-5.git", tag = "team5-calendar-v0.1.0", subdirectory = "packages/team5-calendar" }
+team-4-issue-tracker-trello = { git = "https://github.com/Tyler-Arciniaga/OSPSD-Team-4.git", tag = "team-4-issue-tracker-trello-v1.2.0", subdirectory = "team-4-trello-impl" }
+team5-calendar = { git = "https://github.com/OSPSD-Team-5/OSPSD-Team-5.git", tag = "team5-calendar-v0.2.0", subdirectory = "packages/team5-calendar" }
 # Team 1 has not tagged its package yet: pinned to the reviewed commit on its
 # hw3-dropbox-package branch. Switch to a tag as soon as one exists.
 team1-dropbox-storage = { git = "https://github.com/Dayana20/sandbox.git", rev = "784be97fc111338c6746b9d7288bf84a333a9b16", subdirectory = "packages/team1_dropbox" }
@@ -55,9 +71,23 @@ pythonpath = ["."]
 [tool.ruff]
 # Ruff's default rules, as in the HW2 service.
 src = ["src", "tests"]
+# The TUI is its own uv project with its own checks (tui/README.md).
+extend-exclude = ["tui"]
 
 [tool.mypy]
 strict = true
+
+# google-auth is only partly typed. The Google Calendar connector (#113)
+# calls it, and nothing else does.
+[[tool.mypy.overrides]]
+module = "ospsd_team4_product.connectors.google_calendar"
+disallow_untyped_calls = false
+
+# The Dropbox SDK ships no type information. Only connectors/dropbox.py
+# imports it (tests/test_import_boundary.py).
+[[tool.mypy.overrides]]
+module = ["dropbox", "dropbox.*"]
+ignore_missing_imports = true
 
 [tool.pyright]
 # Editors (pyright/basedpyright) resolve imports from the product venv, not the

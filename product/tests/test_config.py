@@ -1,36 +1,29 @@
-"""Startup configuration: provider import paths, token file and defaults."""
+"""Startup configuration: the refused shared-credential and provider
+variables, defaults and the state database URL. (Connector import paths and
+TOKEN_ENCRYPTION_KEYS are tested in tests/connections.)"""
 
 from datetime import time
-from pathlib import Path
 
 import pytest
-from cloud_storage_api import DocumentStorage
 
 from ospsd_team4_product.config import (
     FALLBACK_MINUTES,
     FALLBACK_TIMEZONE,
+    LEGACY_PROVIDER_VARIABLES,
+    SHARED_CREDENTIAL_VARIABLES,
     ConfigError,
     WorkingWindow,
     load_config,
     resolve_import_path,
-    takes_token_file,
 )
 from tests import helpers
 
-BASE = {
-    "TRACKER_PROVIDER": "tests.helpers:Provider",
-    "CALENDAR_PROVIDER": "tests.helpers:make_provider",
-    "STORAGE_PROVIDER": "tests.helpers:make_provider",
-}
+BASE = {"STATE_DB_URL": "memory://"}
 
 
-def test_valid_config_resolves_callables_and_defaults() -> None:
+def test_valid_config_applies_defaults() -> None:
     config = load_config(BASE)
 
-    assert config.tracker_factory is helpers.Provider
-    assert config.calendar_factory is helpers.make_provider
-    assert config.storage_factory is helpers.make_provider
-    assert config.calendar_token_file is None
     assert config.default_working_window == WorkingWindow(time(9, 0), time(17, 0))
     assert config.default_minutes == FALLBACK_MINUTES
     assert config.default_timezone == FALLBACK_TIMEZONE
@@ -51,99 +44,63 @@ def test_explicit_defaults_are_used() -> None:
     assert config.default_timezone == "Europe/Berlin"
 
 
-@pytest.mark.parametrize(
-    "variable", ["TRACKER_PROVIDER", "CALENDAR_PROVIDER", "STORAGE_PROVIDER"]
-)
+SECRET_VALUE = "sk-live-SHARED-DEVELOPER-SECRET"
+
+
+@pytest.mark.parametrize("variable", SHARED_CREDENTIAL_VARIABLES)
+def test_a_shared_developer_credential_stops_startup(variable: str) -> None:
+    """No fallback to one developer's account (#111, step 7)."""
+    with pytest.raises(ConfigError) as error:
+        load_config(BASE | {variable: SECRET_VALUE})
+
+    assert str(error.value).startswith(f"{variable} is set")
+    assert SECRET_VALUE not in str(error.value)
+
+
+@pytest.mark.parametrize("variable", LEGACY_PROVIDER_VARIABLES)
+def test_an_old_provider_variable_stops_startup(variable: str) -> None:
+    with pytest.raises(ConfigError) as error:
+        load_config(
+            BASE | {variable: "ospsd_team4_product.fakes:InMemoryIssueProvider"}
+        )
+
+    assert str(error.value).startswith(f"{variable} is no longer used")
+
+
 @pytest.mark.parametrize("value", [None, ""])
-def test_missing_provider_names_the_variable(variable: str, value: str | None) -> None:
-    environ = dict(BASE)
-    if value is None:
-        del environ[variable]
-    else:
-        environ[variable] = value
+def test_a_missing_import_path_names_the_variable(value: str | None) -> None:
+    environ = {} if value is None else {"TRELLO_CONNECTOR": value}
 
     with pytest.raises(
-        ConfigError, match=f"Missing required configuration: {variable}"
+        ConfigError, match="^Missing required configuration: TRELLO_CONNECTOR$"
     ):
-        load_config(environ)
+        resolve_import_path("TRELLO_CONNECTOR", environ)
 
 
 @pytest.mark.parametrize(
     ("value", "message"),
     [
-        ("tests.helpers", "must have the form module:attr"),
-        ("tests.helpers:", "must have the form module:attr"),
-        ("not a path:x", "must have the form module:attr"),
-        ("tests.no_such_module:Provider", "cannot be imported"),
-        ("tests.helpers:Missing", "does not exist"),
+        ("no-colon", "must have the form module:attr"),
+        ("not_a_module_xyz:thing", "names a module that cannot be imported"),
+        ("tests.helpers:missing", "names an attribute that does not exist"),
         ("tests.helpers:NOT_CALLABLE", "must name a callable"),
     ],
 )
-def test_bad_provider_path_names_variable_but_not_value(
-    value: str, message: str
-) -> None:
+def test_bad_import_path_names_variable_but_not_value(value: str, message: str) -> None:
     with pytest.raises(ConfigError) as error:
-        load_config(BASE | {"STORAGE_PROVIDER": value})
+        resolve_import_path("TRELLO_CONNECTOR", {"TRELLO_CONNECTOR": value})
 
-    assert str(error.value).startswith("STORAGE_PROVIDER")
+    assert str(error.value).startswith("TRELLO_CONNECTOR")
     assert message in str(error.value)
     assert value not in str(error.value)
 
 
-def test_calendar_factory_with_token_file_requires_it() -> None:
-    with pytest.raises(
-        ConfigError, match="Missing required configuration: CALENDAR_TOKEN_FILE"
-    ):
-        load_config(BASE | {"CALENDAR_PROVIDER": "tests.helpers:make_calendar"})
-
-
-def test_token_file_is_passed_through(tmp_path: Path) -> None:
-    token = tmp_path / "token.json"
-    token.write_text("{}")
-
-    config = load_config(
-        BASE
-        | {
-            "CALENDAR_PROVIDER": "tests.helpers:make_calendar",
-            "CALENDAR_TOKEN_FILE": str(token),
-        }
+def test_an_import_path_resolves_the_callable() -> None:
+    factory = resolve_import_path(
+        "TRELLO_CONNECTOR", {"TRELLO_CONNECTOR": "tests.helpers:make_provider"}
     )
 
-    assert config.calendar_token_file == str(token)
-
-
-@pytest.mark.parametrize(
-    ("value", "message"),
-    [
-        ("relative/token.json", "must be an absolute path"),
-        ("/no/such/token.json", "readable file"),
-    ],
-)
-def test_unusable_token_file_names_the_variable(value: str, message: str) -> None:
-    with pytest.raises(ConfigError) as error:
-        load_config(
-            BASE
-            | {
-                "CALENDAR_PROVIDER": "tests.helpers:make_calendar",
-                "CALENDAR_TOKEN_FILE": value,
-            }
-        )
-
-    assert str(error.value).startswith("CALENDAR_TOKEN_FILE")
-    assert message in str(error.value)
-    assert value not in str(error.value)
-
-
-def test_token_file_ignored_when_factory_does_not_take_it() -> None:
-    config = load_config(BASE | {"CALENDAR_TOKEN_FILE": "/no/such/token.json"})
-
-    assert config.calendar_token_file is None
-
-
-def test_takes_token_file_detects_keyword() -> None:
-    assert takes_token_file(helpers.make_calendar)
-    assert not takes_token_file(helpers.make_provider)
-    assert not takes_token_file(helpers.Provider)
+    assert factory is helpers.make_provider
 
 
 @pytest.mark.parametrize(
@@ -168,45 +125,54 @@ def test_malformed_default_names_the_variable(variable: str, value: str) -> None
     assert str(error.value).startswith(variable)
 
 
-def test_real_partner_import_paths_resolve(tmp_path: Path) -> None:
-    """The deployed values resolve; Team 5's factory requires the token file.
+# STATE_DB_URL
 
-    Nothing is constructed, so no credentials or network are needed.
-    """
-    token = tmp_path / "token.json"
-    token.write_text("{}")
-    real = {
-        "TRACKER_PROVIDER": "team_4_issue_tracker_trello:TrelloIssueProvider",
-        "CALENDAR_PROVIDER": "team5_calendar:create_calendar_service",
-        "STORAGE_PROVIDER": "dropbox_client_impl:DropboxDocumentStorage",
-    }
-
-    with pytest.raises(ConfigError, match="CALENDAR_TOKEN_FILE"):
-        load_config(real)
-    config = load_config(real | {"CALENDAR_TOKEN_FILE": str(token)})
-
-    assert config.calendar_token_file == str(token)
-    assert config.tracker_factory.__name__ == "TrelloIssueProvider"
-    assert config.storage_factory.__name__ == "DropboxDocumentStorage"
+DB_URL = "postgresql://focus:sk-SECRET-pw@dpg-example-a/focus_day"
 
 
-def test_team1_storage_swap_builds_a_document_storage() -> None:
-    """Team 1's Dropbox package is selectable by STORAGE_PROVIDER alone.
+@pytest.mark.parametrize("value", [None, ""])
+def test_missing_state_db_url(value: str | None) -> None:
+    environ = dict(BASE)
+    if value is None:
+        del environ["STATE_DB_URL"]
+    else:
+        environ["STATE_DB_URL"] = value
 
-    `from_env` builds the SDK client without a network call, so placeholder
-    credentials are enough to check the contract type.
-    """
-    environ = {
-        "STORAGE_PROVIDER": "team1_dropbox:Team1DropboxStorage.from_env",
-        "DROPBOX_APP_KEY": "placeholder",
-        "DROPBOX_APP_SECRET": "placeholder",
-        "DROPBOX_REFRESH_TOKEN": "placeholder",
-    }
-    factory = resolve_import_path("STORAGE_PROVIDER", environ)
+    with pytest.raises(
+        ConfigError, match="^Missing required configuration: STATE_DB_URL$"
+    ):
+        load_config(environ)
 
-    with pytest.MonkeyPatch.context() as mp:
-        for name in ("DROPBOX_APP_KEY", "DROPBOX_APP_SECRET", "DROPBOX_REFRESH_TOKEN"):
-            mp.setenv(name, environ[name])
-        storage = factory()
 
-    assert isinstance(storage, DocumentStorage)
+@pytest.mark.parametrize(
+    "value",
+    [
+        "sqlite:///tmp/state.db",
+        "mysql://focus:sk-SECRET-pw@db/focus_day",
+        "postgresql:///focus_day",
+        "/var/data/state.db",
+        "memory:",
+        "http://[sk-SECRET-pw",
+    ],
+)
+def test_state_db_url_must_be_postgres(value: str) -> None:
+    with pytest.raises(ConfigError) as raised:
+        load_config(BASE | {"STATE_DB_URL": value})
+
+    assert str(raised.value) == (
+        "STATE_DB_URL must be a postgresql:// URL (or memory:// for the in-memory store)"
+    )
+    assert "SECRET" not in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    "value", [DB_URL, "postgres://focus@localhost:5432/focus_day", "memory://"]
+)
+def test_state_db_url_is_accepted(value: str) -> None:
+    assert load_config(BASE | {"STATE_DB_URL": value}).state_db_url == value
+
+
+def test_state_db_url_is_left_out_of_repr() -> None:
+    config = load_config(BASE | {"STATE_DB_URL": DB_URL})
+
+    assert "SECRET" not in repr(config)

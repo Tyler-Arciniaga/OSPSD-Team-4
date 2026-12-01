@@ -1,0 +1,222 @@
+import json
+from collections.abc import Callable
+
+from textual.widgets import Input, Static
+
+from focus_day_tui.agent_screen import AgentScreen
+from focus_day_tui.app import FocusDayApp, FocusDayScreen
+from tests.conftest import FakeApi, settle, signed_in
+
+
+async def test_signed_in_user_can_ask_agent_and_return_to_focus_day(
+    make_app: Callable[..., FocusDayApp],
+    api: FakeApi,
+) -> None:
+    question = "What is the status of issue demo-1?"
+    answer = "Alice has scheduled demo-1 for December 1."
+    agent_url = "http://agent.test"
+    api.reply(200, {"answer": answer})
+    app = make_app(agent_url=agent_url)
+
+    async with app.run_test(size=(120, 40)) as pilot:
+        await settle(pilot)
+
+        # Leave something in the form so we can check it survives switching tabs.
+        app.screen.query_one("#window-start", Input).value = "10:15"
+        await pilot.press("escape", "a")
+        await settle(pilot)
+        assert isinstance(app.screen, AgentScreen)
+
+        # Submit the question the same way a user would.
+        field = app.screen.query_one("#agent-question", Input)
+        assert app.focused is field
+        field.value = question
+        await pilot.press("enter")
+        await settle(pilot)
+
+        # Check which service received the question and whose session it used.
+        requests = [
+            request
+            for request in api.requests
+            if request.url.path == "/v1/agent/messages"
+        ]
+        assert len(requests) == 1
+        request = requests[0]
+        assert request.method == "POST"
+        assert str(request.url) == f"{agent_url}/v1/agent/messages"
+        assert json.loads(request.content) == {"question": question}
+        assert request.headers["Authorization"] == f"Bearer {signed_in().access_token}"
+
+        # The answer should appear on the Agent screen.
+        assert any(
+            answer in str(widget.render())
+            for widget in app.screen.query(Static)
+            if widget.display
+        )
+
+        await pilot.press("escape", "f")
+        await settle(pilot)
+        assert isinstance(app.screen, FocusDayScreen)
+        assert app.screen.query_one("#window-start", Input).value == "10:15"
+
+
+async def test_agent_screen_shows_exact_focus_day_preview(
+    make_app: Callable[..., FocusDayApp],
+    api: FakeApi,
+) -> None:
+    # The written answer omits the issue and times. These details must come
+    # from the structured proposal returned by the agent.
+    api.reply(
+        200,
+        {
+            "answer": "Here is your proposed focus day.",
+            "proposal": {
+                "day": "2026-12-01",
+                "plan": {
+                    "blocks": [
+                        {
+                            "issue_id": "demo-1",
+                            "title": "Draft the design doc",
+                            "start": "2026-12-01T09:00:00-05:00",
+                            "end": "2026-12-01T10:30:00-05:00",
+                        }
+                    ],
+                    "unscheduled": [],
+                },
+            },
+        },
+    )
+    app = make_app(agent_url="http://agent.test")
+
+    async with app.run_test(size=(120, 40)) as pilot:
+        await settle(pilot)
+        await pilot.press("escape", "a")
+        await settle(pilot)
+        assert isinstance(app.screen, AgentScreen)
+
+        field = app.screen.query_one("#agent-question", Input)
+        field.value = "Propose a focus day for me on December 1."
+        await pilot.press("enter")
+        await settle(pilot)
+
+        visible_text = "\n".join(
+            str(widget.render())
+            for widget in app.screen.query(Static)
+            if widget.display
+        )
+        assert "Here is your proposed focus day." in visible_text
+        assert "demo-1" in visible_text
+        assert "Draft the design doc" in visible_text
+        assert "09:00" in visible_text
+        assert "10:30" in visible_text
+        assert api.posts == []
+        assert not app.screen.query_one("#agent-approve").display
+
+
+async def test_approve_submits_the_exact_focus_day_proposal_once(
+    make_app: Callable[..., FocusDayApp],
+    api: FakeApi,
+) -> None:
+    approval_id = "1a59c168-9814-4391-83c3-6405793bb245"
+    agent_url = "http://agent.test"
+    confirm_path = f"/v1/agent/approvals/{approval_id}/confirm"
+    plan = {
+        "blocks": [
+            {
+                "issue_id": "demo-1",
+                "title": "Draft the design doc",
+                "start": "2026-12-01T09:00:00-05:00",
+                "end": "2026-12-01T10:30:00-05:00",
+            }
+        ],
+        "unscheduled": [],
+    }
+    api.reply(
+        200,
+        {
+            "answer": "Here is your proposed focus day.",
+            "proposal": {
+                "approval_id": approval_id,
+                "day": "2026-12-01",
+                "plan": plan,
+            },
+        },
+    )
+    api.reply(200, {"answer": "Your focus day is booked."})
+    app = make_app(agent_url=agent_url)
+
+    async with app.run_test(size=(120, 40)) as pilot:
+        await settle(pilot)
+        await pilot.press("escape", "a")
+        await settle(pilot)
+
+        field = app.screen.query_one("#agent-question", Input)
+        field.value = "Propose a focus day for me on December 1."
+        await pilot.press("enter")
+        await settle(pilot)
+
+        # Reviewing the proposal has only sent the original question.
+        assert [r.url.path for r in api.requests if r.method == "POST"] == [
+            "/v1/agent/messages"
+        ]
+
+        await pilot.click("#agent-approve")
+        await settle(pilot)
+
+        posts = [r for r in api.requests if r.method == "POST"]
+        assert [r.url.path for r in posts] == ["/v1/agent/messages", confirm_path]
+        confirmation = posts[1]
+        assert str(confirmation.url) == f"{agent_url}{confirm_path}"
+        assert (
+            confirmation.headers["Authorization"]
+            == f"Bearer {signed_in().access_token}"
+        )
+        assert json.loads(confirmation.content) == {
+            "day": "2026-12-01",
+            "approved_plan": plan,
+        }
+
+
+async def test_progress_review_shows_each_change_before_approval(
+    make_app: Callable[..., FocusDayApp], api: FakeApi
+) -> None:
+    reports = [{"issue_id": "demo-1", "remaining_percent": 0}]
+    actions = [
+        {"type": "mark_block_done", "issue_id": "demo-1", "event_id": "event-1"},
+        {"type": "delete_issue", "issue_id": "demo-1"},
+    ]
+    approval_id = "1a59c168-9814-4391-83c3-6405793bb245"
+    api.reply(
+        200,
+        {
+            "answer": "Review the changes.",
+            "proposal": {
+                "approval_id": approval_id,
+                "day": "2026-12-01",
+                "reports": reports,
+                "actions": actions,
+            },
+        },
+    )
+    api.reply(200, {"answer": "Applied."})
+    app = make_app(agent_url="http://agent.test")
+    async with app.run_test(size=(120, 40)) as pilot:
+        await settle(pilot)
+        await pilot.press("escape", "a")
+        await settle(pilot)
+        app.screen.query_one("#agent-question", Input).value = "I finished demo-1."
+        await pilot.press("enter")
+        await settle(pilot)
+        shown = str(app.screen.query_one("#agent-answer", Static).render())
+        assert "Delete tracker issue demo-1" in shown
+        assert "Mark calendar event event-1 done for demo-1" in shown
+        assert [r.url.path for r in api.requests if r.method == "POST"] == [
+            "/v1/agent/messages"
+        ]
+        await pilot.click("#agent-approve")
+        await settle(pilot)
+        assert json.loads(api.requests[-1].content) == {
+            "day": "2026-12-01",
+            "reports": reports,
+            "actions": actions,
+        }

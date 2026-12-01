@@ -1,5 +1,11 @@
 # Controlled calendar failure (real tracker and storage, local)
 
+> Historical record (#109): this was recorded before the service took the user
+> from the session. The requests below name an `assignee` and the doc path
+> holds a name; both are gone. The service now rejects `assignee` (422) and
+> writes `/standup-<day>.md` in the signed-in user's own storage. See
+> [DESIGN.md](../DESIGN.md) and [ERRORS.md](../ERRORS.md) for current behavior.
+
 Status: PASSED on 2026-11-17 (run locally on Tyler's laptop).
 The calendar vertical was replaced, by configuration only, with a controlled
 implementation that goes down on its second `create`. Through the running

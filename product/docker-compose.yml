@@ -1,0 +1,93 @@
+# Local multi-instance setup: one Postgres state database and two product
+# service instances sharing it, with the in-memory providers (no credentials).
+# It shows the service running as N = 2 instances, which the free Render
+# deployment cannot (product/docs/DESIGN.md, "State store").
+#
+#   cd product
+#   docker compose up --build -d
+#   # TOKEN: the access token of a signed-in user who has connected a tracker,
+#   # a calendar and a storage account (product/README.md, "Running the Service").
+#   curl -s -X POST localhost:8001/v1/focus-day -H "Authorization: Bearer $TOKEN" \
+#     -H 'content-type: application/json' \
+#     -d '{"day": "2026-11-18"}' > proposal.json                       # propose on A
+#   jq -c '{day: "2026-11-18", confirm: true, approval_id: .approval_id,
+#           approved_plan: .plan}' \
+#     proposal.json | curl -s -X POST localhost:8002/v1/focus-day \
+#     -H "Authorization: Bearer $TOKEN" \
+#     -H 'content-type: application/json' -d @-                        # confirm on B
+#   docker compose exec db psql -U focus_day -c \
+#     "SELECT user_id, day, issue_id, event_id FROM plan_blocks ORDER BY 1, 2"
+#   docker compose down -v
+#
+# The database is also published on localhost:55432 for the Postgres tests
+# (product/README.md, "Code checks and tests"). The password is a local
+# placeholder, not a secret.
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: focus_day
+      POSTGRES_PASSWORD: focus_day
+      POSTGRES_DB: focus_day
+    ports:
+      - "127.0.0.1:55432:5432"
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "focus_day", "-d", "focus_day"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+
+  api-a: &api
+    build:
+      context: .
+    environment: &api-env
+      TRELLO_CONNECTOR: ospsd_team4_product.fakes.connectors:FakeTrelloConnector
+      GOOGLE_CALENDAR_CONNECTOR: ospsd_team4_product.fakes.connectors:FakeGoogleCalendarConnector
+      DROPBOX_CONNECTOR: ospsd_team4_product.fakes.connectors:FakeDropboxConnector
+      # Local only: a throwaway key. Real deployments set their own secret
+      # key (README, "Configuration").
+      TOKEN_ENCRYPTION_KEYS: "1:bG9jYWwtY29tcG9zZS1vbmx5LXRva2VuLWtleS0wMDA="
+      STATE_DB_URL: postgresql://focus_day:focus_day@db:5432/focus_day
+      # Placeholders so the instances start; signing in needs a real Clerk
+      # instance (docs/evidence/clerk-setup.md).
+      PUBLIC_BASE_URL: http://127.0.0.1:8001
+      CLERK_ISSUER: https://placeholder.clerk.accounts.dev
+      CLERK_CLIENT_ID: placeholder
+      CLERK_CLIENT_SECRET: placeholder
+      CLERK_SECRET_KEY: placeholder
+      PORT: "8000"
+    ports:
+      - "127.0.0.1:8001:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  api-b:
+    <<: *api
+    environment:
+      <<: *api-env
+    ports:
+      - "127.0.0.1:8002:8000"
+
+  agent:
+    build:
+      context: .
+    command:
+      - uvicorn
+      - ospsd_team4_agent.main:app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+    environment:
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.5-flash-lite}
+      PRODUCT_API_URL: http://api-b:8000
+      DEFAULT_TIMEZONE: ${DEFAULT_TIMEZONE:-America/New_York}
+    ports:
+      - "127.0.0.1:8003:8000"
+    depends_on:
+      - api-b
+    profiles:
+      - agent

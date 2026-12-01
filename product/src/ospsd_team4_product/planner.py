@@ -43,6 +43,7 @@ class PlanInputError(ValueError):
 class PlanIssue:
     id: str
     title: str
+    minutes: int | None = None
 
 
 @dataclass(frozen=True)
@@ -183,11 +184,15 @@ def plan_day(
         datetime.combine(day, window_end, tzinfo=zone).astimezone(UTC),
     )
     gaps = _free_gaps(_merge(busy_intervals, window), window)
-    duration = timedelta(minutes=minutes)
 
     blocks = []
     unscheduled = []
     for issue in _ordered_and_unique(issues):
+        issue_minutes = issue.minutes if issue.minutes is not None else minutes
+        if issue_minutes < 1:
+            raise PlanInputError("minutes", "must be at least 1")
+        duration = timedelta(minutes=issue_minutes)
+
         for index, (gap_start, gap_end) in enumerate(gaps):
             if gap_end - gap_start >= duration:
                 block_end = gap_start + duration

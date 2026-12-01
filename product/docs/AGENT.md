@@ -11,7 +11,7 @@ Team 4 will use the Google Gemini Developer API free tier and one model, `gemini
 
 ## Why this fits
 
-- Function calling lets the CLI route “plan my day” to the planning workflow. The service handles scheduling and enforces approval before making changes. [Model capabilities][model]
+- Users enter requests in the TUI, and function calling lets the agent route “plan my day” to the planning workflow. The service handles scheduling and enforces approval before making changes. [Model capabilities][model]
 - Structured output lets the service validate issue IDs and progress values before showing a proposed update or looking up an approved plan. [Model capabilities][model]
 - Free-tier text input and output fit our launch-week budget. Google AI Studio showed a free-tier limit of 500 requests per day for Gemini 3.5 Flash-Lite. At two calls per draft plan, 25 plans would use 50 requests, leaving room for edits, progress reports and status questions. [Pricing][pricing] · [Gemini API rate limits](https://aistudio.google.com/rate-limit)
 - We can test title-based estimates against the RFD’s 90-minute baseline using developers’ corrections before deciding whether that job needs a different model.

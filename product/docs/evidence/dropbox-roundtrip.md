@@ -1,5 +1,11 @@
 # Dropbox live round trip
 
+> Historical record (#109): this was recorded before the service took the user
+> from the session. The requests below name an `assignee` and the doc path
+> holds a name; both are gone. The service now rejects `assignee` (422) and
+> writes `/standup-<day>.md` in the signed-in user's own storage. See
+> [DESIGN.md](../DESIGN.md) and [ERRORS.md](../ERRORS.md) for current behavior.
+
 Status: PASSED on 2026-11-16 (run by Tyler against the Dropbox test account).
 Every check passed, and `create` makes missing parent folders, so the
 standup doc stays at `/standups/<day>/<assignee>.md`. The flat-path fallback

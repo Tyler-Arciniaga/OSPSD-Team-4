@@ -1,0 +1,270 @@
+"""Run the tools requested by Gemini."""
+
+import asyncio
+import json
+import logging
+from collections.abc import Awaitable, Callable
+from datetime import date
+from time import monotonic
+from uuid import UUID
+
+import httpx
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from ospsd_team4_agent.gemini import ask_gemini
+from ospsd_team4_agent.tools import (
+    ProgressReportInput,
+    get_issue_status,
+    propose_focus_day,
+    propose_progress,
+)
+from ospsd_team4_product.models import IssueStatusQuery, PlanModel, ProgressAction
+
+
+class FocusDayArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    day: date
+
+
+class ProgressArgs(FocusDayArgs):
+    reports: list[ProgressReportInput] = Field(min_length=1)
+
+
+class FocusDayProposal(FocusDayArgs):
+    """The exact Focus Day plan returned for the signed-in user and requested day."""
+
+    plan: PlanModel
+    approval_id: UUID | None = None
+
+
+class ProgressProposal(ProgressArgs):
+    """Exact product actions awaiting explicit review."""
+
+    actions: list[ProgressAction]
+    approval_id: UUID | None = None
+
+
+class AgentLimit(ValueError):
+    """A bounded run stopped before any write."""
+
+
+logger = logging.getLogger(__name__)
+RUN_SECONDS = 50
+MAX_MODEL_INPUT_BYTES = 48_000
+MAX_TOOL_CALLS = 8
+
+
+class AgentResult(BaseModel):
+    """The agent's answer and any Focus Day proposal available for review."""
+
+    answer: str
+    proposal: FocusDayProposal | ProgressProposal | None = None
+
+
+async def run_tool_call(
+    client: httpx.AsyncClient,
+    call: dict[str, object],
+) -> dict[str, object]:
+    """Validate the requested tool's arguments and dispatch it."""
+    name = call.get("name")
+    args = call.get("args")
+
+    try:
+        if name == "get_issue_status":
+            query = IssueStatusQuery.model_validate(args)
+            if (query.issue_id is None) == (query.title is None):
+                return {"error": "Provide exactly one of issue_id or title."}
+            return await get_issue_status(client, query)
+
+        if name == "propose_focus_day":
+            plan = FocusDayArgs.model_validate(args)
+            return await propose_focus_day(client, day=plan.day)
+
+        if name == "propose_progress":
+            progress = ProgressArgs.model_validate(args)
+            return await propose_progress(
+                client,
+                day=progress.day,
+                reports=progress.reports,
+            )
+    except ValidationError as exc:
+        return {
+            "error": f"Invalid arguments for {name}.",
+            "details": exc.errors(
+                include_input=False, include_url=False, include_context=False
+            ),
+        }
+
+    return {
+        "error": "Unknown tool. Use get_issue_status, propose_focus_day, or propose_progress."
+    }
+
+
+def get_model_turn(reply: dict[str, object]) -> dict[str, object]:
+    """Extract Gemini's first response so the agent can inspect its parts."""
+    candidates = reply.get("candidates")
+    if not isinstance(candidates, list) or not candidates:
+        raise ValueError("Gemini returned no candidates.")
+
+    candidate = candidates[0]
+    if not isinstance(candidate, dict):
+        raise TypeError("Invalid candidate in Gemini response.")
+
+    content = candidate.get("content")
+    if not isinstance(content, dict):
+        raise TypeError("Gemini returned no content.")
+
+    parts = content.get("parts")
+    if not isinstance(parts, list) or not parts:
+        raise ValueError("Gemini returned no response parts.")
+
+    return content
+
+
+async def run_agent(
+    question: str,
+    *,
+    gemini_client: httpx.AsyncClient,
+    product_client: httpx.AsyncClient,
+    model: str,
+    api_key: str,
+    history: list[tuple[str, str]] | None = None,
+    check_active: Callable[[], Awaitable[None]] | None = None,
+) -> AgentResult:
+    """Answer one question and return the latest Focus Day preview for review."""
+    try:
+        async with asyncio.timeout(RUN_SECONDS):
+            return await _run(
+                question,
+                gemini_client,
+                product_client,
+                model,
+                api_key,
+                history,
+                check_active,
+            )
+    except TimeoutError as exc:
+        raise AgentLimit("Time limit reached. No changes were submitted.") from exc
+
+
+async def _run(
+    question: str,
+    gemini_client: httpx.AsyncClient,
+    product_client: httpx.AsyncClient,
+    model: str,
+    api_key: str,
+    history: list[tuple[str, str]] | None = None,
+    check_active: Callable[[], Awaitable[None]] | None = None,
+) -> AgentResult:
+    conversation: list[dict[str, object]] = []
+    for previous_question, previous_answer in (history or [])[-6:]:
+        conversation.append({"role": "user", "parts": [{"text": previous_question}]})
+        conversation.append({"role": "model", "parts": [{"text": previous_answer}]})
+    conversation.append({"role": "user", "parts": [{"text": question}]})
+
+    proposal: FocusDayProposal | ProgressProposal | None = None
+    calls = 0
+    input_bytes = 0
+    started = monotonic()
+    for turn_number in range(1, 5):
+        input_bytes += len(json.dumps(conversation).encode())
+        if input_bytes > MAX_MODEL_INPUT_BYTES:
+            raise AgentLimit("Input budget reached. Please narrow your request.")
+
+        if check_active:
+            await check_active()
+        reply = await ask_gemini(
+            gemini_client,
+            model=model,
+            api_key=api_key,
+            contents=conversation,
+        )
+        turn = get_model_turn(reply)
+        conversation.append(turn)
+
+        parts = turn["parts"]
+        if not isinstance(parts, list):
+            raise TypeError("Expected a list of Gemini response parts.")
+
+        tool_responses = []
+        answer_parts = []
+
+        for part in parts:
+            if not isinstance(part, dict):
+                raise TypeError("Invalid part in Gemini response.")
+
+            call = part.get("functionCall")
+            if isinstance(call, dict):
+                name = call.get("name")
+                if not isinstance(name, str) or not name.strip():
+                    raise ValueError(
+                        "Gemini returned a function call without a tool name."
+                    )
+
+                calls += 1
+                if calls > MAX_TOOL_CALLS:
+                    raise AgentLimit(
+                        "Tool-call limit reached. Please narrow your request."
+                    )
+                if check_active:
+                    await check_active()
+                result = await run_tool_call(product_client, call)
+                known = name in {
+                    "get_issue_status",
+                    "propose_focus_day",
+                    "propose_progress",
+                }
+                logger.info(
+                    "agent_tool turn=%d tool=%s accepted=%s elapsed_ms=%d",
+                    turn_number,
+                    name if known else "unknown",
+                    "error" not in result,
+                    int((monotonic() - started) * 1000),
+                )
+                if name == "propose_progress":
+                    proposal = None
+                    if result.get("status") == "proposed":
+                        progress = ProgressArgs.model_validate(call.get("args"))
+                        proposal = ProgressProposal.model_validate(
+                            {
+                                **progress.model_dump(),
+                                "actions": result["actions"],
+                                "approval_id": result.get("approval_id"),
+                            }
+                        )
+                if name == "propose_focus_day":
+                    proposal = None
+                    if result.get("status") == "proposed":
+                        args = FocusDayArgs.model_validate(call.get("args"))
+                        proposal = FocusDayProposal.model_validate(
+                            {
+                                "day": args.day,
+                                "plan": result.get("plan"),
+                                "approval_id": result.get("approval_id"),
+                            }
+                        )
+                feedback = {
+                    key: value for key, value in result.items() if key != "approval_id"
+                }
+                response = {"name": name, "response": feedback}
+                if "id" in call:
+                    response["id"] = call["id"]
+                tool_responses.append({"functionResponse": response})
+            elif isinstance(part.get("text"), str) and not part.get("thought"):
+                answer_parts.append(part["text"])
+
+        if tool_responses:
+            conversation.append({"role": "user", "parts": tool_responses})
+        elif answer_parts:
+            logger.info(
+                "agent_stop reason=answer turns=%d calls=%d elapsed_ms=%d",
+                turn_number,
+                calls,
+                int((monotonic() - started) * 1000),
+            )
+            return AgentResult(answer="\n".join(answer_parts), proposal=proposal)
+        else:
+            raise ValueError("Gemini returned neither an answer nor a tool call.")
+
+    raise AgentLimit("Gemini reached the four-turn limit without a final answer.")

@@ -1,0 +1,224 @@
+"""HTTP entry point for the agent service."""
+
+import logging
+import os
+from uuid import UUID
+
+import httpx
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
+
+from ospsd_team4_agent import conversation
+from ospsd_team4_agent.service import (
+    AgentLimit,
+    AgentResult,
+    FocusDayArgs,
+    ProgressArgs,
+    run_agent,
+)
+from ospsd_team4_product.models import PlanModel, ProgressAction
+
+logger = logging.getLogger(__name__)
+
+app = FastAPI(title="OSPSD Team 4 Agent")
+
+
+class AgentRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=4000)
+
+
+class FocusDayConfirmation(FocusDayArgs):
+    approved_plan: PlanModel
+
+
+class ProgressConfirmation(ProgressArgs):
+    actions: list[ProgressAction]
+
+
+def product_client(request: Request) -> httpx.AsyncClient:
+    authorization = request.headers.get("Authorization", "")
+    scheme, _, token = authorization.partition(" ")
+    if scheme.lower() != "bearer" or not token.strip():
+        raise HTTPException(401, "Sign in to use the agent.")
+    url = os.getenv("PRODUCT_API_URL")
+    if not url:
+        raise HTTPException(503, "Product API URL is missing.")
+    return httpx.AsyncClient(base_url=url, headers={"Authorization": authorization})
+
+
+@app.exception_handler(httpx.HTTPError)
+async def upstream_failure(request: Request, exc: httpx.HTTPError) -> JSONResponse:
+    status = 502
+    if isinstance(exc, httpx.TimeoutException):
+        status = 504
+    elif isinstance(exc, httpx.HTTPStatusError) and exc.response.is_client_error:
+        status = exc.response.status_code
+    return JSONResponse(
+        {"detail": "The upstream request did not complete successfully."},
+        status_code=status,
+    )
+
+
+@app.post("/v1/agent/messages", response_model_exclude_none=True)
+async def send_message(body: AgentRequest, request: Request) -> AgentResult:
+    api_key = os.getenv("GEMINI_API_KEY")
+    model = os.getenv("GEMINI_MODEL")
+    if not api_key or not model:
+        raise HTTPException(503, "Agent configuration is incomplete.")
+    async with product_client(request) as product, httpx.AsyncClient() as gemini:
+        state = await conversation.load(product)
+        if state.document.phase == "executing":
+            raise HTTPException(
+                409, "Check the execution outcome before starting another task."
+            )
+        state.document.phase = "thinking"
+        state.document.result = None
+        await conversation.save(product, state)
+
+        async def check_active() -> None:
+            if (await conversation.load(product)).revision != state.revision:
+                raise HTTPException(409, "The request was cancelled or superseded.")
+
+        try:
+            result = await run_agent(
+                body.question,
+                gemini_client=gemini,
+                product_client=product,
+                check_active=check_active,
+                model=model,
+                api_key=api_key,
+                history=[
+                    (item.question, item.answer) for item in state.document.history
+                ],
+            )
+        except AgentLimit as exc:
+            logger.info("agent_stop reason=limit detail=%s", exc)
+            result = AgentResult(answer=str(exc))
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(502, "The agent returned an invalid response.") from exc
+        state.document.remember(body.question, result)
+        await conversation.save(product, state)
+        return result
+
+
+@app.get("/v1/agent/conversation", response_model_exclude_none=True)
+async def resume(request: Request) -> AgentResult:
+    async with product_client(request) as product:
+        record = (await conversation.load(product)).document
+    if record.phase == "executing":
+        return AgentResult(
+            answer="Confirmation was submitted. Check your plan before any retry."
+        )
+    if record.phase == "thinking":
+        return AgentResult(
+            answer="No proposal is ready. Ask again or cancel the pending request."
+        )
+    return record.result or AgentResult(answer="No pending review.")
+
+
+@app.delete("/v1/agent/conversation", response_model_exclude_none=True)
+async def cancel(request: Request) -> AgentResult:
+    async with product_client(request) as product:
+        state = await conversation.load(product)
+        message = (
+            "Review cleared. Execution was submitted and may still finish. Check affected records."
+            if state.document.phase == "executing"
+            else "Conversation cleared. Previously completed changes remain."
+        )
+        result = AgentResult(answer=message)
+        state.document = conversation.Conversation(result=result)
+        await conversation.save(product, state)
+        return result
+
+
+@app.post("/v1/agent/approvals/{approval_id}/confirm", response_model_exclude_none=True)
+async def confirm_review(
+    approval_id: UUID,
+    body: FocusDayConfirmation | ProgressConfirmation,
+    request: Request,
+) -> AgentResult:
+    async with product_client(request) as product:
+        state = await conversation.load(product)
+        saved = state.document.result.proposal if state.document.result else None
+        if (
+            state.document.phase != "review"
+            or saved is None
+            or saved.approval_id != approval_id
+        ):
+            raise HTTPException(404, "No pending approval for this session.")
+        expected = saved.model_dump(mode="json", exclude={"approval_id"})
+        if "plan" in expected:
+            expected["approved_plan"] = expected.pop("plan")
+        if expected != body.model_dump(mode="json"):
+            raise HTTPException(
+                412, "The reviewed changes differ. Request a fresh preview."
+            )
+        state.document.phase = "executing"
+        await conversation.save(product, state)
+        try:
+            result = await submit(product, approval_id, body)
+        except httpx.HTTPError, HTTPException:
+            state.document.result = AgentResult(
+                answer="Could not verify completion. Check the affected records before retrying."
+            )
+            state.document.phase = "finished"
+            await conversation.save(product, state)
+            raise
+        state.document.result = result
+        state.document.phase = "finished"
+        await conversation.save(product, state)
+        return result
+
+
+async def submit(
+    product: httpx.AsyncClient,
+    approval_id: UUID,
+    body: FocusDayConfirmation | ProgressConfirmation,
+) -> AgentResult:
+    progress = isinstance(body, ProgressConfirmation)
+    path = "/v1/progress" if progress else "/v1/focus-day"
+    payload = body.model_dump(mode="json")
+    payload.update(confirm=True, approval_id=str(approval_id))
+
+    response = await product.post(path, json=payload)
+    try:
+        outcome = response.json()
+    except ValueError:
+        outcome = None
+    if isinstance(outcome, dict) and outcome.get("status") == "partial":
+        steps = outcome.get("steps", [])
+        completed = [
+            step["name"]
+            for step in steps
+            if isinstance(step, dict)
+            and step.get("status") == "ok"
+            and isinstance(step.get("name"), str)
+        ]
+        return AgentResult(
+            answer=f"Partially applied. Completed steps: {', '.join(completed)}. "
+            f"Failed step: {outcome.get('failed_step')}. Check affected records before retrying."
+        )
+    if response.is_error:
+        raise HTTPException(
+            status_code=response.status_code, detail="Could not confirm booking."
+        )
+
+    if response.status_code == 200:
+        result = outcome
+        if isinstance(result, dict) and result.get("status") == "ok":
+            if progress:
+                return AgentResult(answer="Your reviewed progress update was applied.")
+            created = result.get("created")
+            doc = result.get("doc")
+            if (
+                isinstance(created, dict)
+                and isinstance(doc, dict)
+                and isinstance(doc.get("path"), str)
+            ):
+                return AgentResult(
+                    answer=f"Booked {len(created)} calendar blocks. Standup document: {doc['path']}"
+                )
+            return AgentResult(answer="Your focus day is booked.")
+
+    raise HTTPException(status_code=502, detail="Booking outcome unknown.")

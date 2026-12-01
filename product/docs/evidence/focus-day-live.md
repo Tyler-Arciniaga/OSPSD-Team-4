@@ -1,5 +1,11 @@
 # Live focus-day run (real providers, local)
 
+> Historical record (#109): this was recorded before the service took the user
+> from the session. The requests below name an `assignee` and the doc path
+> holds a name; both are gone. The service now rejects `assignee` (422) and
+> writes `/standup-<day>.md` in the signed-in user's own storage. See
+> [DESIGN.md](../DESIGN.md) and [ERRORS.md](../ERRORS.md) for current behavior.
+
 Status: PASSED on 2026-11-16 (run by Tyler on his laptop).
 `POST /v1/focus-day` ran end to end against the real providers: a first
 run, a replay that changed nothing, and a replay after one calendar event was

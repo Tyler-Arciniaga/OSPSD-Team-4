@@ -23,7 +23,8 @@ Terraform state or its GitHub environments.
 Release stages: `resolve`, `ci` (product checks on the exact commit),
 `build` (push once, then check that image by digest in a disposable
 container), `deploy` (Render runs `<image>@<digest>`, `/readyz` must report
-the commit), `smoke` (`POST /v1/focus-day` against the deployed service),
+the commit), `smoke` (readiness, and signed-out requests to the user
+endpoints must get 401 `unauthenticated`),
 `record` (a GitHub Deployment, `success` only if the smoke check passed).
 
 The release runs on pushes to `main` that change `product/` or the product
@@ -35,31 +36,42 @@ HW2 image (accepted).
 
 | | Production (`ospsd-team4-product`) | Disposable (`ospsd-team4-product-disposable`) |
 | --- | --- | --- |
-| Providers | Our Trello package, Team 5's calendar, Team 3's Dropbox storage | The in-memory fakes, through the same `*_PROVIDER` variables |
+| Connectors | The real Trello (#112) and Google Calendar (#113) connectors, and the fake Dropbox connector until `DROPBOX_CONNECTOR` is switched to the real one (#114); each user connects their own accounts | The fake connectors |
 | Credentials | The linked environment group | None; not linked to the group |
-| Smoke check | A fully booked day: reads the tracker, writes `/standups/2000-01-03/release-smoke.md`, creates no calendar event | A full run and a replay of it |
+| Smoke check | Ready on the commit; signed-out `POST /v1/focus-day`, `GET /v1/connections` and `GET /v1/me` get 401 `unauthenticated` | The same |
 | Created by | Always | `disposable` ticked on the apply workflow |
 
-The production smoke check cannot exercise the calendar without creating an
-event the service has no way to remove, so it books no block. The calendar
-is checked live only by a real request.
+Since sign-in (#107) and per-user connections (#111) every focus-day run
+belongs to a signed-in user and uses that user's connected accounts. The
+release has neither, so the smoke check cannot run a focus day: the
+propose, confirm and replay flow is tested in process
+(`tests/test_focus_day.py`). After a release that changes it, sign in on
+the deployed service and run one focus day by hand.
 
 ### Configuration and secrets
 
 | Value | Kind | Where it is set |
 | --- | --- | --- |
-| `TRACKER_PROVIDER`, `CALENDAR_PROVIDER`, `STORAGE_PROVIDER`, `CALENDAR_TOKEN_FILE`, `DEFAULT_TIMEZONE` | Configuration | `product/infra/main.tf` |
-| `TRELLO_API_KEY`, `TRELLO_TOKEN`, `TRELLO_LIST_ID` | Secret | Product Render environment group, by hand |
-| `DROPBOX_APP_KEY`, `DROPBOX_APP_SECRET`, `DROPBOX_REFRESH_TOKEN` | Secret | Product Render environment group, by hand |
-| `google-calendar-token.json` (Team 5's OAuth token) | Secret file | Product Render environment group, by hand; mounted at `/etc/secrets/google-calendar-token.json` |
+| `TRELLO_CONNECTOR`, `DROPBOX_CONNECTOR`, `DEFAULT_TIMEZONE` | Configuration | `product/infra/main.tf` |
+| `GOOGLE_CALENDAR_CONNECTOR` (#113) | Configuration | `product/infra/main.tf`: `ospsd_team4_product.connectors.google_calendar:from_env` in production, the fake connector on the disposable service |
+| `TOKEN_ENCRYPTION_KEYS` (#111) | Secret | Production: product Render environment group, by hand (product README, "Configuration", for how to generate one). Disposable: a throwaway key in `product/infra/main.tf` |
+| `GOOGLE_CALENDAR_CLIENT_ID`, `GOOGLE_CALENDAR_CLIENT_SECRET` (#113) | Secret | Product Render environment group, by hand, from the Web application OAuth client of [step 2](#2-google-calendar-oauth-client) (not the one Clerk uses). Not needed on the disposable service |
+| `DROPBOX_APP_KEY`, `DROPBOX_APP_SECRET` (#114) | Secret | Product Render environment group, by hand. The Dropbox OAuth app's identity ([step 3](#3-dropbox-the-oauth-app)), not one user's |
+| `TRELLO_CLIENT_ID`, `TRELLO_CLIENT_SECRET` (#112) | Secret | Product Render environment group, by hand. The Trello OAuth 2.0 client's identity ([step 4](#4-trello-the-oauth-20-client)), not one user's. `TRELLO_API_KEY` is no longer used: delete it from the group |
+| `TRELLO_TOKEN`, `TRELLO_LIST_ID`, `DROPBOX_REFRESH_TOKEN`, `CALENDAR_TOKEN_FILE`, `*_PROVIDER` | Removed (#111) | Nowhere: the service refuses to start if any is set |
+| `STATE_DB_URL` (production) | Secret | Product Render environment group, by hand: the state database's Internal Database URL ([State database](#state-database)) |
+| `STATE_DB_URL` (disposable) | Configuration | `product/infra/main.tf`: `memory://`, the in-memory store |
+| `PUBLIC_BASE_URL` (#107) | Configuration | `product/infra/main.tf`. Production: `https://<service_name>.onrender.com`, or `public_base_url` in `infra/variables.tf` if Render gave the service another URL. It must match the Clerk OAuth application's redirect URI, `<PUBLIC_BASE_URL>/auth/callback`. Disposable: its own onrender.com URL |
+| `CLERK_ISSUER`, `CLERK_CLIENT_ID`, `CLERK_CLIENT_SECRET` (#107) | Secret (the client secret) and the configuration that goes with it | Production: product Render environment group, by hand, all three from the same Clerk OAuth application ([evidence/clerk-setup.md](evidence/clerk-setup.md)). Disposable: placeholders in `product/infra/main.tf`, so it starts; signing in there does not work |
+| `CLERK_SECRET_KEY` (#110) | Secret | Production: product Render environment group, by hand: the Backend API secret key (`sk_...`) of the same Clerk instance, from the Clerk dashboard's API keys page. **Add it before deploying this change**, or the service refuses to start. Disposable: a placeholder in `product/infra/main.tf`; deleting an account there deletes the local data and logs `account_delete_clerk_failed` |
 | `PRODUCT_SECRETS_ENV_GROUP_ID` | Configuration | GitHub repository variable |
 | `RENDER_SERVICE_ID`, `SERVICE_URL` | Configuration | Variables of `product-production` and `product-disposable` |
 | `RENDER_API_KEY`, `TF_API_TOKEN`, `RENDER_OWNER_ID` | Secret / configuration | GitHub, as for HW2 |
 
-No credential is in the repository, the image or Terraform state. The token
-file is mounted at run time, never baked into the image (`.dockerignore`
-excludes every `*.json`, and the disposable check fails if a credential file
-is found in the image).
+No credential is in the repository, the image or Terraform state.
+(`.dockerignore` excludes every `*.json`, and the disposable check fails if
+a credential file is found in the image.) Users' Google tokens are stored
+only encrypted, in the state database.
 
 ## One-time setup (human only)
 
@@ -81,48 +93,127 @@ owner or a repository admin.
       `ospsd-team4-product-render` with the **CLI-driven workflow**.
 - [ ] **Settings, General, Execution Mode: Local** (as for HW2).
 
-### 2. Google Calendar test account (Team 5's calendar)
+### 2. Google Calendar OAuth client
 
-- [ ] Create a dedicated Google test account. Do not use a personal one.
-- [ ] In Google Cloud, create a project, enable the **Google Calendar API**,
-      configure the OAuth consent screen in **Testing** and add the test
-      account as a test user.
-- [ ] Create an OAuth client of type **Desktop app** and download its JSON.
-      Keep it outside the repository.
-- [ ] From `product/`, write the token file outside the repository:
+Each user connects their own Google Calendar (#113), so there is no shared
+token or token file. The service needs one OAuth client to ask for their
+consent.
 
-  ```sh
-  uv run python -m team5_calendar.authorize \
-    --client-secrets ~/.config/ospsd-team4/google-client.json \
-    --token-file ~/.config/ospsd-team4/google-calendar-token.json
-  ```
+- [ ] In Google Cloud, create a project and enable the **Google Calendar
+      API**.
+- [ ] Configure the OAuth consent screen with exactly these scopes:
+      `openid`, `email` and `https://www.googleapis.com/auth/calendar.events`.
+      Add no other scope; never the full `calendar` scope.
+- [ ] Create an OAuth client of type **Web application**, separate from the
+      client Clerk uses for sign-in. Its authorized redirect URI is
+      `<PUBLIC_BASE_URL>/v1/connections/google_calendar/callback`, exactly
+      (for the default service, `https://ospsd-team4-product.onrender.com/v1/connections/google_calendar/callback`).
+- [ ] Set `GOOGLE_CALENDAR_CLIENT_ID` and `GOOGLE_CALENDAR_CLIENT_SECRET` in
+      the product Render environment group (the secrets env group), by hand.
+      Never commit them.
+- [ ] **Publish the consent screen: set its publishing status to "In
+      production" before launch.** While it is in **Testing**, Google expires
+      every refresh token after 7 days, so each user would have to
+      reconnect weekly. A user whose grant expired sees 409
+      `reconnect_required`.
+- [ ] While the consent screen is still in Testing, add every tester's
+      Google account as a **test user**; anyone else is refused at Google's
+      consent screen.
+- [ ] `openid` and `email` are non-sensitive scopes, but
+      `https://www.googleapis.com/auth/calendar.events` is a Google
+      **sensitive** scope. An app that is "In production" but not yet
+      verified by Google shows users an "unverified app" warning and has a
+      user cap until Google verifies it. That is acceptable for the course's
+      handful of testers.
 
-- [ ] Testing-mode grants can expire (Google documents 7 days for refresh
-      tokens of apps in Testing). Re-authorize and replace the secret file
-      shortly before any demo or grading date. An expired token shows up as
-      `service_not_configured` on the `create_events` step.
+### 3. Dropbox (the OAuth app)
 
-### 3. Dropbox (Team 3's storage)
+Each user connects their own Dropbox, so this is the OAuth app they connect
+through, not one account's login.
 
-Already done for the live round trip
-(`product/docs/evidence/dropbox-roundtrip.md`): the app key and secret, and
-the refresh token in `~/.config/ospsd-team4/dropbox_token.json`. Copy the
-token without printing it: `jq -r .refresh_token ~/.config/ospsd-team4/dropbox_token.json | pbcopy`.
+- [ ] In the [Dropbox App Console](https://www.dropbox.com/developers/apps),
+      create a **Scoped access** app with **App folder** access. Docs go to
+      `Apps/<app name>/` in each user's own Dropbox, so the service can
+      never read the rest of it.
+- [ ] **Permissions**: tick only `files.content.read` and
+      `files.content.write`, and submit. (`account_info.read`, the default
+      permission every app has, is used only to show which account is
+      connected.)
+- [ ] **Redirect URIs**: add `<PUBLIC_BASE_URL>/v1/connections/dropbox/callback`
+      exactly, for example
+      `https://ospsd-team4-product.onrender.com/v1/connections/dropbox/callback`.
+- [ ] Put the **App key** and **App secret** in the environment group as
+      `DROPBOX_APP_KEY` and `DROPBOX_APP_SECRET` (step 5). Remove
+      `DROPBOX_REFRESH_TOKEN` from it if it is there: startup refuses it.
+- [ ] Set `DROPBOX_CONNECTOR=ospsd_team4_product.connectors.dropbox:DropboxConnector`
+      (or `...:Team1DropboxConnector` for Team 1's package).
 
-### 4. Trello
+No folder is created: each doc is written to `/standup-<YYYY-MM-DD>.md` at
+the root of the user's own App Folder, which always exists. (The earlier
+"create `/standups`" step is gone.) A user who removes the app in Dropbox,
+or whose token Dropbox rejects, gets 409 `reconnect_required` and connects
+again.
 
-- [ ] Create a separate Trello list for the product (owner decision): the
-      service plans every issue in it. The HW2 test account's key and a
-      30-day token can be reused (`docs/DEPLOYMENT.md`, prerequisites).
+**`.env` files.** Team 3's package loads a `.env` file when it is imported.
+The image excludes every `.env` (`.dockerignore`), and startup checks for the
+removed variables (including `DROPBOX_REFRESH_TOKEN`) again after the
+connectors are loaded, so a `.env` that sets one stops the service rather
+than being used. Do not copy a `.env` into a deployment.
+
+### 4. Trello (the OAuth 2.0 client)
+
+Each user connects their own Trello account and chooses their own list, so
+this is the OAuth client they connect through, not one account's key.
+Nothing here is confirmed live yet: see
+[evidence/trello-oauth.md](evidence/trello-oauth.md).
+
+- [ ] Sign in to Trello with the account that owns the workspace. In the
+      [apps admin](https://trello.com/apps/admin) (Power-Ups are now called
+      apps), create an app (any name, for example FocusDay) in that
+      workspace. You must be an admin of the app. Trello's client configuration page says
+      Power-Up OAuth 2.0 clients are limited to members of the Power-Up's
+      workspace: demo users must be members of it.
+- [ ] Open the app's **OAuth 2.0** tab and set **Client security type** to
+      **Confidential** (the default, Public, has no secret).
+- [ ] **Callback URL**: add `<PUBLIC_BASE_URL>/v1/connections/trello/callback`
+      exactly, for example
+      `https://ospsd-team4-product.onrender.com/v1/connections/trello/callback`.
+      For local runs also add
+      `http://127.0.0.1:8000/v1/connections/trello/callback`: Trello
+      accepts it (live check (d)), so no tunnel is needed.
+- [ ] **Scopes**: tick only **Read boards** (`read:board:trello`) and
+      **Write boards** (`write:board:trello`, for deleting completed cards),
+      then **Save**. `offline_access` is not in the table: the service requests
+      it in the authorize URL. `read:member:trello` is not needed (live
+      check (f)).
+- [ ] Put the **client ID** and **client secret** in the environment group
+      as `TRELLO_CLIENT_ID` and `TRELLO_CLIENT_SECRET` (step 5). Remove
+      `TRELLO_API_KEY`, `TRELLO_TOKEN` and `TRELLO_LIST_ID` from it: startup
+      refuses the last two.
+- [ ] Set `TRELLO_CONNECTOR=ospsd_team4_product.connectors.trello:TrelloConnector`
+      (already in `product/infra/main.tf`).
+
+No shared list is configured. After connecting, each user lists their boards
+(`GET /v1/connections/trello/lists`) and picks the list to plan from
+(`PUT /v1/connections/trello/settings`); until they do, focus-day,
+issue-status and progress answer 412 `precondition_failed` on `list_id`.
 
 ### 5. Render environment group
 
 - [ ] **Dashboard, Environment Groups, New**: `ospsd-team4-product-secrets`.
-- [ ] Add the six variables: `TRELLO_API_KEY`, `TRELLO_TOKEN`,
-      `TRELLO_LIST_ID` (the product list), `DROPBOX_APP_KEY`,
-      `DROPBOX_APP_SECRET`, `DROPBOX_REFRESH_TOKEN`.
-- [ ] Add a **secret file** named `google-calendar-token.json` with the token
-      file's contents.
+- [ ] Add `TOKEN_ENCRYPTION_KEYS` (product README, "Configuration", for how
+      to generate one) and the app credentials `TRELLO_CLIENT_ID` and
+      `TRELLO_CLIENT_SECRET` (the Trello OAuth client, step 4),
+      `DROPBOX_APP_KEY` and `DROPBOX_APP_SECRET` (the Dropbox OAuth app,
+      step 3). Never add `TRELLO_TOKEN`, `TRELLO_LIST_ID`,
+      `DROPBOX_REFRESH_TOKEN` or `CALENDAR_TOKEN_FILE`: since #111 the
+      service refuses to start with any of them set. `TRELLO_API_KEY` is no
+      longer used (#112).
+- [ ] Add `GOOGLE_CALENDAR_CLIENT_ID` and `GOOGLE_CALENDAR_CLIENT_SECRET`
+      from the Web application OAuth client of
+      [step 2](#2-google-calendar-oauth-client).
+- [ ] Create the state database and add `STATE_DB_URL`
+      ([State database](#state-database), steps 1 and 2).
 - [ ] Note the group's `evg-...` ID.
 
 ### 6. GitHub (repository admin)
@@ -161,25 +252,93 @@ ID: the first release therefore stops after pushing the image.
    `RENDER_SERVICE_ID` and `SERVICE_URL` of `product-production` (and
    `product-disposable`).
 5. [ ] **First release.** Re-run the failed jobs of step 1's run. Expected:
-   `deploy` goes live, `/readyz` reports the commit, `smoke` passes (live
-   mode), `record` records `success`.
+   `deploy` goes live, `/readyz` reports the commit, `smoke` passes,
+   `record` records `success`.
 6. [ ] **Idempotency.** Run the apply again with nothing filled in: both plans
    show *No changes*.
 7. [ ] **Disposable** (if created): Actions, **Release (product)**, target
-   `disposable`. The smoke check runs a full focus day and a replay on the
-   in-memory providers.
+   `disposable`. The smoke check runs as for production.
 
-If step 5 fails at startup with `CALENDAR_TOKEN_FILE does not name a
-readable file`, the secret file is missing, misnamed, or not readable by the
-image's non-root user (uid 10001). That last case is not yet verified on
-Render; the service log names the variable, never its value.
+If step 5's deploy ends as `update_failed`, read the service log on Render:
+a `startup_config_invalid` line names the variable at fault (never its
+value), e.g. `TRELLO_TOKEN is set`, `Missing required configuration:
+TOKEN_ENCRYPTION_KEYS` or `Missing required configuration:
+GOOGLE_CALENDAR_CLIENT_ID` (add it from
+[step 2](#2-google-calendar-oauth-client)).
+
+**Upgrading a deployment from before #111.** The release with per-user
+connections refuses to start while the old variables are set. Before
+re-running it: in the environment group, add `TOKEN_ENCRYPTION_KEYS` and
+delete `TRELLO_TOKEN`, `TRELLO_LIST_ID` and `DROPBOX_REFRESH_TOKEN` (the
+`google-calendar-token.json` secret file may be deleted too); then run
+**Terraform apply (product)**, which replaces the `*_PROVIDER` and
+`CALENDAR_TOKEN_FILE` service variables with the `*_CONNECTOR` ones.
+Since #113 production also needs `GOOGLE_CALENDAR_CLIENT_ID` and
+`GOOGLE_CALENDAR_CLIENT_SECRET` in the environment group.
+
+## State database
+
+Approved plans, remaining work and the completion log live in one Postgres
+database that every instance of the service shares
+([DESIGN.md, State store](DESIGN.md#state-store)). It is created by hand,
+not by Terraform: a Terraform-managed database would put its password in
+Terraform state. The service creates and migrates its own tables on
+startup (`src/ospsd_team4_product/schema.py`), so the database only has
+to exist. Rolling back a release does not undo a migration: the older
+release runs on the newer tables, which is why migrations stay additive.
+
+1. [ ] **Create it.** Render dashboard, **New**, **Postgres**:
+   - Name `ospsd-team4-product-state`, database `focus_day`, user
+     `focus_day` (any names work; they end up in the URL).
+   - Region **Virginia (US East)**, the service's region
+     (`product/infra/variables.tf`). The service reaches it over Render's
+     private network only if both are in the same region.
+   - Instance type **Free**, PostgreSQL version 17 (CI and
+     `docker-compose.yml` use 17).
+
+   A workspace may have only one free database at a time. If the workspace
+   already has one, delete it first or choose a paid type.
+2. [ ] **Give the service its URL.** On the database's page, **Connect**,
+   copy the **Internal Database URL** (`postgresql://focus_day:...@dpg-...-a/focus_day`;
+   no `.render.com` host). Add it to the environment group
+   `ospsd-team4-product-secrets` as `STATE_DB_URL`. Do not use the External
+   URL: it goes over the internet and is not needed.
+3. [ ] **Check it.** After the next deploy, the service log has no
+   `startup_config_invalid` line (startup refuses an unreachable database),
+   and a signed-in `POST /v1/focus-day` confirm then ends with
+   `{"name": "save_plan", "status": "ok", ...}`.
+
+**Order for an existing deployment.** The release that adds the store (#85)
+refuses to start without `STATE_DB_URL`. Do steps 1 and 2 **before** merging
+it: the running, older image ignores the extra variable, so adding it first
+is safe. If the release went out first, `deploy` fails with
+`Missing required configuration: STATE_DB_URL` in the log and the previous
+deploy keeps serving; do steps 1 and 2, then re-run the failed release.
+
+**Renewal.** Render's free databases expire 30 days after creation and are
+deleted 14 days after that unless upgraded ([Render: Deploy for
+Free](https://render.com/docs/free)). Before the expiry date shown on the
+database's page, either upgrade it to a paid type (keeps the data) or
+create a new free one and replace `STATE_DB_URL` (loses every saved plan,
+remaining share and log entry; the service recreates the empty tables).
+While the database is down or expired, a running service fails each request
+at the `save_plan` step (500, `retryable`), and a new deploy or restart
+cannot start (`Cannot connect to state database`), so Render keeps the
+previous deploy serving.
+
+**Rollback.** Rolling back to a release from before #85 leaves the
+database untouched; that release ignores `STATE_DB_URL` and saves nothing.
+Rolling forward again resumes saving. No migration is involved: the tables
+are only ever created, never altered.
 
 ## Verify locally
 
 ```sh
 cd product
 uv run pytest                                  # includes the smoke-check tests
-cd .. && product/scripts/disposable_env.sh     # build the image and check it
+# The state store tests need a Postgres to wipe (README.md, Checks):
+TEST_STATE_DB_URL=postgresql://focus_day:focus_day@localhost:55432/focus_day_test uv run pytest
+cd .. && product/scripts/disposable_env.sh     # build the image and check it (starts its own Postgres)
 cd product/infra && terraform init -backend=false && terraform validate && terraform test
 ```
 
@@ -199,5 +358,29 @@ or docs a faulty release created.
   `terraform login`, `RENDER_API_KEY` and `RENDER_OWNER_ID` exported), or
   delete it in the Render dashboard and then remove it from state. There is
   no destroy workflow for the product.
-- By hand: the environment group, the GitHub environments and variable, the
-  HCP workspace, the Google OAuth client and token, the Dropbox app.
+- By hand: the environment group, the state database
+  (`ospsd-team4-product-state`; deleting it deletes every saved plan), the
+  GitHub environments and variable, the HCP workspace, the Google OAuth
+  client, the Dropbox app.
+
+## State database
+
+Release notes for #109 (identity from the session on every operation).
+This is a **breaking** change:
+
+- **Migration 6 discards all existing plans, remaining work and progress
+  log entries.** The four state tables (`approved_plans`, `plan_blocks`,
+  `remaining_work`, `progress_log`) were keyed by a client-supplied
+  `assignee` string, so no row can be attributed to a user. Startup drops
+  them and creates the `user_id`-keyed tables, once, under the advisory lock
+  (several instances starting together are safe). It cannot be undone:
+  rolling back the code does not bring the rows back, and the previous
+  release cannot run on the new tables. Take a database backup first if the
+  data matters, and tell users to book their days again.
+- `POST /v1/focus-day` and `POST /v1/progress` no longer accept `assignee`
+  (422), and every operation needs a signed-in session (401 otherwise).
+- Each write now holds one extra database connection for its duration (the
+  per-user write lock), in addition to the pool of 5.
+- The release smoke check signs in only if `SMOKE_ACCESS_TOKEN` is set (how a
+  live token is provisioned is #119's); without it only the signed-out and
+  readiness checks run.
