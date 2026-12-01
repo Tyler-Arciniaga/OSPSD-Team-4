@@ -21,9 +21,15 @@ from textual.widgets import Footer, Input, Label, LoadingIndicator, OptionList, 
 from textual.widgets.option_list import Option
 
 from focus_day_tui import status_view
-from focus_day_tui.client import IssueRef, RequestFailure
+from focus_day_tui.client import (
+    IssueRef,
+    RequestFailure,
+    needs_trello_list,
+    reconnect_provider,
+)
 from focus_day_tui.form import parse_zone
 from focus_day_tui.messages import status_failure_lines
+from focus_day_tui.reconnect_banner import ReconnectBanner
 from focus_day_tui.status_query import FieldProblems, StatusQuery, parse_status_query
 from focus_day_tui.status_view import IssueCard, MatchList
 from focus_day_tui.tabs import tab_line
@@ -43,6 +49,7 @@ ERROR_WIDGET = {"query": "#error-query", "day": "#error-status-day"}
 
 
 class StatusScreen(Screen[None]):
+    TAB = "status"
     BINDINGS: ClassVar[list[BindingType]] = [
         Binding("escape", "stop_waiting", "Stop waiting"),
         # Reached when nothing is loading (check_action). Shown, because
@@ -81,6 +88,7 @@ class StatusScreen(Screen[None]):
             with Horizontal(id="status-loading"):
                 yield LoadingIndicator()
                 yield Label("", id="status-loading-text")
+            yield ReconnectBanner()
             yield Static("", id="status-messages")
             yield Static("", id="matches-header")
             yield OptionList(id="matches")
@@ -153,6 +161,7 @@ class StatusScreen(Screen[None]):
             self.query_one(selector).display = False
         self.query_one("#matches", OptionList).clear_options()
         self.show_messages([])
+        self.query_one(ReconnectBanner).hide()
 
     def show_card(self, card: IssueCard) -> None:
         self.card = card
@@ -268,6 +277,11 @@ class StatusScreen(Screen[None]):
             ),
             "error",
         )
+        provider = reconnect_provider(failure.error)
+        if provider is not None:
+            self.query_one(ReconnectBanner).show(provider)
+        if needs_trello_list(failure.error):
+            self.focus_app.choose_list()
 
     # Actions
 

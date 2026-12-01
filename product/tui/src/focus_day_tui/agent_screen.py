@@ -16,6 +16,8 @@ if TYPE_CHECKING:
 
 
 class AgentScreen(Screen[None]):
+    TAB = "agent"
+
     @property
     def focus_app(self) -> FocusDayApp:
         return cast("FocusDayApp", self.app)

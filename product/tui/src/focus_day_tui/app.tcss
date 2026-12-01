@@ -277,3 +277,168 @@
     margin-top: 1;
     color: $text-muted;
 }
+
+/* Focus day: whose day it plans (#115) */
+
+#planning-as {
+    margin-top: 1;
+    color: $text-muted;
+}
+
+/* Reconnect banner (#115) */
+
+.reconnect-banner {
+    height: auto;
+    margin-top: 1;
+    padding: 0 1;
+    color: $warning;
+    background: $warning 10%;
+    border-left: thick $warning;
+}
+
+.reconnect-text {
+    width: 1fr;
+}
+
+.reconnect-button {
+    margin-left: 1;
+}
+
+/* Connections screen (#115) */
+
+#connections-body, #account-body {
+    height: 1fr;
+    padding: 0 2;
+}
+
+#connections-intro {
+    margin-top: 1;
+    color: $text-muted;
+}
+
+.provider-row {
+    height: auto;
+    margin-top: 1;
+}
+
+.provider-name {
+    width: 17;
+    text-style: bold;
+}
+
+.provider-status {
+    width: 20;
+}
+
+.status-connected {
+    color: $success;
+}
+
+.status-reconnect_required {
+    color: $warning;
+}
+
+.status-not_connected, .status-unknown {
+    color: $text-muted;
+}
+
+.provider-detail {
+    width: 1fr;
+}
+
+.provider-row Button {
+    margin-left: 1;
+}
+
+#connect-waiting {
+    height: 1;
+    margin-top: 1;
+}
+
+#connect-waiting LoadingIndicator {
+    width: 6;
+    height: 1;
+}
+
+#connect-text {
+    width: 1fr;
+}
+
+#connect-url {
+    margin-top: 1;
+    color: $text-muted;
+}
+
+#connections-message, #account-message {
+    margin-top: 1;
+}
+
+#connections-message.error, #account-message.error {
+    color: $error;
+}
+
+#connections-message.ok, #account-message.ok {
+    color: $success;
+}
+
+/* Choose list and Disconnect dialogs (#115) */
+
+ChooseListScreen, ConfirmDisconnect {
+    align: center middle;
+}
+
+#choose-list, #confirm-disconnect {
+    width: 70;
+    max-width: 90%;
+    height: auto;
+    max-height: 80%;
+    padding: 1 2;
+    border: round $primary;
+    background: $surface;
+}
+
+#lists {
+    height: auto;
+    max-height: 16;
+    margin-top: 1;
+}
+
+#choose-list-message.error {
+    color: $error;
+}
+
+#choose-list-hint {
+    margin-top: 1;
+    color: $text-muted;
+}
+
+#confirm-text {
+    margin-top: 1;
+}
+
+#confirm-buttons {
+    height: auto;
+    margin-top: 1;
+}
+
+#confirm-buttons Button {
+    margin-right: 2;
+}
+
+/* Account screen (#115) */
+
+.account-label {
+    width: 14;
+}
+
+#account-body .line Input {
+    width: 40;
+}
+
+#account-body .line Button {
+    margin-left: 1;
+}
+
+#delete-warning {
+    color: $text-muted;
+}

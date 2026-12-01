@@ -5,7 +5,13 @@ says what went wrong and what to do next; none decides anything for the
 person.
 """
 
-from focus_day_tui.client import ApiError, FocusDayResult, RequestFailure, Step
+from focus_day_tui.client import (
+    ApiError,
+    FocusDayResult,
+    RequestFailure,
+    Step,
+    needs_trello_list,
+)
 
 STEP_LABELS = {
     "validate": "Checked your request",
@@ -52,6 +58,53 @@ CHECK_QUERY_TRUNCATED = (
 TRUNCATED_MARK = "newest 100 issues"
 TRY_AGAIN = "Try again in a minute."
 SAFE_TO_ASK_AGAIN = "Asking again is safe: this only reads."
+
+# Connections and account (#115)
+PROVIDER_NAMES = {
+    "trello": "Trello",
+    "google_calendar": "Google Calendar",
+    "dropbox": "Dropbox",
+}
+STATUS_TEXT = {
+    "connected": "Connected",
+    "reconnect_required": "Needs reconnecting",
+    "not_connected": "Not connected",
+}
+RECONNECT_THEN_RETRY = "Press Reconnect, then try again."
+CHOOSE_LIST_THEN_RETRY = "Choose a Trello list, then try again."
+NOT_CONNECTED_TRY_AGAIN = "Not connected. Try again."
+LIST_NOT_CHOSEN = "List not chosen"
+DISCONNECT_PLANS_GONE = (
+    "This removes your saved plans and pending approvals, and cancels any "
+    "unfinished replay. Events already in your calendar stay there."
+)
+DISCONNECT_PLANS_STAY = (
+    "This cancels pending approvals and any unfinished replay. Your saved plans stay."
+)
+DELETE_ACCOUNT_WARNING = (
+    "This deletes your account and everything the service saved for you. "
+    "It cannot be undone."
+)
+
+
+def provider_name(provider: str) -> str:
+    return PROVIDER_NAMES.get(provider, provider)
+
+
+def needs_reconnecting(provider: str) -> str:
+    return f"{provider_name(provider)} needs reconnecting"
+
+
+def open_to_connect(provider: str, url: str) -> str:
+    return f"Open this address to connect {provider_name(provider)}: {url}"
+
+
+def revoke_hint(revoke_url: str) -> str:
+    return f"Also revoke Focus Day at {revoke_url}"
+
+
+def disconnect_warning(provider: str) -> str:
+    return DISCONNECT_PLANS_STAY if provider == "dropbox" else DISCONNECT_PLANS_GONE
 
 
 def step_label(name: str) -> str:
@@ -171,6 +224,11 @@ def error_lines(
                 f"The {service} is not configured.",
                 "Ask the operator to re-authorize or configure it.",
             ]
+        case "reconnect_required":
+            name = provider_name(error.provider or "the provider")
+            lines = [f"{name} needs reconnecting.", RECONNECT_THEN_RETRY]
+        case "precondition_failed" if needs_trello_list(error):
+            lines = [_sentence(error.message), CHOOSE_LIST_THEN_RETRY]
         case "precondition_failed" if error.step == "plan":
             lines = [PLAN_CHANGED]
         case "precondition_failed":

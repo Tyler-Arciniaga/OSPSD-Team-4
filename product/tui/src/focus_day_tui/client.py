@@ -22,7 +22,7 @@ instead (replaying the replaced refresh token would revoke the session).
 
 import asyncio
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal
 
@@ -51,6 +51,10 @@ class ApiError:
     retryable: bool = False
     may_have_applied: bool = False
     details: tuple[tuple[str, str], ...] = ()
+    # For `reconnect_required` (ERRORS.md): `details` is an object naming the
+    # provider and why, not a list of fields.
+    provider: str | None = None
+    reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -104,6 +108,22 @@ class FocusDayResult:
             and self.error is not None
             and self.error.code == "precondition_failed"
         )
+
+
+def reconnect_provider(error: ApiError | None) -> str | None:
+    """The provider to reconnect, when `error` is 409 `reconnect_required`."""
+    if error is not None and error.code == "reconnect_required":
+        return error.provider
+    return None
+
+
+def needs_trello_list(error: ApiError | None) -> bool:
+    """Whether `error` is the 412 for a Trello list that was never chosen."""
+    return (
+        error is not None
+        and error.code == "precondition_failed"
+        and any(name == "list_id" for name, _ in error.details)
+    )
 
 
 FailureKind = Literal["error", "unreachable", "timeout", "unexpected", "signed_out"]
@@ -172,9 +192,23 @@ def _list(value: object) -> list[Any]:
     return value
 
 
+def _optional_str(value: object) -> str | None:
+    return value if isinstance(value, str) else None
+
+
 def parse_error(value: object) -> ApiError:
     data = _dict(value)
     details = data.get("details") or []
+    if isinstance(details, dict):
+        return ApiError(
+            code=_str(data.get("code")),
+            message=_str(data.get("message")),
+            step=None if data.get("step") is None else _str(data["step"]),
+            retryable=_bool(data.get("retryable", False)),
+            may_have_applied=_bool(data.get("may_have_applied", False)),
+            provider=_optional_str(details.get("provider")),
+            reason=_optional_str(details.get("reason")),
+        )
     return ApiError(
         code=_str(data.get("code")),
         message=_str(data.get("message")),
@@ -369,6 +403,116 @@ def parse_issue_status(
         return RequestFailure("unexpected", http_status, trace_id=trace_id)
 
 
+@dataclass(frozen=True)
+class Connection:
+    """One provider's connection (`GET /v1/connections`)."""
+
+    provider: str
+    status: str  # connected, reconnect_required or not_connected
+    account_label: str | None
+    list_id: str | None  # Trello's chosen list; the API has no names
+
+
+@dataclass(frozen=True)
+class TrelloList:
+    list_id: str
+    list_name: str
+
+
+@dataclass(frozen=True)
+class TrelloBoard:
+    board_id: str
+    board_name: str
+    lists: tuple[TrelloList, ...]
+
+
+@dataclass(frozen=True)
+class Disconnected:
+    """What `DELETE /v1/connections/{provider}` answered."""
+
+    revoked_at_provider: bool
+    revoke_url: str | None
+
+
+@dataclass(frozen=True)
+class Account:
+    id: str
+    display_name: str
+
+
+def parse_connection(value: object) -> Connection:
+    data = _dict(value)
+    settings = data.get("settings")
+    list_id = _dict(settings).get("list_id") if settings else None
+    return Connection(
+        provider=_str(data.get("provider")),
+        status=_str(data.get("status")),
+        account_label=_optional_str(data.get("account_label")),
+        list_id=_optional_str(list_id),
+    )
+
+
+def _parse_connections(status: int, body: object) -> tuple[Connection, ...]:
+    if status != 200:
+        raise _Unexpected
+    return tuple(
+        parse_connection(item) for item in _list(_dict(body).get("connections"))
+    )
+
+
+def _parse_authorize_url(status: int, body: object) -> str:
+    if status != 200:
+        raise _Unexpected
+    return _str(_dict(body).get("authorize_url"))
+
+
+def _parse_disconnected(status: int, body: object) -> Disconnected:
+    if status == 204:
+        return Disconnected(True, None)
+    if status != 200:
+        raise _Unexpected
+    data = _dict(body)
+    return Disconnected(
+        _bool(data.get("revoked_at_provider")), _optional_str(data.get("revoke_url"))
+    )
+
+
+def _parse_boards(status: int, body: object) -> tuple[TrelloBoard, ...]:
+    if status != 200:
+        raise _Unexpected
+    return tuple(
+        TrelloBoard(
+            board_id=_str(_dict(board).get("board_id")),
+            board_name=_str(board.get("board_name")),
+            lists=tuple(
+                TrelloList(
+                    _str(_dict(item).get("list_id")), _str(item.get("list_name"))
+                )
+                for item in _list(board.get("lists"))
+            ),
+        )
+        for board in _list(body)
+    )
+
+
+def _parse_connection(status: int, body: object) -> Connection:
+    if status != 200:
+        raise _Unexpected
+    return parse_connection(body)
+
+
+def _parse_account(status: int, body: object) -> Account:
+    if status != 200:
+        raise _Unexpected
+    data = _dict(body)
+    return Account(_str(data.get("id")), _str(data.get("display_name")))
+
+
+def _parse_deleted(status: int, body: object) -> None:
+    if status != 204:
+        raise _Unexpected
+
+
 SESSION_ENDED = "Your session ended. Sign in again."
 REAUTHENTICATE = "For this action, confirm it's you: sign in again."
 NOT_SIGNED_IN = "You are not signed in on this device."
@@ -416,6 +560,16 @@ def _error_code(body: object) -> str | None:
 
 
 Sent = tuple[int, object, str | None]
+
+
+def _plain_failure(status: int, body: object, trace_id: str | None) -> RequestFailure:
+    """A plain `{"error": {...}}` body, or an unexpected one."""
+    try:
+        return RequestFailure(
+            "error", status, parse_error(_dict(_dict(body).get("error"))), trace_id
+        )
+    except _Unexpected:
+        return RequestFailure("unexpected", status, trace_id=trace_id)
 
 
 class ApiClient:
@@ -742,3 +896,66 @@ class ApiClient:
                 return answer
 
         return RequestFailure("unexpected", status, trace_id=trace_id)
+
+    # Connections and account (#110, #111, #112)
+
+    async def _call[T](
+        self,
+        method: str,
+        path: str,
+        parse: Callable[[int, object], T],
+        body: dict[str, Any] | None = None,
+    ) -> T | RequestFailure:
+        """A signed request whose success body `parse` reads; a 4xx or 5xx
+        is a plain error body."""
+        sent = await self._send(method, path, body)
+        if isinstance(sent, RequestFailure):
+            return sent
+        status, payload, trace_id = sent
+        if status >= 400:
+            return _plain_failure(status, payload, trace_id)
+        try:
+            return parse(status, payload)
+        except _Unexpected:
+            return RequestFailure("unexpected", status, trace_id=trace_id)
+
+    async def connections(self) -> tuple[Connection, ...] | RequestFailure:
+        return await self._call("GET", "/v1/connections", _parse_connections)
+
+    async def connect(self, provider: str) -> str | RequestFailure:
+        """`POST /v1/connections/{provider}`: the provider's authorize URL."""
+        return await self._call(
+            "POST", f"/v1/connections/{provider}", _parse_authorize_url
+        )
+
+    async def disconnect(self, provider: str) -> Disconnected | RequestFailure:
+        return await self._call(
+            "DELETE", f"/v1/connections/{provider}", _parse_disconnected
+        )
+
+    async def trello_lists(self) -> tuple[TrelloBoard, ...] | RequestFailure:
+        return await self._call("GET", "/v1/connections/trello/lists", _parse_boards)
+
+    async def choose_trello_list(self, list_id: str) -> Connection | RequestFailure:
+        return await self._call(
+            "PUT",
+            "/v1/connections/trello/settings",
+            _parse_connection,
+            {"list_id": list_id},
+        )
+
+    async def me(self) -> Account | RequestFailure:
+        return await self._call("GET", "/v1/me", _parse_account)
+
+    async def rename(self, display_name: str) -> Account | RequestFailure:
+        """`PATCH /v1/me`; the stored sign-in takes the new name."""
+        account = await self._call(
+            "PATCH", "/v1/me", _parse_account, {"display_name": display_name}
+        )
+        if not isinstance(account, RequestFailure) and self.credential is not None:
+            self.adopt(replace(self.credential, display_name=account.display_name))
+        return account
+
+    async def delete_account(self) -> None | RequestFailure:
+        """`DELETE /v1/me`; the caller forgets the credential."""
+        return await self._call("DELETE", "/v1/me", _parse_deleted, {"confirm": True})
