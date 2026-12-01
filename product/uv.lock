@@ -1223,7 +1223,7 @@ requires-dist = [
     { name = "psycopg", extras = ["binary", "pool"], specifier = ">=3.3.9" },
     { name = "pydantic", specifier = ">=2.14" },
     { name = "pyjwt", extras = ["crypto"], specifier = ">=2.10" },
-    { name = "team-4-issue-tracker-trello", git = "https://github.com/Tyler-Arciniaga/OSPSD-Team-4.git?subdirectory=team-4-trello-impl&rev=88e3fa75f858fda405e65a167165a998d0ffa446" },
+    { name = "team-4-issue-tracker-trello", git = "https://github.com/Tyler-Arciniaga/OSPSD-Team-4.git?subdirectory=team-4-trello-impl&tag=team-4-issue-tracker-trello-v1.2.0" },
     { name = "team1-dropbox-storage", git = "https://github.com/Dayana20/sandbox.git?subdirectory=packages%2Fteam1_dropbox&rev=784be97fc111338c6746b9d7288bf84a333a9b16" },
     { name = "team5-calendar", git = "https://github.com/OSPSD-Team-5/OSPSD-Team-5.git?subdirectory=packages%2Fteam5-calendar&tag=team5-calendar-v0.2.0" },
     { name = "tzdata", specifier = ">=2025.2" },
@@ -1815,7 +1815,7 @@ wheels = [
 [[package]]
 name = "team-4-issue-tracker-trello"
 version = "1.2.0"
-source = { git = "https://github.com/Tyler-Arciniaga/OSPSD-Team-4.git?subdirectory=team-4-trello-impl&rev=88e3fa75f858fda405e65a167165a998d0ffa446#88e3fa75f858fda405e65a167165a998d0ffa446" }
+source = { git = "https://github.com/Tyler-Arciniaga/OSPSD-Team-4.git?subdirectory=team-4-trello-impl&tag=team-4-issue-tracker-trello-v1.2.0#9dde22ec07b21dcbddb5cb72ad70d6521646ff6b" }
 dependencies = [
     { name = "issue-tracker-contract" },
 ]
