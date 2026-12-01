@@ -1,35 +1,69 @@
 """Run the tools requested by Gemini."""
 
+from datetime import date
+
 import httpx
-from pydantic import ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ospsd_team4_agent.gemini import ask_gemini
-from ospsd_team4_agent.tools import get_issue_status
+from ospsd_team4_agent.tools import (
+    ProgressReportInput,
+    get_issue_status,
+    propose_focus_day,
+    propose_progress,
+)
 from ospsd_team4_product.models import IssueStatusQuery
+
+
+class FocusDayArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    assignee: str = Field(min_length=1)
+    day: date
+
+
+class ProgressArgs(FocusDayArgs):
+    reports: list[ProgressReportInput] = Field(min_length=1)
 
 
 async def run_tool_call(
     client: httpx.AsyncClient,
     call: dict[str, object],
 ) -> dict[str, object]:
-    """Run a valid lookup or tell Gemini how to correct its tool call."""
-    if call.get("name") != "get_issue_status":
-        return {"error": "Unknown tool. Use get_issue_status."}
+    """Validate the requested tool's arguments and dispatch it."""
+    name = call.get("name")
+    args = call.get("args")
 
     try:
-        query = IssueStatusQuery.model_validate(call.get("args"))
+        if name == "get_issue_status":
+            query = IssueStatusQuery.model_validate(args)
+            if (query.issue_id is None) == (query.title is None):
+                return {"error": "Provide exactly one of issue_id or title."}
+            return await get_issue_status(client, query)
+
+        if name == "propose_focus_day":
+            plan = FocusDayArgs.model_validate(args)
+            return await propose_focus_day(client, assignee=plan.assignee, day=plan.day)
+
+        if name == "propose_progress":
+            progress = ProgressArgs.model_validate(args)
+            return await propose_progress(
+                client,
+                assignee=progress.assignee,
+                day=progress.day,
+                reports=progress.reports,
+            )
     except ValidationError as exc:
         return {
-            "error": "Invalid arguments for get_issue_status.",
+            "error": f"Invalid arguments for {name}.",
             "details": exc.errors(
                 include_input=False, include_url=False, include_context=False
             ),
         }
 
-    if (query.issue_id is None) == (query.title is None):
-        return {"error": "Provide exactly one of issue_id or title."}
-
-    return await get_issue_status(client, query)
+    return {
+        "error": "Unknown tool. Use get_issue_status, propose_focus_day, or propose_progress."
+    }
 
 
 def get_model_turn(reply: dict[str, object]) -> dict[str, object]:
