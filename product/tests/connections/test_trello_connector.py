@@ -892,6 +892,29 @@ def test_x2_a_trello_401_on_lists_marks_the_connection_and_is_409(
     clean(world, response.text, again.text)
 
 
+def test_x2_a_401_on_lists_does_not_mark_a_connection_made_meanwhile(
+    world: FakeTrello,
+    api: Api,
+    tr: Tr,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The old grant's 401 acts on the connection it was read from only."""
+    tr.user("alice")
+    original = TrelloConnector.boards
+
+    def reconnect_then_reject(self: TrelloConnector, tokens: Any) -> Any:
+        assert tr.connect("alice").status_code == 200  # a new connection
+        return original(self, tokens)  # the old token: rejected
+
+    monkeypatch.setattr(TrelloConnector, "boards", reconnect_then_reject)
+    world.fail_api["boards"] = 401
+
+    response = tr.lists("alice")
+
+    assert response.status_code == 409
+    assert tr.status("alice") == "connected"
+
+
 def test_x2_a_trello_401_on_settings_marks_the_connection_and_is_409(
     world: FakeTrello, api: Api, tr: Tr
 ) -> None:

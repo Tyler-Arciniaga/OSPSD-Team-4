@@ -33,7 +33,6 @@ from ospsd_team4_product.connections.connector import (
 )
 from ospsd_team4_product.connections.routes import ConnectionBody, connection_body
 from ospsd_team4_product.connections.service import ConnectionService
-from ospsd_team4_product.store import StoreError
 
 logger = logging.getLogger("ospsd_team4_product.connections")
 
@@ -94,24 +93,32 @@ def _boards(
     connectors: ConnectorSet = request.app.state.connectors
     trello = cast(TrelloLists, connectors.trello)
     try:
+        # The id before the token, like the connector hooks: if the user
+        # reconnects while Trello is called, the old grant's 401 must not
+        # mark the new connection.
+        before = service.record(user.id, "trello")
         tokens = service.tokens(user.id, "trello")
         try:
             return service, trello.boards(tokens)
         except ReconnectRequired:
             # Trello rejected the token: mark the connection, so the next
             # request fails fast. A failure to mark it never replaces the 409.
-            try:
-                service.mark_reconnect_required(user.id, "trello")
-            except StoreError as store_error:
-                logger.error(
-                    json.dumps(
-                        {
-                            "event": "mark_reconnect_required_failed",
-                            "provider": "trello",
-                            "cause": store_error.cause or "store_error",
-                        }
+            if before is not None:
+                try:
+                    service.mark_reconnect_required(
+                        user.id, "trello", connection_id=before.id
                     )
-                )
+                except Exception as hook_error:  # noqa: BLE001
+                    logger.error(
+                        json.dumps(
+                            {
+                                "event": "mark_reconnect_required_failed",
+                                "provider": "trello",
+                                "cause": getattr(hook_error, "cause", None)
+                                or type(hook_error).__name__,
+                            }
+                        )
+                    )
             raise
     except ReconnectRequired as exc:
         return _reconnect(exc)
