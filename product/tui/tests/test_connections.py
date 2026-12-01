@@ -76,13 +76,21 @@ async def test_the_tabs_switch_between_every_screen_and_keep_the_form(
         await settle(pilot)
         app.screen.query_one("#block-minutes", Input).value = "45"
         names = []
-        for keys in ("escape,n", "escape,a", "escape,s", "escape,n", "escape,f"):
+        for keys in (
+            "escape,n",
+            "escape,u",
+            "escape,a",
+            "escape,s",
+            "escape,n",
+            "escape,f",
+        ):
             await pilot.press(*keys.split(","))
             await settle(pilot)
             names.append(type(app.screen).__name__)
         assert names == [
             "ConnectionsScreen",
             "AccountScreen",
+            "AgentScreen",
             "StatusScreen",
             "ConnectionsScreen",
             "FocusDayScreen",

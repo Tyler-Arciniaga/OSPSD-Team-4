@@ -15,8 +15,9 @@ Screens available now:
 | --- | --- | --- |
 | `f` | Focus day | `POST /v1/focus-day` |
 | `s` | Status | `GET /v1/issue-status` |
+| `a` | Agent | `POST /v1/agent/messages` on the agent service (`--agent-url`) |
 | `n` | Connections | `GET /v1/connections`, `POST` and `DELETE /v1/connections/{provider}`, `GET /v1/connections/trello/lists`, `PUT /v1/connections/trello/settings` |
-| `a` | Account | `GET`, `PATCH` and `DELETE /v1/me` |
+| `u` | Account | `GET`, `PATCH` and `DELETE /v1/me` |
 
 The Progress screen comes with its endpoint (#86).
 
@@ -370,7 +371,7 @@ focus-day --sign-out              # or --sign-out-all after losing a device
 
 ### Account
 
-Press `a` for the Account screen:
+Press `u` for the Account screen:
 
 - **Display name**: the name from `GET /v1/me`. Type a new one next to
   **Rename** and press the button (or `Enter`): `PATCH /v1/me`. The name on
@@ -394,8 +395,9 @@ screen, and once you have signed in it repeats the action once.
 | --- | --- | --- |
 | `f` | Go to the Focus day form | always |
 | `s` | Go to Status (or back to its box) | always |
+| `a` | Go to Agent | always |
 | `n` | Go to Connections | always |
-| `a` | Go to Account | always |
+| `u` | Go to Account | always |
 | `Enter` | Submit / ask / pick a match / choose a list | in a form field, the match list or Choose list |
 | `b` | Book: approve and book the proposed plan | a plan is proposed |
 | `r` | Retry: finish the last run that stopped partway | a run is saved |
@@ -409,7 +411,7 @@ screen, and once you have signed in it repeats the action once.
 | `Esc` | Close Choose list or Disconnect without doing anything | in either dialog |
 | `Ctrl+P` | Command palette: Sign out, Sign out everywhere | when signed in |
 
-`f`, `s`, `n`, `a`, `b`, `r`, `c` and `q` type into a text field when one is focused; press
+`f`, `s`, `a`, `n`, `u`, `b`, `r`, `c` and `q` type into a text field when one is focused; press
 `Esc` first. The footer always lists the keys that work right now.
 
 ## What it saves

@@ -39,7 +39,7 @@ def shown(app: FocusDayApp, selector: str) -> str:
 
 async def open_account(pilot: Pilot[None]) -> None:
     await settle(pilot)
-    await pilot.press("escape", "a")
+    await pilot.press("escape", "u")
     await settle(pilot)
     assert isinstance(pilot.app.screen, AccountScreen)
 
