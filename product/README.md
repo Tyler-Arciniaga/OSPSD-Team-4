@@ -241,6 +241,16 @@ docker compose up --build -d
 docker compose down -v   # when done
 ```
 
+### Run the agent locally with Docker
+
+From `product/`, export `GEMINI_API_KEY` in your shell, then start the agent:
+
+```bash
+docker compose --profile agent up --build -d agent
+```
+
+Open http://localhost:8003/docs and send `{"question": "What is the status of issue demo-1?"}` to `POST /v1/agent/messages`. The answer depends on the approved plans in your local database. To use a different Gemini model, set `GEMINI_MODEL` before starting the container.
+
 ### Real providers
 
 Or use the terminal interface, `focus-day`, which fills in the request

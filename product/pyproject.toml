@@ -31,7 +31,7 @@ dependencies = [
     # Sign-in (auth/): PyJWT verifies Clerk's ID tokens against its JWKS, and
     # httpx calls Clerk's token and JWKS endpoints.
     "pyjwt[crypto]>=2.10",
-    "httpx>=0.28",
+    "httpx>=0.28.1",
     # Provider tokens are encrypted at rest with AES-256-GCM
     # (connections/crypto.py, #111).
     "cryptography>=46",
@@ -42,6 +42,8 @@ requires = ["uv_build>=0.12.17,<0.13"]
 build-backend = "uv_build"
 
 # Every package is pinned to an immutable release tag. Never pin a branch.
+[tool.uv.build-backend]
+module-name = ["ospsd_team4_product", "ospsd_team4_agent"]
 [tool.uv.sources]
 team-4-issue-tracker-trello = { git = "https://github.com/Tyler-Arciniaga/OSPSD-Team-4.git", tag = "team-4-issue-tracker-trello-v1.0.0", subdirectory = "team-4-trello-impl" }
 team5-calendar = { git = "https://github.com/juno-junhyuk-lee/OSPSD-Team-5.git", tag = "team5-calendar-v0.1.0", subdirectory = "packages/team5-calendar" }

@@ -63,3 +63,25 @@ services:
       <<: *api-env
     ports:
       - "127.0.0.1:8002:8000"
+
+  agent:
+    build:
+      context: .
+    command:
+      - uvicorn
+      - ospsd_team4_agent.main:app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+    environment:
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.5-flash-lite}
+      PRODUCT_API_URL: http://api-b:8000
+      DEFAULT_TIMEZONE: ${DEFAULT_TIMEZONE:-America/New_York}
+    ports:
+      - "127.0.0.1:8003:8000"
+    depends_on:
+      - api-b
+    profiles:
+      - agent

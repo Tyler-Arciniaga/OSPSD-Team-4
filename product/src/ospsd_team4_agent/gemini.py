@@ -1,0 +1,69 @@
+"""Gemini integration for the planning agent."""
+
+import os
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+import httpx
+
+ISSUE_STATUS_TOOL = {
+    "name": "get_issue_status",
+    "description": (
+        "Look up an issue in the team's tracker. Provide exactly one of "
+        "issue_id or title. If the issue appears in a teammate's approved "
+        "plan, the result includes the owner and can include the scheduled "
+        "block, remaining percentage, and whether the block passed without "
+        "a progress report. Returns no_approved_plan if nobody has planned it."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "issue_id": {
+                "type": "string",
+                "description": "The issue ID, if known.",
+            },
+            "title": {
+                "type": "string",
+                "description": "The issue title to search for.",
+            },
+            "day": {
+                "type": "string",
+                "description": "Optional day to check, in YYYY-MM-DD format.",
+            },
+        },
+    },
+}
+
+
+async def ask_gemini(
+    client: httpx.AsyncClient,
+    *,
+    model: str,
+    api_key: str,
+    contents: list[dict[str, object]],
+) -> dict[str, object]:
+    """Send one conversation turn to Gemini and return its response."""
+    timezone = os.getenv("DEFAULT_TIMEZONE") or "America/New_York"
+    today = datetime.now(ZoneInfo(timezone)).date().isoformat()
+    instruction = (
+        f"Today is {today} in {timezone}. Use this date to interpret "
+        "relative dates such as tomorrow or Friday. When the tool returns "
+        "an owner, name that person in your answer. If several issues match, "
+        "list their titles and IDs so the user can ask again by exact ID."
+    )
+    response = await client.post(
+        f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+        headers={"x-goog-api-key": api_key},
+        json={
+            "systemInstruction": {"parts": [{"text": instruction}]},
+            "contents": contents,
+            "tools": [{"functionDeclarations": [ISSUE_STATUS_TOOL]}],
+        },
+        timeout=30.0,
+    )
+    response.raise_for_status()
+
+    result = response.json()
+    if not isinstance(result, dict):
+        raise TypeError("Expected a JSON object from Gemini.")
+    return result
