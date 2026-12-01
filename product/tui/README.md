@@ -15,6 +15,8 @@ Screens available now:
 | --- | --- | --- |
 | `f` | Focus day | `POST /v1/focus-day` |
 | `s` | Status | `GET /v1/issue-status` |
+| `n` | Connections | `GET /v1/connections`, `POST` and `DELETE /v1/connections/{provider}`, `GET /v1/connections/trello/lists`, `PUT /v1/connections/trello/settings` |
+| `a` | Account | `GET`, `PATCH` and `DELETE /v1/me` |
 
 The Progress screen comes with its endpoint (#86).
 
@@ -57,8 +59,8 @@ uv run uvicorn ospsd_team4_product.main:app --port 8000
 **Since #111 the API needs a signed-in user with connected providers**
 (`POST /v1/focus-day` and `GET /v1/issue-status` return 401 without a
 session, 409 `reconnect_required` without a connection). focus-day signs in
-(see [Signing in](#signing-in)), but it does not connect providers yet
-(#115), so until then it gets the 409 from this API version.
+(see [Signing in](#signing-in)) and connects the providers on its
+Connections screen (step 4).
 
 Wait for `Application startup complete.` The Clerk values belong to the API
 only; the TUI never sees them. With placeholder values the API starts, but
@@ -91,12 +93,72 @@ Launch options:
 A bad option (for example `--timeout soon`) prints the usage and exits with
 code 2 before the screen opens.
 
-### 4. Plan a focus day
+### 4. Connect your accounts
+
+Press `n` for the Connections screen. It has one row per provider (Trello,
+Google Calendar and Dropbox) with its status, the connected account and,
+for Trello, the list your focus blocks come from:
+
+![Connections: all three connected](docs/connections-connected.svg)
+
+| Status | Means | Actions |
+| --- | --- | --- |
+| `Connected` | The provider is linked to your account | **Disconnect**; for Trello also **Choose list** |
+| `Needs reconnecting` | The provider no longer accepts the saved connection (for example you revoked it there) | **Reconnect**, **Disconnect** |
+| `Not connected` | Not linked yet | **Connect** |
+
+![Connections: Google Calendar needs reconnecting](docs/connections-reconnect.svg)
+
+![Connections: nothing connected yet](docs/connections-none.svg)
+
+**Connect all three:**
+
+1. Click **Connect** on the Trello row. focus-day asks the API for the
+   provider's authorize address (`POST /v1/connections/trello`), opens it
+   in your browser and also shows it on the screen (`Open this address to
+   connect Trello: …`), in case your browser does not open. Approve access
+   in the browser.
+2. focus-day checks `GET /v1/connections` every 2 seconds, for up to 10
+   minutes, and the row changes to `Connected` as soon as the provider
+   answers. `Esc` (or **Cancel**) stops waiting. If the 10 minutes pass, the
+   screen says `Not connected. Try again.`: click **Connect** again.
+3. When Trello connects, **Choose list** opens by itself: pick the list your
+   issues are read from (the lists are grouped by board; `Up`/`Down` and
+   `Enter` choose, `Esc` closes without choosing). The row then shows
+   `Board / List`. Click **Choose list** to change it later.
+4. Repeat for Google Calendar and Dropbox.
+
+**Disconnect** asks first and says what it removes:
+
+- Google Calendar or Trello: `This removes your saved plans and pending
+  approvals, and cancels any unfinished replay. Events already in your
+  calendar stay there.`
+- Dropbox: `This cancels pending approvals and any unfinished replay. Your
+  saved plans stay.`
+
+**Cancel** sends nothing. If the provider could not be told to revoke
+focus-day's access, the screen adds `Also revoke Focus Day at <address>`:
+open that address to finish it yourself.
+
+**Reconnect prompts.** When the API answers 409 `reconnect_required` to a
+request (booking, a status question, or choosing a list), the screen shows a
+banner, `<Provider> needs reconnecting`, with a **Reconnect** button. It
+takes you to the Connections screen and runs the connect above. Nothing you
+typed is lost: press `f` to return to the form with its values and submit
+again (focus-day does not retry by itself). When the API answers 412 because
+no Trello list was chosen, **Choose list** opens instead.
+
+focus-day never writes the authorize address, a token or the address's
+`state` to a log or a notification: the address goes to your browser and to
+that screen only.
+
+### 5. Plan a focus day
 
 ![The Focus day screen after a successful run](docs/focus-day.svg)
 
-There is no field for who you are: the service takes that from your
-signed-in session and plans your own issues, calendar and standup doc.
+There is no field for who you are: the form says `Planning as <your name>`,
+and the service takes that from your signed-in session and plans your own
+issues, calendar and standup doc.
 
 1. **Day**: today by default, as `YYYY-MM-DD`.
 2. **Window**: your working hours as `HH:MM` – `HH:MM`, for example
@@ -141,7 +203,7 @@ end before its start, …) is shown next to the field and nothing is sent.
 Problems the API finds are shown the same way when they belong to a field.
 Every error message says what to do next.
 
-### 5. Finish a run that stopped partway (Retry)
+### 6. Finish a run that stopped partway (Retry)
 
 If the calendar or storage fails partway, the timeline shows which blocks
 were booked, which one failed and which were skipped, and the panel says
@@ -163,9 +225,9 @@ uv run uvicorn ospsd_team4_product.main:app --port 8000
 Submit, press `b`, then press `r`. The run is recorded in
 [docs/evidence/tui-walkthrough.md](../docs/evidence/tui-walkthrough.md).
 
-### 6. Ask about an issue (Status)
+### 7. Ask about an issue (Status)
 
-After a focus day is booked (step 4), press `Esc` then `s`. Type into
+After a focus day is booked (step 5), press `Esc` then `s`. Type into
 **Ask about an issue** and press `Enter`:
 
 - `design`: any part of an issue's title, in any case.
@@ -306,13 +368,35 @@ focus-day --store-token-in-file   # on a Linux box with no keychain
 focus-day --sign-out              # or --sign-out-all after losing a device
 ```
 
+### Account
+
+Press `a` for the Account screen:
+
+- **Display name**: the name from `GET /v1/me`. Type a new one next to
+  **Rename** and press the button (or `Enter`): `PATCH /v1/me`. The name on
+  the tab line of every screen and `Planning as …` on the form change at
+  once, and the stored sign-in keeps it for the next start. A name the API
+  refuses (422) is explained under the box, and nothing changes.
+- **Sign out** and **Sign out everywhere**: the same as the command palette
+  entries (see [Signing out](#signing-out)).
+- **Delete account**: type your display name exactly, as shown, in the box;
+  only then does **Delete account** turn on. It sends `DELETE /v1/me`
+  (confirmed), deletes the stored sign-in from this device and returns to
+  the sign-in screen with `Your account was deleted.`
+
+For sensitive actions (rename, delete) the API may ask for a recent
+sign-in (403 `reauthentication_required`): focus-day shows the sign-in
+screen, and once you have signed in it repeats the action once.
+
 ### Key bindings
 
 | Key | Action | When |
 | --- | --- | --- |
 | `f` | Go to the Focus day form | always |
 | `s` | Go to Status (or back to its box) | always |
-| `Enter` | Submit / ask / pick a match | in a form field or the match list |
+| `n` | Go to Connections | always |
+| `a` | Go to Account | always |
+| `Enter` | Submit / ask / pick a match / choose a list | in a form field, the match list or Choose list |
 | `b` | Book: approve and book the proposed plan | a plan is proposed |
 | `r` | Retry: finish the last run that stopped partway | a run is saved |
 | `c` | Copy the standup doc path | after a successful booking |
@@ -321,9 +405,11 @@ focus-day --sign-out              # or --sign-out-all after losing a device
 | `Tab` / `Shift+Tab` | Next / previous field | always |
 | `Enter` | Sign in with Google | on the sign-in screen |
 | `Esc` | Stop waiting for the browser | while signing in |
+| `Esc` | Cancel connecting a provider | while Connections waits |
+| `Esc` | Close Choose list or Disconnect without doing anything | in either dialog |
 | `Ctrl+P` | Command palette: Sign out, Sign out everywhere | when signed in |
 
-`f`, `s`, `b`, `r`, `c` and `q` type into a text field when one is focused; press
+`f`, `s`, `n`, `a`, `b`, `r`, `c` and `q` type into a text field when one is focused; press
 `Esc` first. The footer always lists the keys that work right now.
 
 ## What it saves
@@ -367,14 +453,28 @@ listener on a local socket. They never touch your keychain or your home
 folder. `FOCUS_DAY_UPDATE_SCREENSHOTS=1 uv run pytest tests/test_sign_in.py`
 rewrites `docs/sign-in.svg` and `docs/signed-in.svg`.
 
+The connections and account tests (`tests/test_connections.py`,
+`tests/test_reconnect.py`, `tests/test_account.py`) fake `/v1/connections*`
+and `/v1/me` with a mutable state that records every request
+(`tests/fake_connections.py`). Their screenshots, `docs/connections-*.svg`
+and `docs/focus-day.svg`, are compared with the screen's text on every run;
+`FOCUS_DAY_UPDATE_SCREENSHOTS=1 uv run pytest` rewrites them (and the
+sign-in ones) when a screen changes on purpose.
+
 | Module | Role |
 | --- | --- |
 | `cli.py` | `focus-day` launch options |
 | `app.py` | The Textual app and the Focus day screen |
 | `status_screen.py` | The Status screen |
+| `connections_screen.py` | The Connections screen: one row per provider, connect and disconnect |
+| `connect_flow.py` | Connect a provider: the authorize URL, the browser, then polling until it is connected |
+| `choose_list_screen.py` | Choose list: the Trello list picker, grouped by board |
+| `confirm_disconnect.py` | The Disconnect dialog and what it invalidates |
+| `reconnect_banner.py` | The `<Provider> needs reconnecting` banner and its Reconnect button |
+| `account_screen.py` | The Account screen: rename, sign out, delete the account |
 | `status_query.py` | The Status box's text to query parameters (the placeholder the language box replaces) |
 | `status_view.py` | An issue-status answer as a card, badge, sentence and timeline; pure, no app or HTTP |
-| `tabs.py` | The tab line at the top of each screen |
+| `tabs.py` | The tab line at the top of each screen (Focus day, Status, Connections, Account) |
 | `form.py` | Form input to the API request; form-level checks |
 | `client.py` | HTTP calls and response parsing; the bearer token, refresh and sign-out |
 | `credentials.py` | Where the sign-in is kept: keychain, memory or the `0600` file |
