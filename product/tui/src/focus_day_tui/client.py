@@ -25,6 +25,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal
+from uuid import UUID
 
 import httpx
 
@@ -78,6 +79,19 @@ class Plan:
     unscheduled: tuple[str, ...]
     # The plan exactly as received, sent back unchanged in `replay`.
     raw: dict[str, Any] = field(compare=False)
+
+
+@dataclass(frozen=True)
+class AgentProposal:
+    approval_id: UUID | None
+    day: str
+    plan: Plan
+
+
+@dataclass(frozen=True)
+class AgentReply:
+    answer: str
+    proposal: AgentProposal | None = None
 
 
 @dataclass(frozen=True)
@@ -893,8 +907,8 @@ class ApiClient:
         question: str,
         *,
         agent_base_url: str,
-    ) -> str | RequestFailure:
-        """Send a signed question to the configured agent and return its answer."""
+    ) -> AgentReply | RequestFailure:
+        """Send a signed question and parse the answer and optional preview."""
         url = f"{agent_base_url.rstrip('/')}/v1/agent/messages"
         sent = await self._send("POST", url, {"question": question})
         if isinstance(sent, RequestFailure):
@@ -904,11 +918,46 @@ class ApiClient:
         if status != 200:
             return RequestFailure("error", status, trace_id=trace_id)
 
-        if isinstance(body, dict):
-            answer = body.get("answer")
-            if isinstance(answer, str):
-                return answer
+        try:
+            data = _dict(body)
+            answer = _str(data.get("answer"))
+            if data.get("proposal") is None:
+                return AgentReply(answer)
 
+            proposal = _dict(data["proposal"])
+            raw_id = proposal.get("approval_id")
+            return AgentReply(
+                answer,
+                AgentProposal(
+                    approval_id=UUID(_str(raw_id)) if raw_id is not None else None,
+                    day=_str(proposal.get("day")),
+                    plan=parse_plan(proposal.get("plan")),
+                ),
+            )
+        except _Unexpected, ValueError:
+            return RequestFailure("unexpected", status, trace_id=trace_id)
+
+    async def confirm_agent_focus_day(
+        self, proposal: AgentProposal, *, agent_base_url: str
+    ) -> str | RequestFailure:
+        """Submit the reviewed proposal through the signed agent client."""
+        if proposal.approval_id is None:
+            return RequestFailure("unexpected")
+
+        url = f"{agent_base_url.rstrip('/')}/v1/agent/approvals/{proposal.approval_id}/confirm"
+        body = {
+            "day": proposal.day,
+            "approved_plan": proposal.plan.raw,
+        }
+        sent = await self._send("POST", url, body, prompt=False)
+        if isinstance(sent, RequestFailure):
+            return sent
+
+        status, payload, trace_id = sent
+        if status != 200:
+            return RequestFailure("error", status, trace_id=trace_id)
+        if isinstance(payload, dict) and isinstance(payload.get("answer"), str):
+            return str(payload["answer"])
         return RequestFailure("unexpected", status, trace_id=trace_id)
 
     # Connections and account (#110, #111, #112)

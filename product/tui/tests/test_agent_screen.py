@@ -58,3 +58,120 @@ async def test_signed_in_user_can_ask_agent_and_return_to_focus_day(
         await settle(pilot)
         assert isinstance(app.screen, FocusDayScreen)
         assert app.screen.query_one("#window-start", Input).value == "10:15"
+
+
+async def test_agent_screen_shows_exact_focus_day_preview(
+    make_app: Callable[..., FocusDayApp],
+    api: FakeApi,
+) -> None:
+    # The written answer omits the issue and times. These details must come
+    # from the structured proposal returned by the agent.
+    api.reply(
+        200,
+        {
+            "answer": "Here is your proposed focus day.",
+            "proposal": {
+                "day": "2026-12-01",
+                "plan": {
+                    "blocks": [
+                        {
+                            "issue_id": "demo-1",
+                            "title": "Draft the design doc",
+                            "start": "2026-12-01T09:00:00-05:00",
+                            "end": "2026-12-01T10:30:00-05:00",
+                        }
+                    ],
+                    "unscheduled": [],
+                },
+            },
+        },
+    )
+    app = make_app(agent_url="http://agent.test")
+
+    async with app.run_test(size=(120, 40)) as pilot:
+        await settle(pilot)
+        await pilot.press("escape", "a")
+        await settle(pilot)
+        assert isinstance(app.screen, AgentScreen)
+
+        field = app.screen.query_one("#agent-question", Input)
+        field.value = "Propose a focus day for me on December 1."
+        await pilot.press("enter")
+        await settle(pilot)
+
+        visible_text = "\n".join(
+            str(widget.render())
+            for widget in app.screen.query(Static)
+            if widget.display
+        )
+        assert "Here is your proposed focus day." in visible_text
+        assert "demo-1" in visible_text
+        assert "Draft the design doc" in visible_text
+        assert "09:00" in visible_text
+        assert "10:30" in visible_text
+        assert api.posts == []
+        assert not app.screen.query_one("#agent-approve").display
+
+
+async def test_approve_submits_the_exact_focus_day_proposal_once(
+    make_app: Callable[..., FocusDayApp],
+    api: FakeApi,
+) -> None:
+    approval_id = "1a59c168-9814-4391-83c3-6405793bb245"
+    agent_url = "http://agent.test"
+    confirm_path = f"/v1/agent/approvals/{approval_id}/confirm"
+    plan = {
+        "blocks": [
+            {
+                "issue_id": "demo-1",
+                "title": "Draft the design doc",
+                "start": "2026-12-01T09:00:00-05:00",
+                "end": "2026-12-01T10:30:00-05:00",
+            }
+        ],
+        "unscheduled": [],
+    }
+    api.reply(
+        200,
+        {
+            "answer": "Here is your proposed focus day.",
+            "proposal": {
+                "approval_id": approval_id,
+                "day": "2026-12-01",
+                "plan": plan,
+            },
+        },
+    )
+    api.reply(200, {"answer": "Your focus day is booked."})
+    app = make_app(agent_url=agent_url)
+
+    async with app.run_test(size=(120, 40)) as pilot:
+        await settle(pilot)
+        await pilot.press("escape", "a")
+        await settle(pilot)
+
+        field = app.screen.query_one("#agent-question", Input)
+        field.value = "Propose a focus day for me on December 1."
+        await pilot.press("enter")
+        await settle(pilot)
+
+        # Reviewing the proposal has only sent the original question.
+        assert [r.url.path for r in api.requests if r.method == "POST"] == [
+            "/v1/agent/messages"
+        ]
+
+        await pilot.click("#agent-approve")
+        await settle(pilot)
+
+        posts = [r for r in api.requests if r.method == "POST"]
+        assert [r.url.path for r in posts] == ["/v1/agent/messages", confirm_path]
+        confirmation = posts[1]
+        assert str(confirmation.url) == f"{agent_url}{confirm_path}"
+        assert (
+            confirmation.headers["Authorization"]
+            == f"Bearer {signed_in().access_token}"
+        )
+        assert json.loads(confirmation.content) == {
+            "day": "2026-12-01",
+            "approved_plan": plan,
+        }

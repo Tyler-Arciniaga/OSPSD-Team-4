@@ -3,6 +3,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from ospsd_team4_agent import main as agent
+from ospsd_team4_agent.service import AgentResult
 
 
 def test_agent_forwards_session_token_only_to_product(
@@ -20,7 +21,7 @@ def test_agent_forwards_session_token_only_to_product(
         product_client: httpx.AsyncClient,
         model: str,
         api_key: str,
-    ) -> str:
+    ) -> AgentResult:
         product_request = product_client.build_request("GET", "/v1/issue-status")
         assert product_request.headers["Authorization"] == token
 
@@ -28,7 +29,7 @@ def test_agent_forwards_session_token_only_to_product(
             "POST", "https://generativelanguage.googleapis.com/"
         )
         assert "Authorization" not in gemini_request.headers
-        return "Lookup complete."
+        return AgentResult(answer="Lookup complete.")
 
     monkeypatch.setattr(agent, "run_agent", check_clients)
 
