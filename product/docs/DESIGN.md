@@ -6,7 +6,7 @@
 
 #### Reviewers: Team 3 (ashik-ece)
 
-#### Status: Implemented (HW3 Milestone 1); review follow-ups F1 to F6 implemented, F7 planned ([Follow-up work](#follow-up-work-from-design-review))
+#### Status: Implemented (HW3 Milestone 1); review follow-ups F1 to F7 implemented ([Follow-up work](#follow-up-work-from-design-review))
 
 #### Last Update Date: 11/24/2026
 
@@ -35,10 +35,11 @@ approved plan ([Report progress](#report-progress)).
 `POST /v1/focus-day` is called twice for each day
 ([Propose, then confirm](#propose-then-confirm), #90): first to **propose**
 a plan, which books nothing, and then, once the owner has approved that
-plan, to **confirm** it. Given an assignee, a day and the times they are
-busy, it:
+plan, to **confirm** it. Every operation needs a session: the acting user
+is the signed-in user, never a name in the request (#109). Given a day and
+the times that user is busy, it:
 
-1. checks that no standup doc exists yet for that assignee and day, so the
+1. checks that no standup doc exists yet for that user and day, so the
    same request sent twice does not book the day twice (F5),
 2. reads the issues in our tracker (our Trello implementation),
 3. plans one focus block per issue in the available free time. A proposal
@@ -48,7 +49,7 @@ busy, it:
 4. books each block in a calendar (i.e. Team 5's Google Calendar implementation),
 5. writes a standup doc listing the plan to cloud storage (i.e. Team 3's Dropbox
    implementation),
-6. saves the booked plan as the assignee's approved plan for the day, in a
+6. saves the booked plan as the user's approved plan for the day, in a
    Postgres state store shared by every service instance
    ([State store](#state-store)),
 7. returns the status of every step.
@@ -88,7 +89,8 @@ caller sends, and conflict avoidance is only as good as that list.
 
 ```
 Caller
-  |  POST /v1/focus-day  {assignee, day, timezone, working_window, busy, default_minutes,
+  |  POST /v1/focus-day  Authorization: Bearer <access token>
+  |                      {day, timezone, working_window, busy, default_minutes,
   |                       confirm, approved_plan, replay}
   v
 main.py  (schema validation, HW1-shaped errors, failure log line)
@@ -139,23 +141,30 @@ equals it.
 **Request**
 
 ```json
-{"assignee": "tyler", "day": "2026-11-19", "timezone": "America/New_York",
+{"day": "2026-11-19", "timezone": "America/New_York",
  "working_window": {"start": "09:00", "end": "17:00"},
  "busy": [{"start": "2026-11-19T12:00:00-05:00", "end": "2026-11-19T13:00:00-05:00"}]}
 ```
 
 **0. Validate (before any provider call).** The body matches the schema
-(`models.FocusDayRequest`, extra fields rejected). `default_minutes` is
+(`models.FocusDayRequest`, extra fields rejected: a body naming `assignee`,
+or any user, is a 422 on that field). The caller was identified before this
+step, from the session (`current_user`), and the caller's own connections
+were checked: a missing or expired one is 409 `reconnect_required` here,
+before any provider call. `default_minutes` is
 absent, so the configured default, 90, applies. The planner checks its
 inputs with no issues: `America/New_York` is a valid zone, 09:00 is before
 17:00, and the busy interval is RFC 3339 with whole seconds, an offset, and
-start before end. The assignee `tyler` is lowercase, as required (F1). The
-doc path is built now, `/standups/2026-11-19/tyler.md`, from the validated
-`day` and `assignee`. There is no `replay`.
+start before end. The doc path is built now, `/standup-2026-11-19.md`, from
+the validated `day` alone: it is in the root of the user's own Dropbox App
+Folder, so it needs no name or folder (#114, and #109 removed the assignee
+it used to hold, F1; this recorded run, from before #114, wrote
+`/standups/2026-11-19/tyler.md`, as the steps below show). There is no
+`replay`.
 
 **0b. `check_doc` (since F5, not in this recording).** Because there is no
 `replay`, `StorageAdapter.check_doc_absent` calls `get_metadata` on the doc
-path. It raises `NotFoundError` (no doc for this assignee and day yet), so
+path. It raises `NotFoundError` (no doc for this user and day yet), so
 the run continues. Had the doc existed, the run would stop here with 412
 `precondition_failed` and book nothing.
 
@@ -199,9 +208,10 @@ event ID booked for it:
 tries `replace` first, and when the file does not exist yet (`NotFoundError`)
 it calls `create`. On this run Dropbox also created the missing
 `/standups/2026-11-19` folder, but the storage contract does not promise
-that, so the design no longer relies on it: since F2 the path is flat
-(`/standups/2026-11-19-tyler.md`), the operator creates `/standups` once
-during setup, and a missing folder is reported as an error. Result: path
+that, so the design no longer relies on it: F2 made the path flat in a
+folder the operator created, and #114 put the doc at the root of each user's
+own App Folder, `/standup-2026-11-19.md`, which always exists, so there is
+no folder to create or to miss. Result of this recorded run: path
 `/standups/2026-11-19/tyler.md`, id `id:oinkehfsr60AAAAAAAAADA`.
 
 ```markdown
@@ -247,7 +257,7 @@ None.
     "6afbc54ac1bb3fbab0aa7860": "5b5a1mlvvijdrbu3652cv707q4",
     "6afbc55430fecf9043bc30e4": "jrvuc224n5m4hcejog2uva9egg"
   },
-  "doc": {"path": "/standups/2026-11-19/tyler.md", "id": "id:oinkehfsr60AAAAAAAAADA"},
+  "doc": {"path": "/standup-2026-11-19.md", "id": "id:oinkehfsr60AAAAAAAAADA"},
   "failed_step": null
 }
 ```
@@ -341,9 +351,9 @@ Contract quotes are from `calendar-contract` `v0.1.0`
   our HW2 service does for `POST /issues`.
 - **Another alternative (from Team 3's review):** keep a run record in the
   storage provider we already call, such as
-  `/standups/<day>/<assignee>.run.json`, written before the first `create`
+  `/standup-<day>.run.json`, written before the first `create`
   and updated after each one. Still no database, and a caller that lost the
-  response could replay from `{day, assignee}` alone. The cost is an extra
+  response could replay from the day alone. The cost is an extra
   write per event, and a storage outage could then stop booking.
 - **Tradeoff:** a caller that loses the response must check the calendar by
   hand. In return: no database, cleanup or key-reuse rules. Sending the same
@@ -388,19 +398,42 @@ Contract quotes are from `calendar-contract` `v0.1.0`
 
 - **Constraint:** reporting progress and asking about an issue (the RFD's
   scenarios 2 and 3, [RFD, Proposal, "State"](RFD.md#proposal)) need state
-  that outlives a request: each assignee's approved plan, the remaining
+  that outlives a request: each user's approved plan, the remaining
   share of unfinished issues, and a completion log. The service must also
   run as N >= 1 instances, so a plan saved through one instance must be
   readable through any other.
 - **Approach:** `store.py` keeps that state in one Postgres database that
   every instance reaches through `STATE_DB_URL`; the instances themselves
-  stay stateless. It holds three kinds of record, each keyed by `assignee`:
-  - **Approved plan:** `assignee`, `day`, and per block `issue_id`, `title`,
-    `start`, `end`, `event_id`. One per (assignee, day); saving replaces it.
-  - **Remaining share:** `assignee`, `issue_id`, `remaining_percent` (1 to 100).
-  - **Completion log entry:** `assignee`, `day`, `issue_id`,
+  stay stateless. It holds three kinds of record, each keyed by `user_id`, the
+  signed-in user's ID (`users.id`; #109 replaced the client-supplied
+  `assignee`), with `ON DELETE CASCADE` from `users`:
+  - **Approved plan:** `user_id`, `day`, and per block `issue_id`, `title`,
+    `start`, `end`, `event_id`. One per (user_id, day); saving replaces it.
+  - **Remaining share:** `user_id`, `issue_id`, `remaining_percent` (1 to 100).
+  - **Completion log entry:** `user_id`, `day`, `issue_id`,
     `remaining_percent` (0 = finished), `recorded_at` (UTC), `applied`. One
-    per (assignee, day, issue_id); recording it again updates it.
+    per (user_id, day, issue_id); recording it again updates it.
+
+  Migration 6 (`schema.py`) created these keys. It dropped the four
+  `assignee`-keyed tables and created the `user_id` ones, so every plan,
+  remaining share and log entry saved before it is gone: those rows had an
+  `assignee` string, not a user, so there is no one to attribute them to
+  (deliberate; [DEPLOYMENT.md](DEPLOYMENT.md#state-database)). It runs once
+  under the existing advisory lock, however many instances start together,
+  and a second start changes nothing. Migrations are recorded in
+  `schema_migrations`; the issue's "`schema_version` table, version 2" is
+  that table's version 5.
+
+  **One write per user.** A focus-day confirm (or replay) and a progress
+  confirm take `StateStore.user_write_lock(user_id)`, a session-level
+  Postgres advisory lock keyed by the user, on a connection of its own
+  (outside the pool, so holding it never starves the pool; it adds one
+  connection per write in flight). A second write by the same user, on any
+  instance, does not wait: it fails at once with 409 `request_in_progress`
+  on `validate`, before any provider call, `retryable`. Different users
+  never block each other, and proposals take no lock. The lock goes with its
+  connection, so a crashed instance never locks a user out. This closes the
+  F5 gap (two simultaneous runs) for one user.
 
   Focus-day saves its plan in a fifth step, `save_plan`, only after every
   other step succeeded, so the store never holds a draft ("answer only from
@@ -456,7 +489,6 @@ reports is the responsibility of the Level 3 agent.
 
 ```json
 {
-  "assignee": "tyler",
   "day": "2026-11-19",
   "reports": [
     {"issue_id": "card-a", "remaining_percent": 0},
@@ -524,7 +556,7 @@ tracker deletions from proceeding when a calendar update has failed.
 
 ### Remaining-work scheduling
 
-The remaining share of an unfinished issue is stored by assignee and
+The remaining share of an unfinished issue is stored by user and
 issue ID. Subsequent focus-day planning reads these shares and adjusts
 each issue's block duration:
 
@@ -618,13 +650,19 @@ Error mappings and response bodies:
     (`authorize_url`, `exchange`, `identity`, `refresh`, `revoke`) and how
     to `build` its contract provider from one user's tokens. Real ones are
     #112 to #114, in `connectors/` (the only package that imports provider
-    SDKs); `fakes/connectors.py` has in-memory OAuth servers whose
+    SDKs); nothing imports that package, so a connector loads only from its
+    `*_CONNECTOR` path and importing the app loads no provider SDK.
+    `fakes/connectors.py` has in-memory OAuth servers whose
     accounts each have their own tracker, calendar and storage. `build`
     also receives `ConnectionHooks` (#113): `save_tokens`, for tokens the
     provider's library refreshed during a call, and `grant_rejected`, which
     marks the connection `reconnect_required`. The Google Calendar connector
     (`connectors/google_calendar.py`) wraps team5-calendar's service so that
-    both happen, even when the call itself fails.
+    both happen, even when the call itself fails. The Dropbox connector
+    (`connectors/dropbox.py`, #114) builds an SDK client that cannot refresh
+    on its own; an auth error during a storage call becomes `ReconnectRequired`
+    and calls `grant_rejected`, which marks only the connection the client was
+    built from (`ReportsRejectedGrant`). `StorageAdapter` then answers 409.
   - **Tables** (migrations 3 and 4 in `schema.py`): `provider_connections`, one row per (user,
     provider), with a new `id` on every connect, `status`
     (`active` | `reconnect_required`), the account, scopes, settings and
@@ -691,22 +729,39 @@ Error mappings and response bodies:
     plans and the grant behind. Only then is the grant revoked, best
     effort. A failed revoke still returns 200, with a `revoke_url` for
     doing it by hand.
+  - **Dropbox** (`connectors/dropbox.py`, #114): a Scoped App with **App
+    Folder** access and only `files.content.read` and `files.content.write`
+    (least privilege: docs land in `Apps/<app>/` of each user's own Dropbox).
+    The authorize URL asks for offline access, PKCE S256 and exactly those
+    scopes, and the exchange is rejected, and its grant revoked, if Dropbox
+    returns no refresh token or either scope is missing. `build` makes a
+    `dropbox.Dropbox` from the access token and a naive UTC expiry only, with
+    no refresh token or app secret, so the SDK cannot refresh behind the
+    lock above (rejected alternative: letting the SDK refresh, whose new
+    token would never be saved). Disconnect calls `auth_token_revoke()`,
+    refreshing an expired access token first (Dropbox's last about four
+    hours), without saving it.
+  - **A token rejected during an operation:** the refresh logic above only
+    sees a token the provider rejects *at refresh*. Dropbox can also reject
+    one mid-call, so the connector's storage wrapper turns an `AuthError`
+    anywhere in a call's exception chain into `ReconnectRequired`, for
+    Team 3's and Team 1's package alike (each translates it differently, but
+    both keep it as the cause). The storage adapter then returns 409
+    `reconnect_required` on `check_doc` or `write_standup_doc`, and
+    `ConnectionService.mark_reconnect_required` marks the connection, the
+    same state a rejected refresh leaves. A failure while marking is logged
+    and never replaces the 409. Other Dropbox errors keep their mapping.
+  - **Team 3's `.env` loading:** their package calls `load_dotenv()` on
+    import. Startup therefore re-checks the removed variables after the
+    connectors are loaded, and the image excludes `.env` files.
   - No endpoint takes a connection or user ID, so a user can only name
     their own connections.
-- **Until #109:** plans are still keyed by `assignee`. Focus-day records the
-  booking user in `approved_plans.user_id`, which is what disconnecting
-  deletes by. Because `assignee` is still the client's, a save never
-  replaces a plan another user booked: focus-day checks the owner at
-  `validate` (403 `access_denied`, before any provider call), and the save
-  itself only updates a plan with no owner or the same owner, which covers
-  a race between the two. Without this, Bob could book Alice's assignee
-  and day, take ownership of her plan and delete it by disconnecting.
-  Progress makes the same check at `validate`: reporting on a plan another
-  user booked would rename her events, delete issues by her IDs in the
-  caller's own tracker and record her remaining work. A plan with no owner
-  (saved before #111) can still be booked over and reported on.
-  Other users' plans are still readable through issue-status. #109
-  re-keys the state by `user_id` and replaces that column and these checks.
+- **Plans belong to a user (#109):** plans are keyed by `user_id`, which is
+  what disconnecting deletes by (`WHERE user_id = ...`). A request names no
+  user, so one user can never save over, report on or delete another's
+  plan; the interim owner checks and `approved_plans.user_id` of #111 are
+  gone. Other users' plans are readable only through issue-status, under
+  its visibility rule ([Issue status](#issue-status)).
   Pending approvals are deleted on disconnect once #116 exists.
 
 ### Token encryption
@@ -751,7 +806,8 @@ Level 3 agent's job.
 
 **Lookup order.** Parameters are validated first, then:
 
-1. `find_issue` reads the tracker list, as `list_issues` does, and keeps the
+1. `find_issue` reads the **caller's own** tracker list (their Trello
+   connection), as `list_issues` does, and keeps the
    issue whose ID is `issue_id`, or every issue whose title contains `title`
    (ignoring case). Nothing: 404. Several: `ambiguous`, sorted by title, and
    the store is not read. An ID is also looked up in the list, not with
@@ -759,17 +815,27 @@ Level 3 agent's job.
    of any list the token can read, and the configured list is what defines
    "same team". The cost is the list's limit: only the 100 newest issues can
    be found (F6).
-2. `read_plan` reads every saved plan containing the issue, newest day first.
+2. `read_plan` reads every user's saved plan containing the issue, newest
+   day first, with each owner's display name (a join on `users`).
    None: `no_approved_plan`. Otherwise the answer comes from the newest plan's
    owner: their block for `day` (default: today in `DEFAULT_TIMEZONE`), the
    remaining share, and the completion log. The issue's title comes from the
    tracker, so a renamed issue shows its current title.
 
-**Owner.** The assignee of the newest saved plan containing the issue, by plan
-day; two plans for the same day give the most recently saved one.
-Claims do not exist yet, so this stands in for "who claimed it". Only the
-owner's blocks are reported: another assignee's block on `day` gives
-`scheduled: null`.
+**Visibility (#109).** A caller sees an issue only if their own Trello
+connection lists it. An ID that is missing, or is on a list the caller cannot
+read, gets exactly the response of a nonexistent ID (same status and body),
+and the store is not queried until `find_issue` has succeeded, so the answer
+never shows that someone else planned an issue the caller cannot see. A title
+search only matches the caller's list, so `ambiguous` never lists such an
+issue. Teammates on the same list see each other's plans for it.
+
+**Owner.** The user of the newest saved plan containing the issue, by plan
+day; two plans for the same day give the most recently saved one. The
+response's `owner` is that user's display name (never the user ID, which is
+also what logs use). Claims do not exist yet, so this stands in for "who
+claimed it". Only the owner's blocks are reported: another user's block on
+`day` gives `scheduled: null`.
 
 **`passed_without_report`.** True when the issue's block on
 `last_planned_day` (the owner's newest planned day) ended before now and the
@@ -818,11 +884,10 @@ call, so a rejected request has no side effect:
 
 1. The request schema (`models.py`): types, `HH:MM` and `YYYY-MM-DD`
    formats, ranges; unknown fields rejected.
-2. The orchestrator: the time zone, the window, the busy intervals, the
-   assignee (which also builds the doc path) and any replayed plan, using the
-   planner's own rules. `validate_assignee` accepts only lowercase, so two
-   assignees can never map to one doc on a case-insensitive provider (such as
-   Dropbox) and to two on a case-sensitive one (F1).
+2. The orchestrator: the time zone, the window, the busy intervals and any
+   replayed plan, using the planner's own rules. The doc path holds only the
+   validated day, so there is no name to validate (#109 deleted
+   `validate_assignee` and the lowercase rule, F1).
 3. The contracts check again on the way out (`CreateEvent`'s title and time
    rules, the storage path rule). Our input always passes, so a failure there
    is a bug in this service (`internal_error`).
@@ -869,14 +934,27 @@ environment variables and one mounted secret file:
 7. Bad configuration, a connector that cannot be built, a shared
    developer credential, or an unreachable state database stops startup. The service never serves requests
    half-configured.
-8. A run without `replay` books nothing if the doc for its assignee and day
-   exists, or if storage cannot say whether it does (F5).
+8. A run without `replay` books nothing if the doc for its user and day
+   exists, or if storage cannot say whether it does (F5). The check is in the
+   user's own storage, so another user's doc never blocks it.
 9. Only a run whose every other step succeeded saves a plan, and a plan is
    saved whole or not at all.
 10. Nothing is booked, written or saved without `confirm: true`, and a
     confirmed request books only a plan equal to its `approved_plan` (or,
     on replay, its `replay.plan`, which must name at least one booked
     event unless it has no blocks) (#90).
+11. Identity comes only from the session (#109). No request field names a
+    user (`assignee` is a 422), every state key is the session's `user_id`,
+    and each operation builds the caller's own providers from their own
+    connections; there is no fallback to anyone else's.
+12. One write operation per user at a time, across instances: a focus-day
+    confirm or replay, or a progress confirm, holds the user's write lock, and
+    a second one gets 409 `request_in_progress` before any provider call.
+13. Issue-status shows an issue only when the caller's own tracker list
+    does, and answers an invisible issue exactly as a nonexistent one without
+    reading the store.
+    A test lists every route and fails if one is neither public nor behind
+    `current_user` (`tests/test_routes_protected.py`).
 
 ## Hardening (#117)
 
@@ -1013,16 +1091,17 @@ failure of a read step during the proposal has the same body.
 
 | Case | HTTP, status | What exists afterwards | What the caller should do | Test |
 | --- | --- | --- | --- | --- |
-| Invalid input (bad zone, window, busy interval, assignee including upper case (F1), or replay plan) | 422 `invalid_input`, `failed`, step `validate` (F3) | Nothing: rejected before any provider call | Fix the field named in `error.details` | `test_invalid_input_is_rejected_before_any_call`, `test_invalid_replay_is_rejected_before_any_call` |
+| Invalid input (bad zone, window, busy interval, a field the request does not have such as `assignee`, or replay plan) | 422 `invalid_input`, `failed`, step `validate` (F3) | Nothing: rejected before any provider call | Fix the field named in `error.details` | `test_invalid_input_is_rejected_before_any_call`, `test_invalid_replay_is_rejected_before_any_call` |
 | `confirm: true` without `approved_plan`, `replay` without `confirm: true`, `approved_plan` without `confirm: true` or together with `replay`, or a `confirm` that is not a JSON boolean | 422 `invalid_input`, `failed`, step `validate`, detail on `approved_plan` or `confirm` (#90) | Nothing | Send the proposal's plan as `approved_plan` with `confirm: true` | `test_confirm_without_approved_plan_is_rejected`, `test_replay_without_confirm_is_rejected`, `test_invalid_approval_fields_are_rejected` |
 | Proposal (no `confirm`) | 200, `proposed` | Nothing: no event, doc or saved plan | Show the plan; confirm it to book | `test_a_request_without_confirm_is_a_proposal`, `test_a_proposal_books_writes_and_saves_nothing` |
 | The plan changed between proposal and confirm (an issue added or closed on the tracker, or the caller edited `approved_plan`) | 412 `precondition_failed`, `failed`, step `plan`, not retryable (#90) | Nothing: checked before the first write. The body's `plan` is the new plan | Show the new plan, and confirm that one if the owner approves it | `test_an_edited_approved_plan_is_rejected`, `test_an_issue_added_after_the_proposal_is_rejected`, `test_the_plan_in_a_412_can_be_reviewed_and_confirmed` |
 | Same request sent again without `replay` after a run that wrote its doc (for example after a timeout or a lost response), or a new proposal for that day | 412 `precondition_failed`, `failed`, step `check_doc`, not retryable (F5) | Nothing new: no tracker read, no event, the earlier doc untouched | Replay with the earlier response, or remove the earlier events and doc by hand to plan the day again | `test_same_request_again_is_rejected_before_any_event`, `test_proposing_a_booked_day_is_rejected`, `test_a_doc_written_by_anyone_stops_the_run` |
 | Same request sent again without `replay` after a run that failed before writing its doc | 200 `ok` (not caught: there is no doc to find) | A second set of events for the blocks the first run booked | Replay instead; if it was sent anyway, remove the duplicate events by hand | Known gap (F5), documented in ERRORS.md |
-| Two runs for the same assignee and day at the same time | Both pass `check_doc` | Two sets of events; the doc lists the later run's | Do not run concurrently; remove the duplicates by hand | Known gap (F5) |
+| Two confirms by the same user at the same time (#109) | 409 `request_in_progress`, `failed`, step `validate`, `retryable: true` for the second | The first run's events, doc and plan only: the second never reached a provider | Wait for the first to finish, then retry (or replay it) | `test_two_simultaneous_confirms_by_A_one_succeeds_and_one_is_request_in_progress` |
 | Storage fails during `check_doc` | Storage's code (for example 502 `provider_error`, retryable), `failed`, step `check_doc`, `may_have_applied: false` | Nothing: fails closed, before the tracker or calendar are called | Retry the same request later if `retryable` | `test_doc_check_failure_books_nothing`, `test_check_failures_are_reads_that_applied_nothing` |
 | 100 or more issues in the list | 200, `ok`, `issues_truncated: true` (F6) | Only the 100 newest issues are planned (`list_issues(limit=MAX_LIST_LIMIT)`, newest first). Older ones are in neither `blocks` nor `unscheduled`. Exactly 100 also sets the flag: the contract cannot tell it from more | Close or move issues so the list is under 100 | `test_more_than_100_issues_plans_the_newest_100_and_says_so`, `test_a_full_page_is_reported_as_truncated` |
-| Unauthenticated caller | Accepted: there is no caller authentication yet (F7) | Anyone who can reach the endpoint can book events on the test calendar and, through `assignee`, overwrite any assignee's doc | Nothing yet; Level 4 adds authentication | Added with F7 |
+| Unauthenticated caller (F7) | 401 `unauthenticated` | Nothing: refused before any provider or the store is touched | Sign in, then retry with the access token | `test_each_protected_route_returns_401_unauthenticated_with_no_credential` |
+| A connection the operation needs is missing, expired or revoked | 409 `reconnect_required`, `failed`, step `validate` (`find_issue` for issue-status) | Nothing: no provider is called | Connect the provider again, then retry | `test_with_As_calendar_needing_a_reconnect_confirm_is_409_on_validate_and_nothing_is_called` |
 | Tracker fails | Tracker's code (for example 502 `provider_error`, retryable), `failed`, step `list_issues` | Nothing | Retry the same request later if `retryable` | `test_tracker_failure`, `test_unexpected_tracker_exception_does_not_leak` |
 | Partial fit: some issues do not fit | 200, `ok` | All fitting blocks booked, doc written; the rest in `plan.unscheduled` with `no_free_slot` | Nothing; not an error | `test_partial_fit_is_a_success` |
 | Calendar fails on the first block | 502 `provider_error` (or another mapped code), `failed`, step `create_events` | No events, no doc | Replay if `retryable` | Same path as the next row with an empty `created`; `status` is `failed` because no event exists |
@@ -1030,7 +1109,8 @@ failure of a read step during the proposal has the same body.
 | Uncertain create | 502 `provider_error`, `may_have_applied: true`, not retryable | Events before it in `created`; this one may exist with no known ID | Check the calendar first. Replaying anyway can create a duplicate | `test_uncertain_create_is_reported_and_not_retried` |
 | Calendar grant revoked or expired (Google rejects the user's refresh token, or team5-calendar reports `PROVIDER_UNAVAILABLE`, retryable=False) | 409 `reconnect_required` (`details.provider: google_calendar`) on the failing step (`create_events`, or `mark_blocks_done` for progress); `created` lists only the events that exist. The connection is marked `reconnect_required` and its tokens dropped | Events booked before the failure stay | The user reconnects (`POST /v1/connections/google_calendar`), then replays, or confirms again if `created` is empty. A temporary Google outage (`retryable=True`) is a retryable `provider_error` and leaves the connection `active` | `test_revoked_calendar_grant_needs_a_reconnect`, `test_ac7_ac9_a_revoked_grant_during_create_events_is_409_reconnect_required`, `test_ac6_a_revoked_refresh_token_needs_a_reconnect_and_calls_no_calendar`, `test_ac8_a_retryable_calendar_outage_keeps_the_connection` |
 | Doc write fails after all events exist | Storage's code (for example 502 `provider_error`, `retryable: true` (F4)), `partial`, step `write_standup_doc` | Every event booked and in `created`; no doc, or possibly the doc (`may_have_applied`), which is harmless because rewriting it gives the same bytes | Replay: every event is confirmed with `get`, none recreated, and only the doc is written | `test_doc_failure_after_events_is_partial`, `test_replay_after_a_doc_failure_only_writes_the_doc` |
-| Doc folder missing (the operator has not created it) | 503 `service_not_configured`, `partial`, step `write_standup_doc`, not retryable (F2) | Every event booked and in `created`; no doc | Operator creates the folder (DEPLOYMENT.md, step 3); then replay | `test_missing_doc_folder_is_a_configuration_failure` |
+| ~~Doc folder missing (the operator has not created it)~~ | Retired by #114 (was 503 `service_not_configured`, F2). The doc is at the root of the user's own App Folder, which always exists, so the failure cannot happen and `storage_doc_folder_missing` was removed | None | None: no operator step | Root writes: `test_no_doc_folder_is_needed`, `test_no_doc_folder_is_needed_and_none_is_created` |
+| Dropbox rejects the user's token while the doc is checked or written (revoked, or expired between the refresh check and the call) | 409 `reconnect_required`, `details {provider: dropbox, reason}`, step `check_doc` (`failed`, no events) or `write_standup_doc` (`partial`: every event booked is in `created`), `may_have_applied: false` | The connection is marked `reconnect_required` and its tokens deleted, so the next request fails fast; other users unaffected | The user reconnects Dropbox (`POST /v1/connections/dropbox`), then replays | `test_an_auth_error_while_writing_the_doc_is_a_partial_409_reconnect`, `test_an_auth_error_while_checking_the_doc_fails_before_any_event`, `test_a_rejected_token_during_the_doc_write_is_a_partial_409`; control: `test_a_denied_path_is_still_access_denied_and_does_not_mark_the_connection` |
 | Doc write fails with no events (empty plan) | Storage's code, `failed` | Nothing | Replay or retry | `test_storage_failure_with_no_events_is_failed` |
 | Any step before `save_plan` fails | That step's error | No plan saved for the day (an earlier saved plan is kept) | As in that step's row; a successful replay saves the plan | `test_partial_run_saves_nothing`, `test_failed_run_saves_nothing`, `test_successful_replay_saves_the_plan` |
 | Saving the plan fails (database down or unreachable) | 500 `internal_error`, `retryable: true`, `may_have_applied: false`, step `save_plan`; `partial` if any event exists | Every event booked and the doc written; no plan saved (the save is one transaction) | Replay: events are confirmed with `get`, none recreated, the doc is rewritten and the plan saved | `test_save_failure_is_a_retryable_internal_error`, `test_replay_after_a_save_failure_saves_without_new_events` |
@@ -1057,7 +1137,8 @@ faulty release created; they have to be removed by hand
   (4.2). Use a provider read if the contract gains one.
 - No delete: the service never removes events, so a plan that changes after
   booking needs manual cleanup. A replay keeps the original plan.
-- The assignee is a label; a product-side issue-to-assignee mapping is future
+- The tracker contract has no assignee, so an issue's owner is whoever
+  planned it most recently; a product-side issue-to-user mapping is future
   work.
 - Block durations use `default_minutes`, adjusted by any stored remaining
   percentage. Independent per-issue time estimates are not supported,
@@ -1068,8 +1149,17 @@ faulty release created; they have to be removed by hand
 - Team 5's Google app runs in Testing mode, whose refresh tokens can expire
   after 7 days. The token must be renewed before demos and grading.
 - The storage contract has no folder operation and does not promise that
-  `create` makes missing parent folders. The doc folder must be created once
-  during setup (F2).
+  `create` makes missing parent folders, so the doc is written at the root
+  of the user's own storage (`/standup-<YYYY-MM-DD>.md`, #114), which always
+  exists. The doc is therefore one per user and day (#109 removed
+  `assignee`): a user who already has a doc for a day stops at `check_doc`
+  unless the request replays.
+- **Team 1's storage is per-user too, but its evidence is single-account.**
+  `Team1DropboxConnector` builds `Team1DropboxStorage(client=...)` over the
+  same per-user client as Team 3's, and the connector tests run both. The
+  [storage-swap evidence](evidence/storage-swap.md), a live run of Team 1's
+  package, predates #114: it used one account's environment credentials
+  (`from_env`), which the product no longer reads.
 - At most 100 issues are read per request, the newest first; when the
   limit is reached the response sets `issues_truncated` (F6).
 - The doc check (F5) catches a repeated request only once its doc exists:
@@ -1114,10 +1204,10 @@ GitHub issue; the IDs F1 to F7 are used above.
 
 | ID | Change | Comment it answers | Status |
 | --- | --- | --- | --- |
-| F1 | `validate_assignee` accepts only lowercase, so every storage provider gives the same result | Assignee case on Dropbox | Done |
-| F2 | Stop relying on `create` making parent folders: the doc path becomes flat, `/standups/<YYYY-MM-DD>-<assignee>.md`, in one folder created at setup, and a missing folder is reported as `service_not_configured` | Parent folders aren't part of the contract | Done |
+| F1 | `validate_assignee` accepts only lowercase, so every storage provider gives the same result | Assignee case on Dropbox | Done; removed by #109 (the doc path has no name) |
+| F2 | Stop relying on `create` making parent folders: the doc path becomes flat, `/standups/<YYYY-MM-DD>-<assignee>.md`, in one folder created at setup, and a missing folder is reported as `service_not_configured` | Parent folders aren't part of the contract | Done; since #109 the path is `/standup-<YYYY-MM-DD>.md` at the root, with no folder |
 | F3 | Report invalid input as a separate first step, `validate`, instead of `plan` | Small clarity point | Done |
 | F4 | Storage provider errors in `write_standup_doc` are `retryable: true`, since rewriting the doc is safe | `retryable` seems inconsistent with this row | Done |
 | F5 | A run without `replay` checks the doc path first (new step `check_doc`) and returns 412 `precondition_failed` if the doc exists | Cases to add: same request without `replay` | Done |
 | F6 | Report when `list_issues` returned the full 100 (`issues_truncated`), so dropped issues are visible | Cases to add: more than 100 issues | Done |
-| F7 | Caller authentication (Level 4) | Cases to add: no caller authentication | Planned |
+| F7 | Caller authentication (Level 4) | Cases to add: no caller authentication | Done (#107 sign-in; #109 requires it on every operation) |

@@ -40,8 +40,8 @@ class TrackerAdapter:
     def list_issues(self, *, step: Step = STEP) -> IssueList:
         """Every issue in the configured collection, up to the contract's limit.
 
-        The contract has no assignee field or filter, so this is every issue
-        in the configured list (product DESIGN.md 4.2).
+        The contract has no per-person filter, so this is every issue the
+        caller's own connection can read in the configured list (product DESIGN.md 4.2).
         """
         try:
             issues = self._provider.list_issues(limit=MAX_LIST_LIMIT)

@@ -1,6 +1,22 @@
 # Storage swap: Team 1's Dropbox implementation (real providers, local)
 
+> Historical record (#109): this was recorded before the service took the user
+> from the session. The requests below name an `assignee` and the doc path
+> holds a name; both are gone. The service now rejects `assignee` (422) and
+> writes `/standup-<day>.md` in the signed-in user's own storage. See
+> [DESIGN.md](../DESIGN.md) and [ERRORS.md](../ERRORS.md) for current behavior.
+
 Status: PASSED on 2026-11-17 (run locally on Tyler's laptop).
+
+> **Single-account evidence, from before #114.** This run used one Dropbox
+> account's credentials from the environment (`STORAGE_PROVIDER`,
+> `DROPBOX_REFRESH_TOKEN`), which the service no longer reads, and the doc
+> paths below (`/standups/...`) are the old ones. Team 1's package now runs
+> per user through `Team1DropboxConnector`
+> ([DESIGN.md, Provider connections](../DESIGN.md#provider-connections)),
+> covered by `tests/connections/test_dropbox_connector.py` against a stub
+> Dropbox client; it has not been re-run against a live Dropbox. Kept as
+> history.
 The storage vertical was switched from Team 3's Dropbox package to Team 1's
 by changing one configuration value, `STORAGE_PROVIDER`. The same
 `POST /v1/focus-day` scenario as [focus-day-live.md](focus-day-live.md) then

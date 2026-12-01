@@ -1,5 +1,6 @@
 """Liveness, readiness and startup configuration checks."""
 
+import uuid
 from datetime import date
 
 import pytest
@@ -90,10 +91,10 @@ def test_store_is_built_at_startup_and_closed_on_shutdown(
     with TestClient(app) as client:
         store = client.app.state.store  # type: ignore[attr-defined]
         assert isinstance(store, PostgresStateStore)
-        assert store.get_plan("tyler", date(2026, 11, 18)) is None
+        assert store.get_plan(uuid.uuid4(), date(2026, 11, 18)) is None
 
     with pytest.raises(StoreError):
-        store.get_plan("tyler", date(2026, 11, 18))
+        store.get_plan(uuid.uuid4(), date(2026, 11, 18))
 
 
 def test_deployed_commit_rejects_non_commit_values() -> None:

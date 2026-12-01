@@ -5,13 +5,17 @@
 #
 #   cd product
 #   docker compose up --build -d
-#   curl -s -X POST localhost:8001/v1/focus-day -H 'content-type: application/json' \
-#     -d '{"assignee": "alice", "day": "2026-11-18"}' > proposal.json   # propose on A
-#   jq -c '{assignee: "alice", day: "2026-11-18", confirm: true, approved_plan: .plan}' \
+#   # TOKEN: the access token of a signed-in user who has connected a tracker,
+#   # a calendar and a storage account (product/README.md, "Running the Service").
+#   curl -s -X POST localhost:8001/v1/focus-day -H "Authorization: Bearer $TOKEN" \
+#     -H 'content-type: application/json' \
+#     -d '{"day": "2026-11-18"}' > proposal.json                       # propose on A
+#   jq -c '{day: "2026-11-18", confirm: true, approved_plan: .plan}' \
 #     proposal.json | curl -s -X POST localhost:8002/v1/focus-day \
+#     -H "Authorization: Bearer $TOKEN" \
 #     -H 'content-type: application/json' -d @-                        # confirm on B
 #   docker compose exec db psql -U focus_day -c \
-#     "SELECT assignee, day, issue_id, event_id FROM plan_blocks ORDER BY 1, 2"
+#     "SELECT user_id, day, issue_id, event_id FROM plan_blocks ORDER BY 1, 2"
 #   docker compose down -v
 #
 # The database is also published on localhost:55432 for the Postgres tests

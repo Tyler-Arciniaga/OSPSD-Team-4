@@ -7,12 +7,11 @@ for secrets. Two users, A and B, both signed in.
 Provider connections come from `FakeConnections`, standing in for #111's
 connection framework through the `AccountConnections` seam
 (auth/account.py), until #111's connect flow is wired in. #111's tables
-(`provider_connections`, `connect_requests`, `approved_plans.user_id`) are
-in `USER_DATA_TABLES`. The other state tables (remaining work, progress
-log) are not keyed by user until #109, and `pending_approvals` arrives with
-#116: they join `USER_DATA_TABLES` then, and
-`test_the_table_list_covers_every_table_that_references_users` fails until
-they do.
+(`provider_connections`, `connect_requests`) and #109's user-keyed state
+tables (`approved_plans`, `plan_blocks`, `remaining_work`, `progress_log`)
+are in `USER_DATA_TABLES`. `pending_approvals` arrives with #116 and joins
+`USER_DATA_TABLES` then; `test_the_table_list_covers_every_table_that_references_users`
+fails until it does.
 """
 
 import json

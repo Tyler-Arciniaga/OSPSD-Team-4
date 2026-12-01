@@ -95,18 +95,20 @@ code 2 before the screen opens.
 
 ![The Focus day screen after a successful run](docs/focus-day.svg)
 
-1. **Assignee**: whose issues to plan, for example `tyler`.
-2. **Day**: today by default, as `YYYY-MM-DD`.
-3. **Window**: your working hours as `HH:MM` – `HH:MM`, for example
+There is no field for who you are: the service takes that from your
+signed-in session and plans your own issues, calendar and standup doc.
+
+1. **Day**: today by default, as `YYYY-MM-DD`.
+2. **Window**: your working hours as `HH:MM` – `HH:MM`, for example
    `09:00` – `17:00`. Leave both empty to use the service's default.
-4. **Block min**: how long each focus block is, in minutes. Leave empty to
+3. **Block min**: how long each focus block is, in minutes. Leave empty to
    use the service's default.
-5. **Time zone**: your system time zone by default, as an IANA name such
+4. **Time zone**: your system time zone by default, as an IANA name such
    as `America/New_York`.
-6. **Busy**: press **+ add busy time** for each meeting and enter its start
+5. **Busy**: press **+ add busy time** for each meeting and enter its start
    and end as `HH:MM` on that day. **remove** deletes a row; an empty row
    is ignored.
-7. Press **Submit** (or `Enter` in any field).
+6. Press **Submit** (or `Enter` in any field).
 
 The timeline on the right shows your window and busy times while you type.
 While the request runs, the bottom panel says `Planning your focus blocks…`;
@@ -134,7 +136,7 @@ When the booking finishes:
   "Wrote standup doc".
 - The **standup doc** path is shown; press `c` to copy it.
 
-A problem with the form (an empty assignee, a time that is not `HH:MM`, an
+A problem with the form (an empty day, a time that is not `HH:MM`, an
 end before its start, …) is shown next to the field and nothing is sent.
 Problems the API finds are shown the same way when they belong to a field.
 Every error message says what to do next.
@@ -330,7 +332,7 @@ In `~/.focus-day/` (or `$FOCUS_DAY_STATE_DIR`):
 
 | File | Contents | When |
 | --- | --- | --- |
-| `preferences.json` | assignee, window, block minutes, time zone | after each successful booking; used as the form's defaults next time |
+| `preferences.json` | window, block minutes, time zone | after each successful booking; used as the form's defaults next time |
 | `last-focus-day.json` | the request, `plan` and `created` of a run that stopped partway, and the ID of the account that ran it | after a run fails at booking or the doc; offered only to that account; deleted after any successful booking (a proposal keeps it) |
 
 Both are conveniences on your machine; deleting them is safe. Your sign-in

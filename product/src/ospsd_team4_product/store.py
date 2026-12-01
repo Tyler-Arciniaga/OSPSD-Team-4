@@ -2,12 +2,16 @@
 
 The state lives in a database shared by every service instance (product
 docs, DESIGN.md "State store"), so any instance can answer from a plan
-another instance saved. Each record is keyed by `assignee`:
+another instance saved. Each record is keyed by `user_id`, the signed-in
+user the service identified (never a name a client sent):
 
-- Approved plan: one per (assignee, day); saving again replaces it whole.
+- Approved plan: one per (user_id, day); saving again replaces it whole.
 - Remaining share: the percent of an unfinished issue left, from 1 to 100.
-- Completion log entry: one per (assignee, day, issue_id); recording it
+- Completion log entry: one per (user_id, day, issue_id); recording it
   again updates it.
+
+`user_write_lock` serializes one user's write operations (a focus-day
+confirm, a progress confirm) across every instance.
 
 `StateStore` is what the rest of the service uses. `PostgresStateStore` is
 the shared implementation; `ospsd_team4_product.fakes.InMemoryStateStore`
@@ -23,7 +27,7 @@ the connection URL or a database message.
 
 import uuid
 from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from typing import Any, LiteralString, Protocol
@@ -66,23 +70,26 @@ class CalendarBlock:
 
 @dataclass(frozen=True)
 class PlanBlock:
-    """A block of someone's approved plan, found by its issue."""
+    """A block of someone's approved plan, found by its issue.
 
-    assignee: str
+    `display_name` is the owner's, from `users`."""
+
+    user_id: uuid.UUID
+    display_name: str
     day: date
     block: CalendarBlock
 
 
 @dataclass(frozen=True)
 class ProgressEntry:
-    """What someone reported for an issue on a day.
+    """What a user reported for an issue on a day.
 
     `remaining_percent` 0 means finished. `applied` records whether the
     reported change has been made in the providers. `recorded_at` must be
     time-zone aware and is converted to UTC.
     """
 
-    assignee: str
+    user_id: uuid.UUID
     day: date
     issue_id: str
     remaining_percent: int
@@ -125,35 +132,16 @@ SAVE_FAILED = "The plan could not be saved"
 UNAVAILABLE = "The state store is unavailable"
 
 
-class PlanOwnedByAnotherUser(Exception):
-    """`save_plan` refused to replace a plan another signed-in user booked
-    (the plan is unchanged). Plans are still keyed by the client's
-    `assignee`, so without this any user could overwrite, and then delete
-    by disconnecting, someone else's plan. TODO(#109): plans are keyed by
-    user_id and this goes."""
+class UserBusy(Exception):
+    """Another write operation by the same user is running (`user_write_lock`),
+    on this or another instance. Nothing was started."""
 
 
 class StateStore(Protocol):
     def save_plan(
-        self,
-        assignee: str,
-        day: date,
-        blocks: Sequence[CalendarBlock],
-        *,
-        user_id: uuid.UUID | None = None,
+        self, user_id: uuid.UUID, day: date, blocks: Sequence[CalendarBlock]
     ) -> None:
-        """Save the plan, recording `user_id` (the signed-in user who booked
-        it) so disconnecting can delete it (`delete_plans`, #111).
-        TODO(#109): plans are re-keyed by user_id and `assignee` goes.
-
-        Raises PlanOwnedByAnotherUser, saving nothing, if the saved plan for
-        (assignee, day) was booked by another user. A plan saved before #111
-        (no user) can be replaced by anyone."""
-        ...
-
-    def plan_owner(self, assignee: str, day: date) -> uuid.UUID | None:
-        """The user who booked the saved plan for (assignee, day); None if
-        there is none, or it was saved before #111 with no user."""
+        """Save the user's plan for the day, replacing any earlier one."""
         ...
 
     def delete_plans(self, user_id: uuid.UUID) -> None:
@@ -161,38 +149,53 @@ class StateStore(Protocol):
         calendar or the tracker)."""
         ...
 
-    def get_plan(self, assignee: str, day: date) -> tuple[CalendarBlock, ...] | None:
+    def get_plan(
+        self, user_id: uuid.UUID, day: date
+    ) -> tuple[CalendarBlock, ...] | None:
         """The approved plan's blocks in order, or None if none is saved."""
         ...
 
     def find_plans_with_issue(self, issue_id: str) -> list[PlanBlock]:
-        """Every approved plan's block for this issue, newest day first, then newest save first within a day."""
+        """Every user's approved-plan block for this issue, newest day first,
+        then newest save first within a day, then by user ID. Callers decide
+        what the asking user may see (issue_status.py)."""
         ...
 
-    def set_remaining(self, assignee: str, issue_id: str, percent: int) -> None:
+    def set_remaining(self, user_id: uuid.UUID, issue_id: str, percent: int) -> None:
         """Record the share left; raises ValueError outside 1 to 100."""
         ...
 
-    def clear_remaining(self, assignee: str, issue_id: str) -> None: ...
+    def clear_remaining(self, user_id: uuid.UUID, issue_id: str) -> None: ...
 
-    def get_remaining(self, assignee: str) -> dict[str, int]:
-        """Issue ID to remaining percent, for this assignee only."""
+    def get_remaining(self, user_id: uuid.UUID) -> dict[str, int]:
+        """Issue ID to remaining percent, for this user only."""
         ...
 
     def log_progress(self, entry: ProgressEntry) -> None:
-        """Insert the entry, or update it if (assignee, day, issue_id) exists."""
+        """Insert the entry, or update it if (user_id, day, issue_id) exists."""
         ...
 
-    def mark_applied(self, assignee: str, day: date, issue_id: str) -> bool:
+    def mark_applied(self, user_id: uuid.UUID, day: date, issue_id: str) -> bool:
         """Mark a log entry applied; False if there is no such entry."""
         ...
 
-    def get_log(self, assignee: str, day: date) -> list[ProgressEntry]:
-        """The day's entries for this assignee, ordered by issue ID."""
+    def get_log(self, user_id: uuid.UUID, day: date) -> list[ProgressEntry]:
+        """The day's entries for this user, ordered by issue ID."""
+        ...
+
+    def user_write_lock(self, user_id: uuid.UUID) -> AbstractContextManager[None]:
+        """Hold this user's write lock for the `with` block, so one user runs
+        one write operation at a time, across every instance. Raises
+        UserBusy at once (it never waits) if it is already held, and
+        StoreError if the lock cannot be taken."""
         ...
 
     def close(self) -> None: ...
 
+
+# The first key of every `user_write_lock` advisory lock (the second is the
+# user), so it cannot collide with another use of advisory locks.
+_WRITE_LOCK_NAMESPACE = 0x0D1CE109
 
 # Held while migrating, so instances starting together apply each migration
 # once. Released when the migrating transaction ends.
@@ -243,8 +246,16 @@ def delete_user_plans(conn: psycopg.Connection, user_id: uuid.UUID) -> None:
 class PostgresStateStore:
     """The shared store. Build it with `connect`."""
 
-    def __init__(self, pool: ConnectionPool) -> None:
+    def __init__(
+        self,
+        pool: ConnectionPool,
+        url: str,
+        connection_kwargs: dict[str, object],
+    ) -> None:
         self._pool = pool
+        # For `user_write_lock`'s own connection.
+        self._url = url
+        self._connection_kwargs = connection_kwargs
 
     @classmethod
     def connect(
@@ -283,7 +294,7 @@ class PostgresStateStore:
         except psycopg.Error as exc:
             pool.close()
             raise StoreError(UNAVAILABLE, cause=type(exc).__name__) from None
-        return cls(pool)
+        return cls(pool, url, connection_kwargs)
 
     @property
     def pool(self) -> ConnectionPool:
@@ -303,40 +314,28 @@ class PostgresStateStore:
             raise StoreError(message, cause=type(exc).__name__) from None
 
     def save_plan(
-        self,
-        assignee: str,
-        day: date,
-        blocks: Sequence[CalendarBlock],
-        *,
-        user_id: uuid.UUID | None = None,
+        self, user_id: uuid.UUID, day: date, blocks: Sequence[CalendarBlock]
     ) -> None:
         with self._transaction(SAVE_FAILED) as conn:
-            # Locks the (assignee, day) row, so concurrent saves of the same
+            # Locks the (user_id, day) row, so concurrent saves of the same
             # plan run one after the other; the last one wins.
-            # Another user's plan is left alone: the conditional update
-            # touches no row, and raising rolls the transaction back.
-            saved = conn.execute(
-                "INSERT INTO approved_plans (assignee, day, user_id)"
-                " VALUES (%s, %s, %s) ON CONFLICT (assignee, day)"
-                " DO UPDATE SET saved_at = now(), user_id = EXCLUDED.user_id"
-                " WHERE approved_plans.user_id IS NULL"
-                " OR approved_plans.user_id = EXCLUDED.user_id",
-                (assignee, day, user_id),
-            )
-            if saved.rowcount == 0:
-                raise PlanOwnedByAnotherUser
             conn.execute(
-                "DELETE FROM plan_blocks WHERE assignee = %s AND day = %s",
-                (assignee, day),
+                "INSERT INTO approved_plans (user_id, day) VALUES (%s, %s)"
+                " ON CONFLICT (user_id, day) DO UPDATE SET saved_at = now()",
+                (user_id, day),
+            )
+            conn.execute(
+                "DELETE FROM plan_blocks WHERE user_id = %s AND day = %s",
+                (user_id, day),
             )
             with conn.cursor() as cursor:
                 cursor.executemany(
-                    "INSERT INTO plan_blocks (assignee, day, position, issue_id,"
+                    "INSERT INTO plan_blocks (user_id, day, position, issue_id,"
                     " title, start_at, end_at, event_id)"
                     " VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
                     [
                         (
-                            assignee,
+                            user_id,
                             day,
                             position,
                             block.issue_id,
@@ -353,83 +352,83 @@ class PostgresStateStore:
         with self._transaction() as conn:
             delete_user_plans(conn, user_id)
 
-    def plan_owner(self, assignee: str, day: date) -> uuid.UUID | None:
-        with self._transaction() as conn:
-            row = conn.execute(
-                "SELECT user_id FROM approved_plans WHERE assignee = %s AND day = %s",
-                (assignee, day),
-            ).fetchone()
-        owner: uuid.UUID | None = None if row is None else row[0]
-        return owner
-
-    def get_plan(self, assignee: str, day: date) -> tuple[CalendarBlock, ...] | None:
+    def get_plan(
+        self, user_id: uuid.UUID, day: date
+    ) -> tuple[CalendarBlock, ...] | None:
         with self._transaction() as conn:
             exists = conn.execute(
-                "SELECT 1 FROM approved_plans WHERE assignee = %s AND day = %s",
-                (assignee, day),
+                "SELECT 1 FROM approved_plans WHERE user_id = %s AND day = %s",
+                (user_id, day),
             ).fetchone()
             if exists is None:
                 return None
             rows = conn.execute(
                 "SELECT issue_id, title, start_at, end_at, event_id FROM plan_blocks"
-                " WHERE assignee = %s AND day = %s ORDER BY position",
-                (assignee, day),
+                " WHERE user_id = %s AND day = %s ORDER BY position",
+                (user_id, day),
             ).fetchall()
         return tuple(CalendarBlock(*row) for row in rows)
 
     def find_plans_with_issue(self, issue_id: str) -> list[PlanBlock]:
         with self._transaction() as conn:
             rows = conn.execute(
-                "SELECT b.assignee, b.day, b.issue_id, b.title, b.start_at, b.end_at,"
-                " b.event_id FROM plan_blocks b JOIN approved_plans p"
-                " ON p.assignee = b.assignee AND p.day = b.day"
+                "SELECT b.user_id, u.display_name, b.day, b.issue_id, b.title,"
+                " b.start_at, b.end_at, b.event_id"
+                " FROM plan_blocks b"
+                " JOIN approved_plans p ON p.user_id = b.user_id AND p.day = b.day"
+                " JOIN users u ON u.id = b.user_id"
                 " WHERE b.issue_id = %s"
-                " ORDER BY b.day DESC, p.saved_at DESC, b.assignee",
+                " ORDER BY b.day DESC, p.saved_at DESC, b.user_id",
                 (issue_id,),
             ).fetchall()
         return [
-            PlanBlock(assignee=row[0], day=row[1], block=CalendarBlock(*row[2:]))
+            PlanBlock(
+                user_id=row[0],
+                display_name=row[1],
+                day=row[2],
+                block=CalendarBlock(*row[3:]),
+            )
             for row in rows
         ]
 
-    def set_remaining(self, assignee: str, issue_id: str, percent: int) -> None:
+    def set_remaining(self, user_id: uuid.UUID, issue_id: str, percent: int) -> None:
         check_remaining(percent)
         with self._transaction() as conn:
             conn.execute(
-                "INSERT INTO remaining_work (assignee, issue_id, remaining_percent)"
-                " VALUES (%s, %s, %s) ON CONFLICT (assignee, issue_id)"
+                "INSERT INTO remaining_work (user_id, issue_id, remaining_percent)"
+                " VALUES (%s, %s, %s) ON CONFLICT (user_id, issue_id)"
                 " DO UPDATE SET remaining_percent = EXCLUDED.remaining_percent",
-                (assignee, issue_id, percent),
+                (user_id, issue_id, percent),
             )
 
-    def clear_remaining(self, assignee: str, issue_id: str) -> None:
+    def clear_remaining(self, user_id: uuid.UUID, issue_id: str) -> None:
         with self._transaction() as conn:
             conn.execute(
-                "DELETE FROM remaining_work WHERE assignee = %s AND issue_id = %s",
-                (assignee, issue_id),
+                "DELETE FROM remaining_work WHERE user_id = %s AND issue_id = %s",
+                (user_id, issue_id),
             )
 
-    def get_remaining(self, assignee: str) -> dict[str, int]:
+    def get_remaining(self, user_id: uuid.UUID) -> dict[str, int]:
         with self._transaction() as conn:
             rows = conn.execute(
                 "SELECT issue_id, remaining_percent FROM remaining_work"
-                " WHERE assignee = %s ORDER BY issue_id",
-                (assignee,),
+                " WHERE user_id = %s ORDER BY issue_id",
+                (user_id,),
             ).fetchall()
         return {issue_id: percent for issue_id, percent in rows}
 
     def log_progress(self, entry: ProgressEntry) -> None:
         with self._transaction() as conn:
             conn.execute(
-                "INSERT INTO progress_log (assignee, day, issue_id,"
+                "INSERT INTO progress_log (user_id, day, issue_id,"
                 " remaining_percent, recorded_at, applied)"
                 " VALUES (%s, %s, %s, %s, %s, %s)"
-                " ON CONFLICT (assignee, day, issue_id) DO UPDATE SET"
+                " ON CONFLICT (user_id, day, issue_id) DO UPDATE SET"
                 " remaining_percent = EXCLUDED.remaining_percent,"
                 " recorded_at = EXCLUDED.recorded_at,"
                 " applied = EXCLUDED.applied",
                 (
-                    entry.assignee,
+                    entry.user_id,
                     entry.day,
                     entry.issue_id,
                     entry.remaining_percent,
@@ -438,24 +437,57 @@ class PostgresStateStore:
                 ),
             )
 
-    def mark_applied(self, assignee: str, day: date, issue_id: str) -> bool:
+    def mark_applied(self, user_id: uuid.UUID, day: date, issue_id: str) -> bool:
         with self._transaction() as conn:
             cursor = conn.execute(
                 "UPDATE progress_log SET applied = true"
-                " WHERE assignee = %s AND day = %s AND issue_id = %s",
-                (assignee, day, issue_id),
+                " WHERE user_id = %s AND day = %s AND issue_id = %s",
+                (user_id, day, issue_id),
             )
             return cursor.rowcount == 1
 
-    def get_log(self, assignee: str, day: date) -> list[ProgressEntry]:
+    def get_log(self, user_id: uuid.UUID, day: date) -> list[ProgressEntry]:
         with self._transaction() as conn:
             rows = conn.execute(
-                "SELECT assignee, day, issue_id, remaining_percent, recorded_at,"
-                " applied FROM progress_log WHERE assignee = %s AND day = %s"
+                "SELECT user_id, day, issue_id, remaining_percent, recorded_at,"
+                " applied FROM progress_log WHERE user_id = %s AND day = %s"
                 " ORDER BY issue_id",
-                (assignee, day),
+                (user_id, day),
             ).fetchall()
         return [ProgressEntry(*row) for row in rows]
+
+    @contextmanager
+    def user_write_lock(self, user_id: uuid.UUID) -> Iterator[None]:
+        """A session-level Postgres advisory lock keyed by `user_id`.
+
+        It is taken on its own connection, outside the pool, so holding it
+        for a whole operation can never starve the pool the operation's own
+        reads and writes use (an operation holds one extra connection while
+        it runs). The lock is released when the block ends, or by Postgres
+        if this process dies, since the connection goes with it.
+        """
+        try:
+            conn = psycopg.connect(
+                self._url,
+                autocommit=True,
+                **self._connection_kwargs,  # type: ignore[arg-type]
+            )
+        except psycopg.Error as exc:
+            raise StoreError(UNAVAILABLE, cause=type(exc).__name__) from None
+        try:
+            try:
+                row = conn.execute(
+                    "SELECT pg_try_advisory_lock(%s::int, hashtext(%s))",
+                    (_WRITE_LOCK_NAMESPACE, str(user_id)),
+                ).fetchone()
+            except psycopg.Error as exc:
+                raise StoreError(UNAVAILABLE, cause=type(exc).__name__) from None
+            if row is None or not row[0]:
+                raise UserBusy
+            yield
+        finally:
+            # Closing the connection releases the lock, even if it is broken.
+            conn.close()
 
 
 class PostgresRateCounter:

@@ -1,45 +1,24 @@
 """The standup doc: where it is stored and what it says. Pure, no I/O.
 
-The path is built only from validated input, so it always satisfies the
-shared storage path rule (absolute, no empty, `.` or `..` segments) and the
-provider never rejects our own input.
+The path holds only the day, so it always satisfies the shared storage path
+rule (absolute, no empty, `.` or `..` segments) and the provider never
+rejects our own input. It is at the root of the user's own Dropbox App
+Folder, which is theirs alone, so it needs no per-user name and no folder
+set up in advance.
 
 The content is built from the plan, not read back from the calendar, and
 contains no timestamps of its own: the same plan always gives the same
 bytes, so writing it again is safe.
 """
 
-import re
 from datetime import date, datetime
 
-from ospsd_team4_product.planner import Plan, PlanInputError
-
-# Lowercase letters, digits, ".", "_" and "-". Lowercase only, because some
-# providers (Dropbox) compare paths case-insensitively: "Tyler" and "tyler"
-# would share one doc there but get two on a case-sensitive provider. Not
-# "." or "..", which have a special meaning in paths.
-_ASSIGNEE = re.compile(r"[a-z0-9._-]{1,64}")
-
-DOC_ROOT = "/standups"
+from ospsd_team4_product.planner import Plan
 
 
-def validate_assignee(assignee: str) -> str:
-    if not _ASSIGNEE.fullmatch(assignee) or assignee in {".", ".."}:
-        raise PlanInputError(
-            "assignee",
-            "must be 1 to 64 lowercase letters, digits, '.', '_' or '-', "
-            "and not '.' or '..'",
-        )
-    return assignee
-
-
-def doc_path(day: date, assignee: str) -> str:
-    """`/standups/<YYYY-MM-DD>-<assignee>.md`.
-
-    Flat, in one folder an operator creates once at setup: the storage
-    contract does not promise that `create` makes missing parent folders.
-    """
-    return f"{DOC_ROOT}/{day.isoformat()}-{validate_assignee(assignee)}.md"
+def doc_path(day: date) -> str:
+    """`/standup-<YYYY-MM-DD>.md`, in the user's own storage."""
+    return f"/standup-{day.isoformat()}.md"
 
 
 def _one_line(text: str) -> str:
@@ -51,10 +30,10 @@ def _clock(timestamp: str) -> str:
     return datetime.fromisoformat(timestamp).strftime("%H:%M")
 
 
-def render_doc(plan: Plan, *, day: date, assignee: str, timezone: str) -> bytes:
+def render_doc(plan: Plan, *, day: date, display_name: str, timezone: str) -> bytes:
     """The standup doc as UTF-8 Markdown."""
     lines = [
-        f"# Standup: {assignee}, {day.isoformat()}",
+        f"# Standup: {_one_line(display_name)}, {day.isoformat()}",
         "",
         f"Times are in {timezone}.",
         "",

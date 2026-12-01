@@ -51,7 +51,8 @@ a log line naming the variable, never its value (see
 | `GOOGLE_CALENDAR_CONNECTOR` | yes | The same, for Google Calendar. The real one is `ospsd_team4_product.connectors.google_calendar:from_env` (#113) |
 | `GOOGLE_CALENDAR_CLIENT_ID` | with the real Google Calendar connector | The client ID of the **Web application** OAuth client users connect their own Google Calendar through. Separate from Clerk's client. Not read when a fake connector is selected ([DEPLOYMENT.md, Google Calendar OAuth client](docs/DEPLOYMENT.md#2-google-calendar-oauth-client)) |
 | `GOOGLE_CALENDAR_CLIENT_SECRET` | with the real Google Calendar connector | Its client secret. A secret: never logged or printed. The client's redirect URI is `<PUBLIC_BASE_URL>/v1/connections/google_calendar/callback` |
-| `DROPBOX_CONNECTOR` | yes | The same, for Dropbox |
+| `DROPBOX_CONNECTOR` | yes | The same, for Dropbox. Real: `ospsd_team4_product.connectors.dropbox:DropboxConnector` (Team 3's package) or `...:Team1DropboxConnector` (Team 1's) |
+| `DROPBOX_APP_KEY`, `DROPBOX_APP_SECRET` | with the real Dropbox connector | The identity of the Dropbox **OAuth app** users connect through (a Scoped App with App Folder access and only `files.content.read` and `files.content.write`, [DEPLOYMENT.md, step 3](docs/DEPLOYMENT.md#3-dropbox-the-oauth-app)). They are not one user's credentials. The secret is never logged or printed |
 | `TOKEN_ENCRYPTION_KEYS` | yes | Keys that encrypt users' provider tokens at rest: `<version>:<base64 of 32 bytes>`, comma-separated, the first one current, e.g. `2:<new>,1:<old>` during a rotation. A secret: never logged or printed. Generate one with `uv run python -c "from ospsd_team4_product.connections.crypto import new_key_entry; print(new_key_entry(1))"`. Losing it means every user must reconnect ([DESIGN.md, Token encryption](docs/DESIGN.md#token-encryption)) |
 | `STATE_DB_URL` | yes | The state database every instance shares: a `postgresql://user:password@host:port/database` URL, or `memory://` for the in-memory store (one process only, for tests and the disposable service). Holds a password: treat it as a secret ([DESIGN.md, State store](docs/DESIGN.md#state-store)) |
 | `DEFAULT_WORKING_WINDOW` | no, default `09:00-17:00` | Used when a request has no `working_window` |
@@ -79,7 +80,7 @@ connections](docs/DESIGN.md#provider-connections)). Connector values:
 | --- | --- | --- |
 | Trello | #112 | `ospsd_team4_product.fakes.connectors:FakeTrelloConnector` |
 | Google Calendar | `ospsd_team4_product.connectors.google_calendar:from_env` (#113) | `ospsd_team4_product.fakes.connectors:FakeGoogleCalendarConnector` |
-| Dropbox | #114 | `ospsd_team4_product.fakes.connectors:FakeDropboxConnector` |
+| Dropbox | `ospsd_team4_product.connectors.dropbox:DropboxConnector`, or `...:Team1DropboxConnector` for Team 1's package (#114) | `ospsd_team4_product.fakes.connectors:FakeDropboxConnector` |
 
 Each fake connector has an in-memory OAuth server whose accounts each have
 their own in-memory tracker, calendar or storage, so two users really see
@@ -90,14 +91,18 @@ documented `create_events` error through a running service
 
 **Removed (#111):** `TRACKER_PROVIDER`, `CALENDAR_PROVIDER`,
 `STORAGE_PROVIDER`, and the shared developer credentials `TRELLO_TOKEN`,
-`TRELLO_LIST_ID`, `CALENDAR_TOKEN_FILE` and `DROPBOX_REFRESH_TOKEN`. Startup
+`TRELLO_LIST_ID`, `CALENDAR_TOKEN_FILE` and `DROPBOX_REFRESH_TOKEN` (one
+developer's Dropbox login: each user now connects their own, #114). Startup
 refuses to start, naming the variable, if any of them is set, so no request
 can fall back to one developer's account. Keep `TOKEN_ENCRYPTION_KEYS` and
 the production `STATE_DB_URL` outside the repository.
 
 Team 3's package loads a `.env` file from the repository root on import,
 which is the HW2 service's. Export every variable above so nothing is picked
-up from it by accident.
+up from it by accident. Startup checks for the removed variables again after
+the connectors are loaded, so a `.env` that brings back
+`DROPBOX_REFRESH_TOKEN` stops the service (the image leaves `.env` files out:
+`.dockerignore`).
 
 ## Running locally
 
@@ -137,7 +142,7 @@ curl -s -X POST localhost:8000/v1/connections/trello -H "Authorization: Bearer $
 # {"authorize_url": "https://...", "expires_at": "..."}
 curl -s localhost:8000/v1/connections -H "Authorization: Bearer $TOKEN"
 
-BODY='{"assignee": "tyler", "day": "2026-11-19",
+BODY='{"day": "2026-11-19",
        "busy": [{"start": "2026-11-19T12:00:00-05:00", "end": "2026-11-19T13:00:00-05:00"}]}'
 
 # 1. Propose: returns {"status": "proposed", "plan": {...}} and books nothing.
@@ -160,16 +165,20 @@ The proposal runs `validate`, `check_doc`, `list_issues` and `plan`
 and marks the other steps `skipped`. The confirm lists all seven steps
 (`validate`, `check_doc`, `list_issues`, `plan`, `create_events`,
 `write_standup_doc`, `save_plan`) as `ok`, and the doc is written to
-`/standups/2026-11-19-tyler.md`. If the plan changed in between (for
+`/standup-2026-11-19.md`, at the root of the caller's own Dropbox App
+Folder. If the plan changed in between (for
 example an issue was added to the tracker), the confirm returns 412
 `precondition_failed` on `plan`, books nothing, and carries the new plan to
 review and confirm instead. **A request without `"confirm": true` never
 books anything** (a breaking change in #90: before it, the first call
-booked the day). The assignee must be lowercase (`a-z`,
-`0-9`, `.`, `_`, `-`); anything else is rejected with 422 on the `validate`
-step. The in-memory storage starts with the `/standups` folder; with real
-storage, an operator creates it once
-([DEPLOYMENT.md, step 3](docs/DEPLOYMENT.md#3-dropbox-team-3s-storage)).
+booked the day). **There is no `assignee` field** (#109, a breaking
+change): the service takes the user from the session, so a body that still
+sends one is rejected with 422 on `assignee`, and every operation without a
+valid `Authorization` header returns 401 `unauthenticated`. A second
+confirm by the same user while one is running returns 409
+`request_in_progress`. No folder is needed: the doc is at the root of each user's own
+storage, so nobody creates one ([DESIGN.md, Provider
+connections](docs/DESIGN.md#provider-connections)).
 
 To retry or resume a confirmed run, send the same request with
 `"confirm": true` and `"replay": {"plan": ..., "created": ...}` copied from
@@ -187,7 +196,7 @@ With the in-memory providers and the approved plan from the previous
 example:
 
 ```sh
-PROGRESS='{"assignee": "tyler", "day": "2026-11-19",
+PROGRESS='{"day": "2026-11-19",
            "reports": [
              {"issue_id": "demo-1", "remaining_percent": 0},
              {"issue_id": "demo-3", "remaining_percent": 25}
@@ -211,7 +220,7 @@ and the issue is deleted from the tracker.
 
 Values from 1 to 99 record unfinished work. Issues omitted from the
 report remain unchanged. Reported issues must belong to the saved
-approved plan for the supplied assignee and day.
+approved plan for your own plan on the supplied day.
 
 A proposal performs no writes. Confirmation requires the returned
 actions unchanged; modified, reordered or removed actions are rejected
@@ -282,7 +291,7 @@ which the service now refuses.
 | `GET /readyz` | Readiness: configuration loaded; reports the deployed commit |
 | `POST /v1/focus-day` | The operation: propose a plan, then confirm it to book it; request, response and errors in [DESIGN.md](docs/DESIGN.md) and [ERRORS.md](docs/ERRORS.md) |
 | `POST /v1/progress` | Propose and confirm progress reports, complete issues and record remaining work; see [DESIGN.md](docs/DESIGN.md#report-progress) |
-| `GET /v1/issue-status` | Whether an issue is scheduled, how much is left, and whether its block passed with no report. Read-only; exactly one of `issue_id` and `title`, and an optional `day` ([DESIGN.md](docs/DESIGN.md#issue-status), [ERRORS.md](docs/ERRORS.md#get-v1issue-status)) |
+| `GET /v1/issue-status` | Whether an issue is scheduled, how much is left, and whether its block passed with no report. The issue is looked up in your own Trello list (one you cannot see is a 404, as if it did not exist), and `owner` is the plan owner's display name. Read-only; exactly one of `issue_id` and `title`, and an optional `day` ([DESIGN.md](docs/DESIGN.md#issue-status), [ERRORS.md](docs/ERRORS.md#get-v1issue-status)) |
 | `GET /auth/start` | Browser: begins "Continue with Google" through Clerk. Query: `redirect_uri=http://127.0.0.1:<port>/callback`, `state`, `code_challenge`, `code_challenge_method=S256` (the terminal's PKCE). Redirects to Clerk |
 | `GET /auth/callback` | Browser: Clerk's redirect back. Redirects to the terminal's `redirect_uri` with a one-time `code` (60 seconds) and its `state` |
 | `POST /auth/token` | `{code, code_verifier, redirect_uri}` → `{access_token, access_expires_in, refresh_token, refresh_expires_in, user: {id, display_name}}`. Access tokens (`fd_at_…`) last 1 hour |

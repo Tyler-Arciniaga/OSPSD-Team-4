@@ -22,8 +22,9 @@ the HW2 service. Sign-in adds its own codes, listed after this table.
 | `provider_error`         | 502         |
 | `internal_error`         | 500         |
 
-`idempotency_key_reused` (422) and `request_in_progress` (409) exist in the
-HW1 model but the product does not use them.
+`idempotency_key_reused` (422) exists in the HW1 model but the product does
+not use it. `request_in_progress` (409) is used since #109, for a second
+write by the same user ([below](#request_in_progress)).
 
 Level 4.1 adds product-level codes in the same `{"error": {"code",
 "message"}}` shape (the agreed list is in issue #106). Implemented so far:
@@ -33,6 +34,7 @@ Level 4.1 adds product-level codes in the same `{"error": {"code",
 | `unauthenticated` | 401         | A missing, malformed, unknown, expired or revoked credential: no or a non-`Bearer` `Authorization` header, an unknown or expired access token, a revoked session; also a rejected login code (`POST /auth/token`) or refresh token (`POST /auth/refresh`) |
 | `reconnect_required` | 409      | A provider connection the operation needs is missing, expired or revoked ([below](#reconnect_required)) |
 | `reauthentication_required` | 403 | A sensitive action (`PATCH /v1/me`, `DELETE /v1/me`) on a session whose sign-in with Clerk was more than 15 minutes ago. Refreshing the session does not reset this; only signing in again does ([Account errors](#account-errors)) |
+| `request_in_progress` | 409     | The same user has another write operation running ([below](#request_in_progress)) |
 
 `unauthenticated` is one response for every case, so a caller cannot tell
 which check failed: the message is always `Sign in again.`, and the
@@ -46,6 +48,19 @@ credential.
 | `invalid_input` | 413 | A body over 64 KiB (`Content-Length` or chunked), rejected before parsing |
 | `invalid_input` | 414 | A query string over 2 KiB |
 | `service_not_configured` | 503 | The rate-limit counter (state database) is unavailable on a fail-closed route: `/auth/*` and writes (focus-day, progress, connection create/delete). Reads fail open |
+
+### `request_in_progress`
+
+One user runs one write operation at a time, on every instance: a focus-day
+confirm (or replay) or a progress confirm takes the user's write lock
+(`StateStore.user_write_lock`) before it starts. A second one by the same
+user does not wait: it fails the `validate` step with 409
+`request_in_progress`, `retryable: true`, `may_have_applied: false`, before
+any provider is called and with nothing applied. Message: `Another request of
+yours that changes data is still running. Wait for it to finish, then retry.`
+Proposals, issue-status and the other users' requests never get it. If the
+lock cannot be taken because the state store is unavailable, the step fails
+with a retryable 500 `internal_error` instead.
 
 ### `reconnect_required`
 
@@ -71,6 +86,20 @@ below, and calls no provider and no other user's account:
 | `not_connected` | The user never connected it, or disconnected it |
 | `expired` | The access token expired and the provider gave no refresh token |
 | `revoked` | The provider refused the refresh token (`invalid_grant`, or a 401 on refresh). The connection is marked `reconnect_required`, its tokens are deleted, and a security event is logged (provider and user ID, never a token). Also: the stored tokens no longer decrypt (their key was lost or removed from `TOKEN_ENCRYPTION_KEYS`); the row is left as it is and `connection_undecryptable` is logged |
+
+A provider can also reject a token **during** an operation, after the
+connection checked out. Dropbox is the first: an auth error from Dropbox
+(an expired or revoked access token) during `check_doc` or
+`write_standup_doc` fails that step with the same 409 body
+(`details.provider: dropbox`, `reason` `expired` when Dropbox says the
+access token expired, otherwise `revoked`), `retryable: false` and
+`may_have_applied: false`. The connection is also marked
+`reconnect_required` and its tokens deleted (as for a rejected refresh
+token, with the same security event), so the next request fails fast at its
+first step. Events already booked stay in `created`, and the run is
+`partial` as for any later step; after reconnecting, replay it. Any other
+Dropbox permission error keeps today's `access_denied` mapping and does not
+mark the connection.
 
 The fix is `POST /v1/connections/{provider}` and retrying. If refreshing
 failed transiently (an outage, a timeout, or another request for the same
@@ -320,17 +349,16 @@ Schema errors (the request body itself, `models.py`):
 | Field                                        | Problem                                     |
 | -------------------------------------------- | ------------------------------------------- |
 | `body`                                       | missing or not a JSON object                |
-| `assignee`, `day`                            | missing                                     |
+| `day`                                        | missing                                     |
 | `day`                                        | not `YYYY-MM-DD`, or not a real date        |
 | `working_window.start`, `working_window.end` | not `HH:MM` (00:00 to 23:59)                |
 | `default_minutes`                            | not a whole number from 1 to 1440           |
-| any unknown field                            | extra fields are rejected                   |
+| any unknown field                            | extra fields are rejected; a body naming `assignee` (removed in #109: the user comes from the session) is a 422 with the detail on `assignee` |
 
 Planner and path rules (`PlanInputError(field, message)`):
 
 | Field                                        | Problem                                         |
 | -------------------------------------------- | ----------------------------------------------- |
-| `assignee`                                   | not 1 to 64 of `a-z 0-9 . _ -` (lowercase only), or `.`/`..` |
 | `timezone`                                   | not an IANA time zone name                      |
 | `working_window`                             | start is not before end                         |
 | `busy[i].start`, `busy[i].end`               | not RFC 3339 with whole seconds and an offset   |
@@ -352,14 +380,8 @@ Approval rules (#90, [Propose and confirm](#propose-and-confirm)):
 | `approved_plan` | sent together with `replay`; `replay.plan` is the approved plan      |
 | `approved_plan.*` | not a plan (`blocks` and `unscheduled`, as in a response)          |
 
-Another user's saved day (until #109 removes `assignee`): if the plan saved
-for `assignee` and `day` was booked by a different signed-in user, saving
-would replace their plan, so `validate` fails with `access_denied` (403),
-not retryable, nothing applied, before any provider call: `Another user's
-plan is saved for this assignee and day. Choose another assignee.` A plan
-saved before sign-in existed (no user) is not protected. If the state store
-cannot be read for this check, `validate` fails with `internal_error` (500),
-retryable (`The saved plans could not be read. Try again later.`).
+There is no "another user's day" check: a request names no user, so it can
+only read and write the signed-in user's own plan and doc (#109).
 
 ## `check_doc` (storage)
 
@@ -373,23 +395,22 @@ plan that could not be booked. It calls `get_metadata` on the doc path:
 | ------------------------------- | -------------------------------------------------------- |
 | `NotFoundError`                 | No doc: the run continues                                |
 | returns file info               | precondition_failed (412), not retryable, nothing applied |
+| `ReconnectRequired` (the provider rejected the user's token) | reconnect_required (409), not retryable, nothing applied; the connection is marked ([above](#reconnect_required)) |
 | any other error                 | the storage mapping below, with `may_have_applied` always false (it is a read) |
 
-The 412 message is "A standup doc already exists for this assignee and day;
-replay the earlier response instead". To plan that day again from scratch,
+The 412 message is "A standup doc already exists for this day;
+replay the earlier response instead". The doc is in the signed-in user's own
+storage, so another user's doc for the same day never causes it. To plan that day again from scratch,
 remove the earlier events and the doc by hand first.
-
-`get_metadata` cannot tell a missing doc from a missing doc folder, so a
-missing `/standups` passes this check and is reported by
-`write_standup_doc` (503, below) once the events exist.
 
 What the check does not catch:
 
 - A run that failed before writing its doc (for example the calendar failed
-  on block 2 of 3, or the doc folder is missing) leaves no doc, so sending
+  on block 2 of 3) leaves no doc, so sending
   it again without `replay` books its events a second time. Replay instead.
-- Two runs for the same assignee and day that start at the same time both
-  pass the check before either writes the doc.
+- Two confirms by one user that start at the same time: the user's write
+  lock refuses the second with 409 `request_in_progress` before it gets here
+  ([below](#request_in_progress)).
 
 ## `plan` (approval check)
 
@@ -465,12 +486,17 @@ Source: `src/ospsd_team4_product/adapters/storage.py`. The shared contract
 3. `NotFoundError`: `create`.
 4. `ConflictError` from that `create` (someone created it in between):
    `replace` once more.
-5. `NotFoundError` from that `create`: the doc folder (`/standups`) does not
-   exist. The contract does not promise that `create` makes missing parent
-   folders, so an operator creates the folder once at setup
-   ([DEPLOYMENT.md](DEPLOYMENT.md#3-dropbox-team-3s-storage)), and its
-   absence is `service_not_configured` (503), not retryable, nothing applied.
-   Once the folder exists, a replay writes the doc.
+5. `NotFoundError` from that `create`: `not_found`, like any other
+   failure below. The doc is at `/standup-<YYYY-MM-DD>.md`, at the root of
+   the user's own storage (the Dropbox App Folder), which always exists, so
+   no operator creates a folder and there is no "folder missing" failure
+   (`storage_doc_folder_missing` was removed in #114).
+
+If the storage raises `ReconnectRequired` (the provider rejected the user's
+token), the step fails with 409 `reconnect_required` instead, not
+retryable, `may_have_applied: false`, and the connection is marked
+([`reconnect_required`](#reconnect_required)). Events already booked are in
+`created` (`partial`).
 
 Anything else fails the step with this mapping. The same plan always gives
 the same bytes, so repeating the whole write is safe.
@@ -479,8 +505,7 @@ the same bytes, so repeating the whole write is safe.
 | ------------------------------- | ------------------- | --------- | ---------------- |
 | `InvalidRequestError`           | invalid_input       | no        | no               |
 | `PermissionDeniedError`         | access_denied       | no        | no               |
-| `NotFoundError` from `create`   | service_not_configured | no     | no               |
-| `NotFoundError` (otherwise)     | not_found           | no        | no               |
+| `NotFoundError`                 | not_found           | no        | no               |
 | `ConflictError`                 | precondition_failed | no        | no               |
 | `FileTooLargeError`             | invalid_input       | no        | no               |
 | `InvalidOperationError`         | invalid_input       | no        | no               |
@@ -499,7 +524,7 @@ Unexpected exceptions are logged by class name only.
 
 Source: `src/ospsd_team4_product/orchestrator.py`, `store.py`. The step runs
 only after every other step succeeded, and saves the plan with each block's
-event ID as the assignee's approved plan for the day. A failed earlier step
+event ID as the signed-in user's approved plan for the day. A failed earlier step
 skips it, so a `partial` or `failed` run never saves anything.
 
 The save is one database transaction that replaces the day's plan, so a
@@ -510,13 +535,6 @@ with:
 | Store error  | Code             | HTTP | retryable | may_have_applied |
 | ------------ | ---------------- | ---- | --------- | ---------------- |
 | `StoreError` | `internal_error` | 500  | yes       | no               |
-| `PlanOwnedByAnotherUser` | `access_denied` | 403 | no | yes        |
-
-`PlanOwnedByAnotherUser` happens only if another user saved this day after
-this run's `validate` check passed. Their plan is left as it is; this run's
-events and doc exist (`Another user saved a plan for this assignee and day
-while this one was being booked, so it was not saved. Your calendar blocks
-and standup doc were created.`).
 
 Message: `Your calendar blocks and standup doc are done, but the plan could
 not be saved. Retry with replay to save it.` By then every event exists and
@@ -615,8 +633,7 @@ and compares them with the approved actions before performing any writes.
 | Remaining percentage outside 0–99 or not an integer | `invalid_input` | 422 |
 | Issue not in the approved plan | `invalid_input` | 422 |
 | Confirmation without actions | `invalid_input` | 422 |
-| No approved plan for the assignee and day | `not_found` | 404 |
-| The plan for the assignee and day was booked by another user | `access_denied` | 403 |
+| No approved plan for the signed-in user and day | `not_found` | 404 |
 | Confirmed actions differ from recomputed actions | `precondition_failed` | 412 |
 | A needed connection (Trello, Google Calendar) is missing, expired or revoked | `reconnect_required` ([above](#reconnect_required)) | 409 |
 
@@ -722,8 +739,9 @@ exits before serving requests. Messages name the variable, never its value.
 | `<VAR> must name a callable`                                      | the attribute is not a factory                               |
 | `<VAR> names a connector that could not be built`                | the connector's factory raised something other than a `ConfigError` |
 | `Missing required configuration: GOOGLE_CALENDAR_CLIENT_ID` or `GOOGLE_CALENDAR_CLIENT_SECRET` | `GOOGLE_CALENDAR_CONNECTOR` names the real connector (`ospsd_team4_product.connectors.google_calendar:from_env`) and the variable is unset or blank. A `PUBLIC_BASE_URL` problem is reported as for sign-in |
+| `Missing required configuration: DROPBOX_APP_KEY`, `DROPBOX_APP_SECRET` or `PUBLIC_BASE_URL` | `DROPBOX_CONNECTOR` names a real Dropbox connector and the variable is unset or blank. Its factory's message is shown as it is |
 | `<VAR> does not name a <provider> connector`                      | the factory returned something without the `Connector` operations, or a connector for another provider |
-| `<VAR> is set, but providers are connected per user (POST /v1/connections/{provider}); remove it` | `TRELLO_TOKEN`, `TRELLO_LIST_ID`, `CALENDAR_TOKEN_FILE` or `DROPBOX_REFRESH_TOKEN` is set: no request may fall back to one developer's account |
+| `<VAR> is set, but providers are connected per user (POST /v1/connections/{provider}); remove it` | `TRELLO_TOKEN`, `TRELLO_LIST_ID`, `CALENDAR_TOKEN_FILE` or `DROPBOX_REFRESH_TOKEN` is set: no request may fall back to one developer's account. Checked again after the connectors load, because Team 3's Dropbox package loads a `.env` file when it is imported |
 | `<VAR> is no longer used; set the *_CONNECTOR variables instead and remove it` | `TRACKER_PROVIDER`, `CALENDAR_PROVIDER` or `STORAGE_PROVIDER` is set |
 | `Missing required configuration: TOKEN_ENCRYPTION_KEYS`           | unset or blank                                               |
 | `TOKEN_ENCRYPTION_KEYS entries must have the form <version>:<base64 key>, with a positive whole-number version` | an entry has no version or a bad one |

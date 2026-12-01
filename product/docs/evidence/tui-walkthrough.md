@@ -1,5 +1,11 @@
 # focus-day TUI: walkthrough and controlled failure
 
+> Historical record (#109): this was recorded before the service took the user
+> from the session. The requests below name an `assignee` and the doc path
+> holds a name; both are gone. The service now rejects `assignee` (422) and
+> writes `/standup-<day>.md` in the signed-in user's own storage. See
+> [DESIGN.md](../DESIGN.md) and [ERRORS.md](../ERRORS.md) for current behavior.
+
 Issue #88 ("Verification"). This file has two parts:
 
 1. **Teammate walkthrough:** to be recorded by a teammate who did not write

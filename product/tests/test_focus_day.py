@@ -39,7 +39,6 @@ from tests.app_support import FAKES
 __all__ = ["FAKES"]
 
 REQUEST: dict[str, Any] = {
-    "assignee": "tyler",
     "day": "2026-11-18",
     "timezone": "America/New_York",
     "working_window": {"start": "09:00", "end": "17:00"},
@@ -49,7 +48,7 @@ REQUEST: dict[str, Any] = {
     "default_minutes": 90,
     "replay": None,
 }
-DOC_PATH = "/standups/2026-11-18-tyler.md"
+DOC_PATH = "/standup-2026-11-18.md"
 SECRET = "token=sk-live-SECRET"
 
 
@@ -204,7 +203,7 @@ def test_partial_fit_is_a_success(service: Service) -> None:
 
 
 def test_defaults_come_from_configuration(service: Service) -> None:
-    response = service.post({"assignee": "tyler", "day": "2026-11-18"})
+    response = service.post({"day": "2026-11-18"})
 
     assert response.status_code == 200
     blocks = response.json()["plan"]["blocks"]
@@ -265,7 +264,7 @@ def assert_nothing_written(service: Service) -> None:
     assert service.calendar.events == {}
     assert service.calendar.failures.calls("create") == 0
     assert service.storage.files == {}
-    assert service.store.get_plan("tyler", DAY) is None
+    assert service.store.get_plan(service.user_id, DAY) is None
     assert service.store.failures.calls("save_plan") == 0
 
 
@@ -355,7 +354,7 @@ def test_confirming_the_proposed_plan_books_it(service: Service) -> None:
     doc = service.storage.files[DOC_PATH].decode()
     for block in approved["blocks"]:
         assert f"`{block['issue_id']}` {block['title']}" in doc
-    saved = service.store.get_plan("tyler", DAY)
+    saved = service.store.get_plan(service.user_id, DAY)
     assert saved is not None
     assert [(b.issue_id, b.title, b.start, b.end) for b in saved] == [
         (b["issue_id"], b["title"], b["start"], b["end"]) for b in approved["blocks"]
@@ -505,7 +504,7 @@ def test_a_plan_with_no_blocks_can_be_replayed_with_no_events(
     body = service.post(replay_of(first) | {"busy": request["busy"]}).json()
 
     assert body["status"] == "ok"
-    assert service.store.get_plan("tyler", DAY) == ()
+    assert service.store.get_plan(service.user_id, DAY) == ()
 
 
 def assert_replay_refused(service: Service, body: dict[str, Any]) -> None:
@@ -610,7 +609,7 @@ def test_same_request_again_is_rejected_before_any_event(service: Service) -> No
     assert body["error"] == {
         "code": "precondition_failed",
         "message": (
-            "A standup doc already exists for this assignee and day; "
+            "A standup doc already exists for this day; "
             "replay the earlier response instead"
         ),
         "details": None,
@@ -658,11 +657,14 @@ def test_a_doc_written_by_anyone_stops_the_run(service: Service) -> None:
     assert service.storage.files[DOC_PATH] == b"old"
 
 
-def test_another_assignee_or_day_is_not_affected(service: Service) -> None:
+def test_another_day_is_not_affected(service: Service) -> None:
     assert service.book(REQUEST).status_code == 200
 
-    assert service.book(REQUEST | {"assignee": "chan"}).status_code == 200
-    assert service.book(REQUEST | {"day": "2026-11-19", "busy": []}).status_code == 200
+    other_day = service.book(REQUEST | {"day": "2026-11-19", "busy": []})
+
+    assert other_day.status_code == 200
+    assert other_day.json()["doc"]["path"] == "/standup-2026-11-19.md"
+    assert set(service.storage.files) == {DOC_PATH, "/standup-2026-11-19.md"}
 
 
 def test_doc_check_failure_books_nothing(service: Service) -> None:
@@ -855,29 +857,18 @@ def test_uncertain_doc_write_is_retryable(service: Service) -> None:
     assert SECRET not in response.text
 
 
-def test_missing_doc_folder_is_a_configuration_failure(service: Service) -> None:
-    service.storage.folders.clear()
+def test_no_doc_folder_is_needed(service: Service) -> None:
+    """The doc is created at the root of the user's own storage (#114), so
+    there is no operator step and no "folder missing" failure: a storage with
+    no folders at all takes it."""
+    assert service.storage.folders == set()
 
     response = service.book(REQUEST)
 
-    assert response.status_code == 503
-    body = response.json()
-    assert body["status"] == "partial"
-    assert body["failed_step"] == "write_standup_doc"
-    assert body["error"]["code"] == "service_not_configured"
-    assert body["error"]["retryable"] is False
-    assert body["error"]["may_have_applied"] is False
-    assert len(body["created"]) == 3
-    assert service.storage.files == {}
-
-    # The operator creates the folder; a replay then only writes the doc.
-    service.storage.folders.add("/standups")
-    replayed = service.post(replay_of(body)).json()
-
-    assert replayed["status"] == "ok"
-    assert replayed["created"] == body["created"]
-    assert replayed["doc"]["path"] == DOC_PATH
-    assert service.calendar.failures.calls("create") == 3
+    assert response.status_code == 200
+    assert response.json()["doc"]["path"] == DOC_PATH
+    assert set(service.storage.files) == {DOC_PATH}
+    assert service.storage.folders == set()
 
 
 def test_storage_failure_with_no_events_is_failed(service: Service) -> None:
@@ -1020,9 +1011,7 @@ def assert_rejected(service: Service, body: dict[str, Any], field: str) -> None:
 @pytest.mark.parametrize(
     ("change", "field"),
     [
-        ({"assignee": "../etc"}, "assignee"),
-        ({"assignee": ".."}, "assignee"),
-        ({"assignee": "Tyler"}, "assignee"),
+        ({"assignee": "tyler"}, "assignee"),
         ({"timezone": "Mars/Base"}, "timezone"),
         ({"working_window": {"start": "17:00", "end": "09:00"}}, "working_window"),
         (
@@ -1141,7 +1130,7 @@ def saved_blocks(body: dict[str, Any]) -> tuple[CalendarBlock, ...]:
 def test_success_saves_the_plan_with_event_ids(service: Service) -> None:
     body = service.book(REQUEST).json()
 
-    plan = service.store.get_plan("tyler", DAY)
+    plan = service.store.get_plan(service.user_id, DAY)
 
     assert plan == saved_blocks(body)
     assert [block.event_id for block in plan] == [
@@ -1154,7 +1143,7 @@ def test_success_saves_the_plan_with_event_ids(service: Service) -> None:
 def test_unscheduled_issues_are_not_saved_as_blocks(service: Service) -> None:
     body = service.book(REQUEST | {"busy": [], "default_minutes": 240}).json()
 
-    plan = service.store.get_plan("tyler", DAY)
+    plan = service.store.get_plan(service.user_id, DAY)
 
     assert plan is not None
     assert [block.issue_id for block in plan] == ["demo-1", "demo-2"]
@@ -1175,7 +1164,7 @@ def test_a_later_save_replaces_the_saved_plan(service: Service) -> None:
     body = service.post(replay).json()
 
     assert body["status"] == "ok"
-    assert service.store.get_plan("tyler", DAY) == saved_blocks(body)
+    assert service.store.get_plan(service.user_id, DAY) == saved_blocks(body)
     assert len(saved_blocks(body)) == 1
 
 
@@ -1190,7 +1179,7 @@ def test_partial_run_saves_nothing(service: Service) -> None:
 
     assert body["status"] == "partial"
     assert statuses(body)["save_plan"] == "skipped"
-    assert service.store.get_plan("tyler", DAY) is None
+    assert service.store.get_plan(service.user_id, DAY) is None
     assert service.store.failures.calls("save_plan") == 0
 
 
@@ -1202,18 +1191,18 @@ def test_failed_run_saves_nothing(service: Service) -> None:
     )
 
     assert service.confirm(REQUEST, proposal["plan"]).json()["status"] == "failed"
-    assert service.store.get_plan("tyler", DAY) is None
+    assert service.store.get_plan(service.user_id, DAY) is None
 
 
 def test_successful_replay_saves_the_plan(service: Service) -> None:
     service.storage.failures.fail("replace", ProviderUnavailableError("down"))
     first = service.book(REQUEST).json()
-    assert service.store.get_plan("tyler", DAY) is None
+    assert service.store.get_plan(service.user_id, DAY) is None
 
     body = service.post(replay_of(first)).json()
 
     assert body["status"] == "ok"
-    assert service.store.get_plan("tyler", DAY) == saved_blocks(body)
+    assert service.store.get_plan(service.user_id, DAY) == saved_blocks(body)
 
 
 def test_save_failure_is_a_retryable_internal_error(service: Service) -> None:
@@ -1250,7 +1239,7 @@ def test_save_failure_is_a_retryable_internal_error(service: Service) -> None:
     ]
     assert DOC_PATH in service.storage.files
     assert SECRET not in response.text
-    assert service.store.get_plan("tyler", DAY) is None
+    assert service.store.get_plan(service.user_id, DAY) is None
 
 
 def test_replay_after_a_save_failure_saves_without_new_events(
@@ -1264,18 +1253,17 @@ def test_replay_after_a_save_failure_saves_without_new_events(
     assert body["status"] == "ok"
     assert body["created"] == first["created"]
     assert service.calendar.failures.calls("create") == 3
-    assert service.store.get_plan("tyler", DAY) == saved_blocks(body)
+    assert service.store.get_plan(service.user_id, DAY) == saved_blocks(body)
 
 
 def test_remaining_work_reduces_next_day_block_duration(
     service: Service,
 ) -> None:
-    service.store.set_remaining("lebron", "demo-1", 25)
+    service.store.set_remaining(service.user_id, "demo-1", 25)
 
     response = service.propose(
         REQUEST
         | {
-            "assignee": "lebron",
             "busy": [],
             "default_minutes": 90,
         }

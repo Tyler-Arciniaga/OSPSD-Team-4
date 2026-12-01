@@ -6,9 +6,9 @@ Files live only in this process.
 Folders are explicit. The shared contract has no folder operation and does
 not promise that `create` makes missing parent folders, so by default this
 fake does not: `create` in a folder that does not exist raises
-NotFoundError. It starts with the folders given (by default `/standups`,
-which the operator creates once at setup), and an operator's setup is
-modelled by adding to `folders`. `make_parents=True` makes missing parents
+NotFoundError. It starts with no folder: the standup doc is at the root
+(`/standup-<day>.md`, #114), which always exists. Folders given to the
+constructor exist from the start. `make_parents=True` makes missing parents
 instead, as Dropbox does (docs/evidence/dropbox-roundtrip.md).
 """
 
@@ -37,15 +37,12 @@ def check_path(path: str) -> None:
         raise InvalidRequestError("invalid path")
 
 
-DEFAULT_FOLDERS = ("/standups",)
-
-
 class InMemoryDocumentStorage(DocumentStorage):
     def __init__(
         self,
         *,
         always_fail: Exception | None = None,
-        folders: Iterable[str] = DEFAULT_FOLDERS,
+        folders: Iterable[str] = (),
         make_parents: bool = False,
     ) -> None:
         self.files: dict[str, bytes] = {}
@@ -117,13 +114,14 @@ class InMemoryDocumentStorage(DocumentStorage):
         return self._info(path)
 
     def list_files(self, path: str) -> list[FileInfo]:
-        check_path(path)
+        if path != "/":  # the root always exists and can be listed
+            check_path(path)
         self.failures.check("list_files")
         if path in self.files:
             raise InvalidOperationError("not a folder")
-        if path not in self.folders:
+        if path != "/" and path not in self.folders:
             raise NotFoundError("not found")
-        prefix = path + "/"
+        prefix = path.rstrip("/") + "/"
         entries = []
         for child in sorted(
             {

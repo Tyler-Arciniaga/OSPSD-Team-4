@@ -55,3 +55,16 @@ def failing_factory() -> Provider:
 def storage_that_makes_parents() -> InMemoryDocumentStorage:
     """The in-memory storage, making missing parent folders as Dropbox does."""
     return InMemoryDocumentStorage(folders=(), make_parents=True)
+
+
+def provider_calls() -> int:
+    """Every call any fake account's tracker, calendar or storage received
+    (all users', in this test)."""
+    from tests import app_support  # imports this module, so not at the top
+
+    fakes = app_support.current()
+    return sum(
+        account.resource.failures.total_calls()
+        for connector in (fakes.trello, fakes.google_calendar, fakes.dropbox)
+        for account in connector.server.accounts.values()
+    )

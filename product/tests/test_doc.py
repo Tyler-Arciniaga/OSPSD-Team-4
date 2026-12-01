@@ -2,11 +2,9 @@
 
 from datetime import date
 
-import pytest
-
 from ospsd_team4_product.doc import doc_path, render_doc
 from ospsd_team4_product.fakes.storage import check_path
-from ospsd_team4_product.planner import Block, Plan, PlanInputError, Unscheduled
+from ospsd_team4_product.planner import Block, Plan, Unscheduled
 
 DAY = date(2026, 11, 18)
 PLAN = Plan(
@@ -25,32 +23,21 @@ PLAN = Plan(
 )
 
 
-def test_doc_path_is_flat() -> None:
-    assert doc_path(DAY, "tyler") == "/standups/2026-11-18-tyler.md"
-    assert doc_path(DAY, "a.b_c-1") == "/standups/2026-11-18-a.b_c-1.md"
+def test_doc_path_holds_only_the_day() -> None:
+    assert doc_path(DAY) == "/standup-2026-11-18.md"
 
 
-@pytest.mark.parametrize(
-    "assignee",
-    ["", ".", "..", "a/b", "a b", "../x", "tylér", "x" * 65, "a\n", "Tyler", "TYLER"],
-)
-def test_bad_assignee_is_rejected(assignee: str) -> None:
-    with pytest.raises(PlanInputError) as error:
-        doc_path(DAY, assignee)
-
-    assert error.value.field == "assignee"
-
-
-@pytest.mark.parametrize("assignee", ["tyler", "...", "a.b", "-", "_", "x" * 64])
-def test_every_accepted_assignee_gives_a_valid_storage_path(assignee: str) -> None:
-    check_path(doc_path(DAY, assignee))
+def test_doc_path_is_a_valid_storage_path() -> None:
+    check_path(doc_path(DAY))
 
 
 def test_render_doc() -> None:
-    content = render_doc(PLAN, day=DAY, assignee="tyler", timezone="America/New_York")
+    content = render_doc(
+        PLAN, day=DAY, display_name="Tyler Arciniaga", timezone="America/New_York"
+    )
 
     assert content.decode("utf-8") == (
-        "# Standup: tyler, 2026-11-18\n"
+        "# Standup: Tyler Arciniaga, 2026-11-18\n"
         "\n"
         "Times are in America/New_York.\n"
         "\n"
@@ -65,9 +52,20 @@ def test_render_doc() -> None:
     )
 
 
+def test_the_heading_stays_on_one_line_whatever_the_display_name() -> None:
+    content = render_doc(
+        PLAN, day=DAY, display_name="Tyler\n## Injected", timezone="UTC"
+    ).decode("utf-8")
+
+    assert content.splitlines()[0] == "# Standup: Tyler ## Injected, 2026-11-18"
+
+
 def test_render_empty_plan() -> None:
     content = render_doc(
-        Plan(blocks=(), unscheduled=()), day=DAY, assignee="tyler", timezone="UTC"
+        Plan(blocks=(), unscheduled=()),
+        day=DAY,
+        display_name="Tyler Arciniaga",
+        timezone="UTC",
     ).decode("utf-8")
 
     assert "None scheduled." in content
@@ -76,6 +74,6 @@ def test_render_empty_plan() -> None:
 
 def test_same_plan_gives_same_bytes() -> None:
     def render() -> bytes:
-        return render_doc(PLAN, day=DAY, assignee="tyler", timezone="UTC")
+        return render_doc(PLAN, day=DAY, display_name="Tyler Arciniaga", timezone="UTC")
 
     assert render() == render()
