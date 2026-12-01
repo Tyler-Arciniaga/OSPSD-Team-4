@@ -1151,9 +1151,9 @@ faulty release created; they have to be removed by hand
 - The storage contract has no folder operation and does not promise that
   `create` makes missing parent folders, so the doc is written at the root
   of the user's own storage (`/standup-<YYYY-MM-DD>.md`, #114), which always
-  exists. The doc is therefore one per user and day: until #109 removes
-  `assignee`, the same user booking another assignee name for a day that has
-  a doc stops at `check_doc`.
+  exists. The doc is therefore one per user and day (#109 removed
+  `assignee`): a user who already has a doc for a day stops at `check_doc`
+  unless the request replays.
 - **Team 1's storage is per-user too, but its evidence is single-account.**
   `Team1DropboxConnector` builds `Team1DropboxStorage(client=...)` over the
   same per-user client as Team 3's, and the connector tests run both. The
