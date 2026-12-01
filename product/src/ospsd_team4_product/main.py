@@ -6,23 +6,41 @@ validated and which commit is running.
 
 `POST /v1/focus-day` runs the focus-day operation (orchestrator.py): without
 `confirm` it proposes a plan, with `confirm: true` it books the approved
-one. `GET /v1/issue-status` runs the issue-status one (issue_status.py).
-Their error bodies, including those for a malformed request, are described in
+one. `GET /v1/issue-status` runs the issue-status one (issue_status.py) and
+`POST /v1/progress` the progress report (progress.py). Their error bodies,
+including those for a malformed request, are described in
 product/docs/ERRORS.md.
+
+All three need a session and use the caller's own providers, built per
+request from their connections (`ConnectionService.providers_for`, #111);
+nothing is built at startup. A connection the operation needs that is
+missing, expired or revoked fails the first step with 409
+`reconnect_required` before any provider call. Issue-status counts against
+the user's `api` rate limit (`current_user`); focus-day and progress change
+data, so they also count against `write` (`write_user`).
+
+Sign-in (`/auth/*`) and `GET /v1/me` are in auth/routes.py, and the
+connection endpoints (`/v1/connections`) in connections/routes.py.
+
+Hardening (#117): request-size limits and security headers (hardening.py),
+rate limits shared through the state database (ratelimit.py), the security
+event log (security_log.py), and no interactive API docs unless
+ENVIRONMENT=development.
 """
 
 import json
 import logging
 import os
 import re
-from collections.abc import AsyncIterator, Mapping
+import uuid
+from collections.abc import AsyncIterator, Collection, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
-from fastapi import FastAPI, Query, Request
+from fastapi import Depends, FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from issue_tracker_contract.errors import (
     ErrorBody,
     ErrorCode,
@@ -32,12 +50,50 @@ from issue_tracker_contract.errors import (
 from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from ospsd_team4_product import access_log, pages
 from ospsd_team4_product.adapters.calendar import CalendarAdapter
 from ospsd_team4_product.adapters.storage import StorageAdapter
 from ospsd_team4_product.adapters.tracker import TrackerAdapter
-from ospsd_team4_product.config import ConfigError, load_config
-from ospsd_team4_product.errors import StepError
-from ospsd_team4_product.factories import build_providers, build_store
+from ospsd_team4_product.auth.clerk import ClerkClient, new_http_client
+from ospsd_team4_product.auth.config import load_auth_config
+from ospsd_team4_product.auth.dependencies import (
+    current_user,
+    store_unavailable_response,
+    unauthenticated_response,
+    write_user,
+)
+from ospsd_team4_product.auth.models import CurrentUser
+from ospsd_team4_product.auth.routes import router as auth_router
+from ospsd_team4_product.auth.service import AuthService, Unauthenticated
+from ospsd_team4_product.config import (
+    ConfigError,
+    docs_enabled,
+    load_config,
+    load_environment,
+)
+from ospsd_team4_product.connections.connector import (
+    Provider,
+    ProviderSet,
+    ProviderTemporarilyUnavailable,
+    ReconnectRequired,
+    connector_paths_from_env,
+    load_connectors,
+)
+from ospsd_team4_product.connections.crypto import load_cipher
+from ospsd_team4_product.connections.flow import ConnectFlow
+from ospsd_team4_product.connections.routes import router as connections_router
+from ospsd_team4_product.connections.service import (
+    ConnectionService,
+    RepositoryConnectionService,
+)
+from ospsd_team4_product.errors import ProductErrorCode, Step, StepError
+from ospsd_team4_product.factories import (
+    build_auth_store,
+    build_connection_repository,
+    build_rate_counter,
+    build_store,
+)
+from ospsd_team4_product.hardening import RequestLimits, SecurityHeaders
 from ospsd_team4_product.issue_status import IssueStatus, invalid_query
 from ospsd_team4_product.models import (
     FocusDayErrorBody,
@@ -48,16 +104,63 @@ from ospsd_team4_product.models import (
     IssueStatusErrorResponse,
     IssueStatusQuery,
     IssueStatusResponse,
+    ProgressErrorResponse,
+    ProgressProposal,
+    ProgressRequest,
+    ProgressResponse,
 )
-from ospsd_team4_product.orchestrator import FocusDay, Outcome, rejected_request
+from ospsd_team4_product.orchestrator import (
+    FocusDay,
+    Outcome,
+    failed_before_start,
+    rejected_request,
+)
+from ospsd_team4_product.progress import (
+    Progress,
+    ProgressOutcome,
+    progress_failure,
+)
+from ospsd_team4_product.ratelimit import (
+    RateLimited,
+    RateLimiter,
+    RateLimitUnavailable,
+    load_rate_limits,
+)
+from ospsd_team4_product.security_log import RequestContextMiddleware
+from ospsd_team4_product.store import StoreError
 
 logger = logging.getLogger("ospsd_team4_product")
+
+# Installed at import, which uvicorn does after configuring its loggers, so
+# no access-log line is ever written with a query string (codes, state,
+# issue titles). See access_log.py.
+access_log.install()
 
 # A Git commit ID, full or abbreviated. Anything else is reported as unknown,
 # so a misconfigured variable can never echo arbitrary text.
 COMMIT_PATTERN = r"[0-9a-f]{7,40}"
 
 ISSUE_STATUS_PATH = "/v1/issue-status"
+PROGRESS_PATH = "/v1/progress"
+AUTH_PATH_PREFIX = "/auth/"
+# The browser pages: their errors are HTML, never JSON.
+BROWSER_PATHS = ("/auth/start", "/auth/callback")
+
+RATE_LIMITED_MESSAGE = "Too many requests. Try again later."
+RATE_LIMIT_UNAVAILABLE_MESSAGE = (
+    "The service is temporarily unavailable. Try again later."
+)
+
+# The connections each operation needs (providers_for builds only these).
+FOCUS_DAY_NEEDS: frozenset[Provider] = frozenset(
+    {"trello", "google_calendar", "dropbox"}
+)
+ISSUE_STATUS_NEEDS: frozenset[Provider] = frozenset({"trello"})
+PROGRESS_NEEDS: frozenset[Provider] = frozenset({"trello", "google_calendar"})
+
+RECONNECT_MESSAGE = "Connect {provider} again, then retry."
+REFRESH_UNAVAILABLE = "{provider} is unavailable. Try again later."
+CONNECTIONS_UNAVAILABLE = "Your connections could not be read. Try again later."
 
 
 class LivenessResponse(BaseModel):
@@ -89,40 +192,114 @@ def utc_now() -> datetime:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """Validate configuration, build the providers and connect to the state
-    store before serving. The store is closed on shutdown.
+    """Validate configuration, build the connectors and connect to the state
+    store before serving. The store is closed on shutdown. No provider is
+    built: each request builds the caller's own.
 
     A failure stops startup, naming the variable concerned.
     """
     try:
+        load_environment()
         config = load_config()
-        providers = build_providers(config)
+        auth_config = load_auth_config()
+        connectors = load_connectors(connector_paths_from_env(os.environ))
+        cipher = load_cipher()
+        limits = load_rate_limits()
         store = build_store(config)
     except ConfigError as exc:
         logger.critical(
             json.dumps({"event": "startup_config_invalid", "message": str(exc)})
         )
         raise
-    app.state.providers = providers
+    app.state.config = config
     app.state.store = store
+    clerk_http = new_http_client()
+    auth_store = build_auth_store(config, store)
+    # Its `clerk.http` may be replaced after startup, like the clock.
+    app.state.auth = AuthService(
+        store=auth_store,
+        clerk=ClerkClient(auth_config, clerk_http),
+    )
     # Read on every request, so it can be replaced after startup.
     app.state.clock = utc_now
-    tracker = TrackerAdapter(providers.tracker)
-    app.state.focus_day = FocusDay(
-        tracker=tracker,
-        calendar=CalendarAdapter(providers.calendar),
-        storage=StorageAdapter(providers.storage),
-        store=store,
-        config=config,
+    app.state.rate_limiter = RateLimiter(build_rate_counter(config, store), limits)
+    app.state.rate_limiter.cleanup(utc_now())
+    repository = build_connection_repository(config, store, cipher)
+    connections = RepositoryConnectionService(
+        repository, connectors, now=lambda: app.state.clock()
     )
-    app.state.issue_status = IssueStatus(tracker=tracker, store=store, config=config)
+    app.state.connections = connections
+    app.state.connect_flow = ConnectFlow(
+        service=connections,
+        repository=repository,
+        connectors=connectors,
+        session_active=auth_store.session_active,
+        now=lambda: app.state.clock(),
+    )
     try:
         yield
     finally:
+        clerk_http.close()
         store.close()
 
 
-app = FastAPI(title="OSPSD Team 4 Product Service", lifespan=lifespan)
+# Interactive docs only with ENVIRONMENT=development (read here, at import;
+# startup rejects an invalid value). None of them in production.
+_DOCS = docs_enabled()
+app = FastAPI(
+    title="OSPSD Team 4 Product Service",
+    lifespan=lifespan,
+    docs_url="/docs" if _DOCS else None,
+    redoc_url="/redoc" if _DOCS else None,
+    openapi_url="/openapi.json" if _DOCS else None,
+)
+# Outermost last: the request context, then headers, then the size limits.
+app.add_middleware(RequestLimits)
+app.add_middleware(SecurityHeaders)
+app.add_middleware(RequestContextMiddleware)
+app.include_router(auth_router)
+app.include_router(connections_router)
+app.add_exception_handler(Unauthenticated, unauthenticated_response)
+# The operations turn their own store failures into step errors; this
+# catches the rest (sign-in, current_user) so an outage is not logged as a bug.
+app.add_exception_handler(StoreError, store_unavailable_response)
+
+
+def _limit_response(
+    request: Request, status: int, code: str, message: str, retry_after: int | None
+) -> Response:
+    headers = {"Cache-Control": "no-store"}
+    if retry_after is not None:
+        headers["Retry-After"] = str(retry_after)
+    if request.url.path in BROWSER_PATHS:
+        return pages.html_page(message, status_code=status, headers=headers)
+    return JSONResponse(
+        status_code=status,
+        content={"error": {"code": code, "message": message}},
+        headers=headers,
+    )
+
+
+@app.exception_handler(RateLimited)
+def handle_rate_limited(request: Request, exc: RateLimited) -> Response:
+    """Over a rate limit (ratelimit.py): 429 with Retry-After."""
+    return _limit_response(
+        request, 429, "rate_limited", RATE_LIMITED_MESSAGE, exc.retry_after
+    )
+
+
+@app.exception_handler(RateLimitUnavailable)
+def handle_rate_limit_unavailable(
+    request: Request, exc: RateLimitUnavailable
+) -> Response:
+    """The rate-limit counter is down on a fail-closed route: 503."""
+    return _limit_response(
+        request,
+        503,
+        "service_not_configured",
+        RATE_LIMIT_UNAVAILABLE_MESSAGE,
+        None,
+    )
 
 
 @app.get("/healthz", response_model=LivenessResponse)
@@ -135,7 +312,7 @@ def healthz() -> LivenessResponse:
 def readyz() -> ReadinessResponse:
     """Readiness: startup only completes once configuration is validated.
 
-    Providers are built but not contacted, so a partner outage never makes
+    No provider is built or contacted, so a partner outage never makes
     the platform restart the service.
     """
     return ReadinessResponse(
@@ -167,8 +344,51 @@ def _log_failure(outcome: Outcome) -> None:
 
 _ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
     status: {"model": FocusDayErrorResponse}
-    for status in (403, 404, 412, 422, 500, 502, 503)
+    for status in (403, 404, 409, 412, 422, 500, 502, 503)
 }
+
+
+def _connection_error(
+    exc: ReconnectRequired | ProviderTemporarilyUnavailable, step: Step
+) -> StepError:
+    """A needed connection is unusable: 409 `reconnect_required`, or a
+    retryable `provider_error` if refreshing it failed transiently."""
+    if isinstance(exc, ReconnectRequired):
+        return StepError(
+            step,
+            ProductErrorCode.RECONNECT_REQUIRED,
+            RECONNECT_MESSAGE.format(provider=exc.provider),
+            details=exc.details,
+            cause=f"reconnect_required_{exc.reason}",
+        )
+    return StepError(
+        step,
+        ErrorCode.PROVIDER_ERROR,
+        REFRESH_UNAVAILABLE.format(provider=exc.provider),
+        retryable=True,
+        cause="token_refresh_unavailable",
+    )
+
+
+def _providers(
+    request: Request, user_id: uuid.UUID, needs: Collection[Provider], step: Step
+) -> ProviderSet:
+    """The caller's own providers for `needs`; raises StepError."""
+    connections: ConnectionService = request.app.state.connections
+    try:
+        return connections.providers_for(user_id, needs)
+    except (ReconnectRequired, ProviderTemporarilyUnavailable) as exc:
+        raise _connection_error(exc, step) from None
+    except StoreError as exc:
+        # Like the other state store failures (`save_plan`, `read_plan`):
+        # retryable, and nothing was done yet.
+        raise StepError(
+            step,
+            ErrorCode.INTERNAL_ERROR,
+            CONNECTIONS_UNAVAILABLE,
+            retryable=True,
+            cause=exc.cause or "store_error",
+        ) from None
 
 
 @app.post(
@@ -176,15 +396,90 @@ _ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
     response_model=FocusDayProposal | FocusDayResponse,
     responses=_ERROR_RESPONSES,
 )
-def focus_day(body: FocusDayRequest, request: Request) -> JSONResponse:
+def focus_day(
+    body: FocusDayRequest,
+    request: Request,
+    user: Annotated[CurrentUser, Depends(write_user)],
+) -> JSONResponse:
     """Propose a day of focus blocks, or, with `confirm: true` and the
-    approved plan, book them, write the standup doc, and save the plan."""
-    operation: FocusDay = request.app.state.focus_day
-    outcome = operation.run(body)
+    approved plan, book them, write the standup doc, and save the plan, with
+    the caller's own providers. The user's `api` and `write` rate limits
+    apply first (#117)."""
+    state = request.app.state
+    try:
+        providers = _providers(request, user.id, FOCUS_DAY_NEEDS, "validate")
+    except StepError as exc:
+        outcome = failed_before_start(exc)
+    else:
+        tracker = TrackerAdapter(providers.tracker)
+        operation = FocusDay(
+            tracker=tracker,
+            calendar=CalendarAdapter(providers.calendar),
+            storage=StorageAdapter(providers.storage),
+            store=state.store,
+            config=state.config,
+            user_id=user.id,
+        )
+        outcome = operation.run(body)
     _log_failure(outcome)
     return JSONResponse(
         status_code=outcome.status_code, content=outcome.body.model_dump(mode="json")
     )
+
+
+def _progress_response(outcome: ProgressOutcome) -> JSONResponse:
+    """Return the progress response and log failures without provider text."""
+    body = outcome.body
+
+    if isinstance(body, ProgressErrorResponse):
+        logger.warning(
+            json.dumps(
+                {
+                    "event": "progress_failed",
+                    "status": body.status,
+                    "http_status": outcome.status_code,
+                    "step": body.failed_step,
+                    "code": body.error.code.value,
+                    "retryable": body.error.retryable,
+                    "may_have_applied": body.error.may_have_applied,
+                }
+            )
+        )
+
+    return JSONResponse(
+        status_code=outcome.status_code,
+        content=body.model_dump(mode="json"),
+    )
+
+
+@app.post(
+    PROGRESS_PATH,
+    response_model=ProgressProposal | ProgressResponse,
+    responses={
+        status: {"model": ProgressErrorResponse}
+        for status in (403, 404, 409, 412, 422, 500, 502, 503)
+    },
+)
+def report_progress(
+    body: ProgressRequest,
+    request: Request,
+    user: Annotated[CurrentUser, Depends(write_user)],
+) -> JSONResponse:
+    """Propose or apply an approved progress report, with the caller's own
+    providers. The user's `api` and `write` rate limits apply first (#117)."""
+    state = request.app.state
+    try:
+        providers = _providers(request, user.id, PROGRESS_NEEDS, "validate")
+    except StepError as exc:
+        return _progress_response(progress_failure(exc))
+    operation = Progress(
+        tracker=TrackerAdapter(providers.tracker),
+        calendar=CalendarAdapter(providers.calendar),
+        store=state.store,
+        user_id=user.id,
+    )
+    outcome = operation.run(body, now=state.clock())
+    return _progress_response(outcome)
 
 
 def _issue_status_failure(exc: StepError) -> JSONResponse:
@@ -223,16 +518,25 @@ def _issue_status_failure(exc: StepError) -> JSONResponse:
     response_model=IssueStatusResponse,
     responses={
         status: {"model": IssueStatusErrorResponse}
-        for status in (403, 404, 422, 500, 502, 503)
+        for status in (403, 404, 409, 422, 500, 502, 503)
     },
 )
 def issue_status(
-    query: Annotated[IssueStatusQuery, Query()], request: Request
+    query: Annotated[IssueStatusQuery, Query()],
+    request: Request,
+    user: Annotated[CurrentUser, Depends(current_user)],
 ) -> JSONResponse:
-    """Find an issue and report on it from its owner's approved plan."""
-    operation: IssueStatus = request.app.state.issue_status
+    """Find an issue in the caller's own tracker and report on it from its
+    owner's approved plan. The user's `api` rate limit applies first (#117)."""
+    state = request.app.state
     try:
-        body = operation.run(query, now=request.app.state.clock())
+        providers = _providers(request, user.id, ISSUE_STATUS_NEEDS, "find_issue")
+        operation = IssueStatus(
+            tracker=TrackerAdapter(providers.tracker),
+            store=state.store,
+            config=state.config,
+        )
+        body = operation.run(query, now=state.clock())
     except StepError as exc:
         return _issue_status_failure(exc)
     return JSONResponse(content=body.model_dump(mode="json"))
@@ -258,6 +562,23 @@ def handle_validation_error(
     ]
     if request.url.path == ISSUE_STATUS_PATH:
         return _issue_status_failure(invalid_query(details))
+
+    if request.url.path == PROGRESS_PATH:
+        return _progress_response(
+            progress_failure(
+                StepError(
+                    "validate",
+                    ErrorCode.INVALID_INPUT,
+                    "The request is invalid",
+                    details=details,
+                    cause="invalid_input",
+                )
+            )
+        )
+
+    if request.url.path.startswith(AUTH_PATH_PREFIX):
+        return _plain_error(422, ErrorCode.INVALID_INPUT, "Request body is not valid")
+
     outcome = rejected_request(details)
     _log_failure(outcome)
     return JSONResponse(

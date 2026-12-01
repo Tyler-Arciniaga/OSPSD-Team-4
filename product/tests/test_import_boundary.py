@@ -4,11 +4,16 @@
   reached only through the *_PROVIDER import paths, which config.py resolves
   with importlib and factories.py calls.
 - Partner contract types (calendar, storage, and the tracker's interface and
-  models) are known only to the adapters, the factories and the fakes. The
+  models) are known only to the adapters, the factories, the fakes and the
+  connector protocol (connections/connector.py), whose `build` returns them. The
   orchestrator, planner, doc and endpoint see StepError and plain values.
   The HW1 error model (`issue_tracker_contract.errors`) is shared by all.
 - The planner and doc renderer are pure: standard library only.
 - Only store.py talks to the database; everything else uses StateStore.
+  The sign-in store (auth/store.py) and the connection repository
+  (connections/store.py) are the only other modules that do.
+- httpx is a provider SDK everywhere except auth/clerk.py, where it is this
+  service's own client for Clerk (#107).
 """
 
 import ast
@@ -46,7 +51,7 @@ PARTNER_CONTRACTS = {
     "issue_tracker_contract.models",
 }
 # Modules (relative to the package) allowed to import partner contracts.
-CONTRACT_AWARE = ("adapters/", "fakes/", "factories.py")
+CONTRACT_AWARE = ("adapters/", "fakes/", "factories.py", "connections/connector.py")
 PURE = {"planner.py", "doc.py"}
 STDLIB_FOR_PURE = {"re", "collections", "dataclasses", "datetime", "typing", "zoneinfo"}
 
@@ -75,9 +80,15 @@ def relative(path: Path) -> str:
     return path.relative_to(PACKAGE).as_posix()
 
 
+# The service's own HTTP client, for Clerk's token and JWKS endpoints.
+CLERK_CLIENT = "auth/clerk.py"
+CLERK_SDKS = {"httpx"}
+
+
 @pytest.mark.parametrize("path", modules(), ids=relative)
 def test_no_module_imports_an_implementation_or_sdk(path: Path) -> None:
-    assert imported_names(path) & (IMPLEMENTATIONS | SDKS) == set()
+    allowed = CLERK_SDKS if relative(path) == CLERK_CLIENT else set()
+    assert imported_names(path) & (IMPLEMENTATIONS | SDKS) - allowed == set()
 
 
 @pytest.mark.parametrize("path", modules(), ids=relative)
@@ -99,11 +110,12 @@ def test_planner_and_doc_are_pure(name: str) -> None:
 
 
 DATABASE_DRIVERS = {"psycopg", "psycopg_pool", "sqlite3"}
+DATABASE_MODULES = ("store.py", "auth/store.py", "connections/store.py")
 
 
 @pytest.mark.parametrize("path", modules(), ids=relative)
 def test_only_the_store_knows_the_database(path: Path) -> None:
-    if relative(path) == "store.py":
+    if relative(path) in DATABASE_MODULES:
         return
     assert imported_names(path) & DATABASE_DRIVERS == set()
 
@@ -119,7 +131,7 @@ def test_importing_the_app_loads_no_implementation() -> None:
     """At runtime too: only configuration brings a provider in."""
     script = (
         "import sys, ospsd_team4_product.main\n"
-        f"loaded = sorted(m for m in sys.modules if m.split('.')[0] in {sorted(IMPLEMENTATIONS | SDKS)!r})\n"
+        f"loaded = sorted(m for m in sys.modules if m.split('.')[0] in {sorted(IMPLEMENTATIONS | SDKS - CLERK_SDKS)!r})\n"
         "print(','.join(loaded))\n"
     )
     result = subprocess.run(

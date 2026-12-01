@@ -21,14 +21,17 @@ Failures raise StoreError. Its message is safe to show and never includes
 the connection URL or a database message.
 """
 
+import uuid
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
-from typing import Protocol
+from typing import Any, LiteralString, Protocol
 
 import psycopg
 from psycopg_pool import ConnectionPool
+
+from ospsd_team4_product.schema import MIGRATIONS
 
 # How long to wait for a connection, at startup and per operation, before
 # failing. Short, so an outage fails the request instead of hanging it.
@@ -122,10 +125,41 @@ SAVE_FAILED = "The plan could not be saved"
 UNAVAILABLE = "The state store is unavailable"
 
 
+class PlanOwnedByAnotherUser(Exception):
+    """`save_plan` refused to replace a plan another signed-in user booked
+    (the plan is unchanged). Plans are still keyed by the client's
+    `assignee`, so without this any user could overwrite, and then delete
+    by disconnecting, someone else's plan. TODO(#109): plans are keyed by
+    user_id and this goes."""
+
+
 class StateStore(Protocol):
     def save_plan(
-        self, assignee: str, day: date, blocks: Sequence[CalendarBlock]
-    ) -> None: ...
+        self,
+        assignee: str,
+        day: date,
+        blocks: Sequence[CalendarBlock],
+        *,
+        user_id: uuid.UUID | None = None,
+    ) -> None:
+        """Save the plan, recording `user_id` (the signed-in user who booked
+        it) so disconnecting can delete it (`delete_plans`, #111).
+        TODO(#109): plans are re-keyed by user_id and `assignee` goes.
+
+        Raises PlanOwnedByAnotherUser, saving nothing, if the saved plan for
+        (assignee, day) was booked by another user. A plan saved before #111
+        (no user) can be replaced by anyone."""
+        ...
+
+    def plan_owner(self, assignee: str, day: date) -> uuid.UUID | None:
+        """The user who booked the saved plan for (assignee, day); None if
+        there is none, or it was saved before #111 with no user."""
+        ...
+
+    def delete_plans(self, user_id: uuid.UUID) -> None:
+        """Delete every plan this user booked (decision 12: disconnecting the
+        calendar or the tracker)."""
+        ...
 
     def get_plan(self, assignee: str, day: date) -> tuple[CalendarBlock, ...] | None:
         """The approved plan's blocks in order, or None if none is saved."""
@@ -160,56 +194,50 @@ class StateStore(Protocol):
     def close(self) -> None: ...
 
 
-# Run in one transaction at startup, holding an advisory lock so instances
-# starting together do not race to create the same tables.
-SCHEMA = """
-SELECT pg_advisory_xact_lock(hashtext('ospsd_team4_product.schema'));
+# Held while migrating, so instances starting together apply each migration
+# once. Released when the migrating transaction ends.
+_SCHEMA_LOCK = "SELECT pg_advisory_xact_lock(hashtext('ospsd_team4_product.schema'))"
 
-CREATE TABLE IF NOT EXISTS approved_plans (
-    assignee text NOT NULL,
-    day date NOT NULL,
-    saved_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (assignee, day)
-);
-
-CREATE TABLE IF NOT EXISTS plan_blocks (
-    assignee text NOT NULL,
-    day date NOT NULL,
-    position integer NOT NULL,
-    issue_id text NOT NULL,
-    title text NOT NULL,
-    start_at text NOT NULL,
-    end_at text NOT NULL,
-    event_id text NOT NULL,
-    PRIMARY KEY (assignee, day, position),
-    UNIQUE (assignee, day, issue_id),
-    FOREIGN KEY (assignee, day) REFERENCES approved_plans ON DELETE CASCADE
-);
-
-CREATE INDEX IF NOT EXISTS plan_blocks_issue_id ON plan_blocks (issue_id);
-
-CREATE TABLE IF NOT EXISTS remaining_work (
-    assignee text NOT NULL,
-    issue_id text NOT NULL,
-    remaining_percent integer NOT NULL
-        CHECK (remaining_percent BETWEEN 1 AND 100),
-    PRIMARY KEY (assignee, issue_id)
-);
-
-CREATE TABLE IF NOT EXISTS progress_log (
-    assignee text NOT NULL,
-    day date NOT NULL,
-    issue_id text NOT NULL,
-    remaining_percent integer NOT NULL
-        CHECK (remaining_percent BETWEEN 0 AND 100),
-    recorded_at timestamptz NOT NULL,
-    applied boolean NOT NULL DEFAULT false,
-    PRIMARY KEY (assignee, day, issue_id)
-);
+_MIGRATIONS_TABLE = """
+CREATE TABLE IF NOT EXISTS schema_migrations (
+    version integer PRIMARY KEY,
+    applied_at timestamptz NOT NULL DEFAULT now()
+)
 """
+
+
+def migrate(
+    conn: psycopg.Connection[Any],
+    migrations: Sequence[LiteralString] = MIGRATIONS,
+) -> None:
+    """Apply, in order, each migration (schema.py) the database has not had.
+
+    Runs in the caller's transaction under an advisory lock, so a failure
+    applies none of them and concurrent callers apply each one once. A
+    version the database has but `migrations` lacks (a newer release ran
+    there, then this one was rolled back to) is left alone.
+    """
+    conn.execute(_SCHEMA_LOCK)
+    conn.execute(_MIGRATIONS_TABLE)
+    applied = {row[0] for row in conn.execute("SELECT version FROM schema_migrations")}
+    for version, sql in enumerate(migrations, start=1):
+        if version not in applied:
+            conn.execute(sql)
+            conn.execute(
+                "INSERT INTO schema_migrations (version) VALUES (%s)", (version,)
+            )
+
 
 # Every connection reads and writes timestamps in UTC.
 _CONNECTION_OPTIONS = "-c TimeZone=UTC"
+
+
+def delete_user_plans(conn: psycopg.Connection, user_id: uuid.UUID) -> None:
+    """Delete every plan `user_id` booked, in the caller's transaction, so
+    disconnecting can delete the connection and the plans together
+    (connections/store.py). plan_blocks go with their plan (ON DELETE
+    CASCADE)."""
+    conn.execute("DELETE FROM approved_plans WHERE user_id = %s", (user_id,))
 
 
 class PostgresStateStore:
@@ -226,7 +254,7 @@ class PostgresStateStore:
         min_size: int = POOL_MIN_SIZE,
         max_size: int = POOL_MAX_SIZE,
     ) -> PostgresStateStore:
-        """Connect, create any missing tables, and open the pool.
+        """Connect, apply any missing migrations (schema.py), and open the pool.
 
         Raises StoreError if the database cannot be reached.
         """
@@ -236,7 +264,7 @@ class PostgresStateStore:
         }
         try:
             with psycopg.connect(url, **connection_kwargs) as conn:  # type: ignore[arg-type]
-                conn.execute(SCHEMA)
+                migrate(conn)
         except psycopg.Error as exc:
             raise StoreError(UNAVAILABLE, cause=type(exc).__name__) from None
         pool = ConnectionPool(
@@ -257,6 +285,11 @@ class PostgresStateStore:
             raise StoreError(UNAVAILABLE, cause=type(exc).__name__) from None
         return cls(pool)
 
+    @property
+    def pool(self) -> ConnectionPool:
+        """The connection pool, shared with the sign-in store (auth/store.py)."""
+        return self._pool
+
     def close(self) -> None:
         self._pool.close()
 
@@ -270,16 +303,28 @@ class PostgresStateStore:
             raise StoreError(message, cause=type(exc).__name__) from None
 
     def save_plan(
-        self, assignee: str, day: date, blocks: Sequence[CalendarBlock]
+        self,
+        assignee: str,
+        day: date,
+        blocks: Sequence[CalendarBlock],
+        *,
+        user_id: uuid.UUID | None = None,
     ) -> None:
         with self._transaction(SAVE_FAILED) as conn:
             # Locks the (assignee, day) row, so concurrent saves of the same
             # plan run one after the other; the last one wins.
-            conn.execute(
-                "INSERT INTO approved_plans (assignee, day) VALUES (%s, %s)"
-                " ON CONFLICT (assignee, day) DO UPDATE SET saved_at = now()",
-                (assignee, day),
+            # Another user's plan is left alone: the conditional update
+            # touches no row, and raising rolls the transaction back.
+            saved = conn.execute(
+                "INSERT INTO approved_plans (assignee, day, user_id)"
+                " VALUES (%s, %s, %s) ON CONFLICT (assignee, day)"
+                " DO UPDATE SET saved_at = now(), user_id = EXCLUDED.user_id"
+                " WHERE approved_plans.user_id IS NULL"
+                " OR approved_plans.user_id = EXCLUDED.user_id",
+                (assignee, day, user_id),
             )
+            if saved.rowcount == 0:
+                raise PlanOwnedByAnotherUser
             conn.execute(
                 "DELETE FROM plan_blocks WHERE assignee = %s AND day = %s",
                 (assignee, day),
@@ -303,6 +348,19 @@ class PostgresStateStore:
                         for position, block in enumerate(blocks)
                     ],
                 )
+
+    def delete_plans(self, user_id: uuid.UUID) -> None:
+        with self._transaction() as conn:
+            delete_user_plans(conn, user_id)
+
+    def plan_owner(self, assignee: str, day: date) -> uuid.UUID | None:
+        with self._transaction() as conn:
+            row = conn.execute(
+                "SELECT user_id FROM approved_plans WHERE assignee = %s AND day = %s",
+                (assignee, day),
+            ).fetchone()
+        owner: uuid.UUID | None = None if row is None else row[0]
+        return owner
 
     def get_plan(self, assignee: str, day: date) -> tuple[CalendarBlock, ...] | None:
         with self._transaction() as conn:
@@ -398,3 +456,35 @@ class PostgresStateStore:
                 (assignee, day),
             ).fetchall()
         return [ProgressEntry(*row) for row in rows]
+
+
+class PostgresRateCounter:
+    """The rate-limit counter (ratelimit.py `RateCounter`): `rate_limits` in
+    the state database, on the state store's pool."""
+
+    def __init__(self, pool: ConnectionPool) -> None:
+        self._pool = pool
+
+    def hit(self, key: str, window_start: datetime) -> int:
+        try:
+            with self._pool.connection() as conn:
+                row = conn.execute(
+                    "INSERT INTO rate_limits (key, window_start, count)"
+                    " VALUES (%s, %s, 1) ON CONFLICT (key, window_start)"
+                    " DO UPDATE SET count = rate_limits.count + 1 RETURNING count",
+                    (key, window_start),
+                ).fetchone()
+        except Exception as exc:  # noqa: BLE001  (pool timeouts are not psycopg.Error)
+            raise StoreError(UNAVAILABLE, cause=type(exc).__name__) from None
+        assert row is not None
+        count: int = row[0]
+        return count
+
+    def delete_before(self, cutoff: datetime) -> None:
+        try:
+            with self._pool.connection() as conn:
+                conn.execute(
+                    "DELETE FROM rate_limits WHERE window_start < %s", (cutoff,)
+                )
+        except Exception as exc:  # noqa: BLE001
+            raise StoreError(UNAVAILABLE, cause=type(exc).__name__) from None

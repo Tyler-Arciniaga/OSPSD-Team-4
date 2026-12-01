@@ -1,15 +1,16 @@
 # Errors
 
 This is the single reference for every error the product service can report:
-startup failures, the error bodies of `POST /v1/focus-day` and
-`GET /v1/issue-status`, and how each provider's failures map to them. Code
-that maps errors links here instead of repeating the tables.
+startup failures, the error bodies of `POST /v1/focus-day`,
+`GET /v1/issue-status` and `POST /v1/progress`, and how each provider's
+failures map to them. Code that maps errors links here instead of
+repeating the tables.
 
 ## Codes and HTTP statuses
 
-The service reuses the HW1 error codes from `issue_tracker_contract.errors`
-(`ErrorCode`, `STATUS_FOR_CODE`) and adds no new ones, so callers branch on
-the same codes as for the HW2 service.
+The operations reuse the HW1 error codes from `issue_tracker_contract.errors`
+(`ErrorCode`, `STATUS_FOR_CODE`), so callers branch on the same codes as for
+the HW2 service. Sign-in adds its own codes, listed after this table.
 
 | Code                     | HTTP status |
 | ------------------------ | ----------- |
@@ -24,17 +25,129 @@ the same codes as for the HW2 service.
 `idempotency_key_reused` (422) and `request_in_progress` (409) exist in the
 HW1 model but the product does not use them.
 
+Level 4.1 adds product-level codes in the same `{"error": {"code",
+"message"}}` shape (the agreed list is in issue #106). Implemented so far:
+
+| Code              | HTTP status | When |
+| ----------------- | ----------- | ---- |
+| `unauthenticated` | 401         | A missing, malformed, unknown, expired or revoked credential: no or a non-`Bearer` `Authorization` header, an unknown or expired access token, a revoked session; also a rejected login code (`POST /auth/token`) or refresh token (`POST /auth/refresh`) |
+| `reconnect_required` | 409      | A provider connection the operation needs is missing, expired or revoked ([below](#reconnect_required)) |
+
+`unauthenticated` is one response for every case, so a caller cannot tell
+which check failed: the message is always `Sign in again.`, and the
+response sets `WWW-Authenticate: Bearer` and `Cache-Control: no-store`. The
+reason is logged (`event: unauthenticated`, a fixed `reason`), never the
+credential.
+
+| Code | HTTP status | When |
+| ---- | ----------- | ---- |
+| `rate_limited` | 429 | Over a rate limit (#117, DESIGN.md "Rate limits"). `Retry-After` gives the seconds left in the one-minute window (1 to 60). On `/auth/start` and `/auth/callback` the body is an HTML page |
+| `invalid_input` | 413 | A body over 64 KiB (`Content-Length` or chunked), rejected before parsing |
+| `invalid_input` | 414 | A query string over 2 KiB |
+| `service_not_configured` | 503 | The rate-limit counter (state database) is unavailable on a fail-closed route: `/auth/*` and writes (focus-day, progress, connection create/delete). Reads fail open |
+
+### `reconnect_required`
+
+`POST /v1/focus-day` needs all three connections, `GET /v1/issue-status`
+needs Trello's and `POST /v1/progress` needs Trello's and Google Calendar's.
+Before any provider is called, each needed connection is checked (and its
+access token refreshed if it expires within 120 seconds). If one is
+unusable, the operation fails its first step (`validate` for focus-day and
+progress, `find_issue` for issue-status) with 409, in the step error body
+below, and calls no provider and no other user's account:
+
+```json
+{"code": "reconnect_required", "message": "Connect trello again, then retry.",
+ "details": {"provider": "trello", "reason": "revoked"},
+ "step": "find_issue", "retryable": false, "may_have_applied": false}
+```
+
+`details.provider` is the first unusable connection in the order `trello`,
+`google_calendar`, `dropbox`. `details.reason`:
+
+| Reason | When |
+| ------ | ---- |
+| `not_connected` | The user never connected it, or disconnected it |
+| `expired` | The access token expired and the provider gave no refresh token |
+| `revoked` | The provider refused the refresh token (`invalid_grant`, or a 401 on refresh). The connection is marked `reconnect_required`, its tokens are deleted, and a security event is logged (provider and user ID, never a token). Also: the stored tokens no longer decrypt (their key was lost or removed from `TOKEN_ENCRYPTION_KEYS`); the row is left as it is and `connection_undecryptable` is logged |
+
+The fix is `POST /v1/connections/{provider}` and retrying. If refreshing
+failed transiently (an outage, a timeout, or another request for the same
+connection refreshing it for longer than the lock wait), the operation
+instead fails the same step with 502 `provider_error`, `retryable: true`,
+and the stored connection is unchanged. If the state database cannot be
+read, it fails the same step with 500 `internal_error`, `retryable: true`
+(`Your connections could not be read. Try again later.`).
+
+## Connection errors
+
+`GET /v1/connections/{provider}/callback` is a browser page
+(`connections/flow.py`). A problem shows a 400 HTML page and stores nothing:
+
+| Page message | Cause |
+| ------------ | ----- |
+| `This connect link has expired or was already used. Start again from the terminal.` | `state` is missing, unknown, already used, or more than 10 minutes old |
+| `Connecting failed. Start again from the terminal.` | the `state` was issued for another provider; no `code`; or the provider refused the code (unknown, used, or a PKCE mismatch) |
+| `You signed out after starting this connect. Sign in and start again.` | the session that started the connect has been revoked since |
+| `Access was not granted. Start again from the terminal to connect.` | the provider returned `error` (e.g. `access_denied`) |
+| `Not every permission Focus Day needs was granted. Start again from the terminal and allow all of them.` | the granted scopes do not include the connector's `required_scopes`; the grant is revoked, best effort |
+
+If the provider is unavailable while the code is exchanged or the account
+is read, the page says `The provider is unavailable. Try again from the
+terminal.` with 503. Each failure logs `connect_rejected` (or
+`connect_denied`) with the provider and a fixed `reason`, never a code,
+`state` or token. Whose connection it is comes only from the `state`: a
+session sent with the callback is ignored.
+
+`POST`, `GET` and `DELETE` on `/v1/connections` need a session (401
+`unauthenticated` otherwise); an unknown provider is 404 `not_found`.
+`DELETE` returns 200 even if revoking at the provider fails, with
+`revoked_at_provider: false` and a `revoke_url` where the user can remove
+access by hand: the connection was already deleted, so no usable token
+remains.
+
+## Sign-in errors
+
+`GET /auth/start` and `GET /auth/callback` are browser pages
+(`src/ospsd_team4_product/auth/`). A problem returns a 400 HTML page and
+never redirects:
+
+| Page message | Cause |
+| ------------ | ----- |
+| `This sign-in request is not valid. Start again from the terminal.` | `/auth/start`: `redirect_uri` is not exactly `http://127.0.0.1:<1024-65535>/callback`, `state` is not 16 to 128 URL-safe characters, `code_challenge` is not 43 base64url characters, or `code_challenge_method` is not `S256` |
+| `This sign-in link has expired. Start again from the terminal.` | `/auth/callback`: `state` is unknown, already used, or more than 10 minutes old |
+| `Sign-in failed. Start again from the terminal.` | `/auth/callback`: no `code`, Clerk's token endpoint failed, or the ID token failed verification (signature, `alg`, `iss`, `aud`, `exp`/`iat`, `nonce`, or `email_verified` not true) |
+
+If Clerk returns `error` for a known `state`, the browser is redirected to
+the terminal with `error=access_denied&state=<the terminal's state>`.
+
+Each failure logs `sign_in_rejected` (or `sign_in_denied`) with a fixed
+`reason`, never a code, token, nonce or email. A malformed JSON body on
+`POST /auth/token` or `/auth/refresh` is 422 `invalid_input`.
+
+If the state database cannot be reached (a `StoreError`):
+
+| Where | Response | Logged |
+| ----- | -------- | ------ |
+| `GET /auth/start`, `GET /auth/callback` | 503 HTML page `Sign-in is temporarily unavailable. Try again from the terminal in a minute.`, no redirect | `sign_in_unavailable` with the database error's class as `cause` |
+| `POST /auth/token`, `/auth/refresh`, `/auth/logout`, `/auth/logout-all`, and every request that checks the bearer token (`GET /v1/me`) | 500 `internal_error`, `The service is temporarily unavailable. Try again later.`, `Cache-Control: no-store` | `store_unavailable` with `cause` |
+
+Both are retryable: nothing was changed. They are logged as an outage,
+without a stack trace, not as `unexpected_error`. A login code whose
+exchange failed this way can be retried within its 60 seconds.
+
 ## Step errors
 
 Every failure inside an operation is a `StepError`
 (`src/ospsd_team4_product/errors.py`). Only the adapters create them from
 provider failures, and the operations from a state store failure
-(`save_plan`, `read_plan`); nothing else from a provider or the database
-reaches an operation.
+(`save_plan`, `read_plan`, the progress workflow's state-store steps, and
+reading the caller's connections at `validate` or `find_issue`); nothing
+else from a provider or the database reaches an operation.
 
 | Field              | Meaning                                                                    |
 | ------------------ | -------------------------------------------------------------------------- |
-| `step`             | Focus-day: `validate`, `check_doc`, `list_issues`, `plan`, `create_events`, `write_standup_doc` or `save_plan`. Issue-status: `find_issue` or `read_plan` |
+| `step`             | Focus-day: `validate`, `check_doc`, `list_issues`, `plan`, `create_events`, `write_standup_doc` or `save_plan`. Issue-status: `find_issue` or `read_plan`. Progress: `validate`, `log_progress`, `mark_blocks_done`, `delete_issues` or `record_remaining`. |
 | `code`             | An HW1 code from the table above; it sets the HTTP status                  |
 | `message`          | Safe to show callers. Always written by this service, never a provider's   |
 | `retryable`        | Repeating the same request later may succeed (a transient outage)          |
@@ -195,7 +308,7 @@ Planner and path rules (`PlanInputError(field, message)`):
 | `busy[i].start`, `busy[i].end`               | not RFC 3339 with whole seconds and an offset   |
 | `busy[i]`                                    | start is not before end                         |
 | `replay.plan.blocks[i].start`, `.end`        | not RFC 3339 with whole seconds and an offset   |
-| `replay.plan.blocks[i]`                      | start is not before end                         |
+| `replay.plan.blocks[i]`                     | start is not before end                         |
 | `replay.plan.blocks[i].issue_id`             | the same issue appears in two blocks            |
 | `replay.created`                             | names an issue with no block in `replay.plan`   |
 | `replay.created`                             | empty while `replay.plan` has blocks (nothing was booked: confirm again) |
@@ -210,6 +323,15 @@ Approval rules (#90, [Propose and confirm](#propose-and-confirm)):
 | `approved_plan` | sent without `confirm: true`; the request would otherwise be a proposal that books nothing |
 | `approved_plan` | sent together with `replay`; `replay.plan` is the approved plan      |
 | `approved_plan.*` | not a plan (`blocks` and `unscheduled`, as in a response)          |
+
+Another user's saved day (until #109 removes `assignee`): if the plan saved
+for `assignee` and `day` was booked by a different signed-in user, saving
+would replace their plan, so `validate` fails with `access_denied` (403),
+not retryable, nothing applied, before any provider call: `Another user's
+plan is saved for this assignee and day. Choose another assignee.` A plan
+saved before sign-in existed (no user) is not protected. If the state store
+cannot be read for this check, `validate` fails with `internal_error` (500),
+retryable (`The saved plans could not be read. Try again later.`).
 
 ## `check_doc` (storage)
 
@@ -353,6 +475,13 @@ with:
 | Store error  | Code             | HTTP | retryable | may_have_applied |
 | ------------ | ---------------- | ---- | --------- | ---------------- |
 | `StoreError` | `internal_error` | 500  | yes       | no               |
+| `PlanOwnedByAnotherUser` | `access_denied` | 403 | no | yes        |
+
+`PlanOwnedByAnotherUser` happens only if another user saved this day after
+this run's `validate` check passed. Their plan is left as it is; this run's
+events and doc exist (`Another user saved a plan for this assignee and day
+while this one was being booked, so it was not saved. Your calendar blocks
+and standup doc were created.`).
 
 Message: `Your calendar blocks and standup doc are done, but the plan could
 not be saved. Retry with replay to save it.` By then every event exists and
@@ -423,6 +552,126 @@ Query parameters are checked before the tracker is called. The message is
 Message: `The saved plans could not be read. Try again later.` The log line's
 `cause` is the database error's class name, as for `save_plan`.
 
+## `POST /v1/progress`
+
+Source: `src/ospsd_team4_product/progress.py`, `models.py`, `main.py`.
+
+Report Progress uses the same error codes and step-based error structure as
+focus-day. A proposal validates the reports and returns the actions without
+changing provider or state-store data. A confirmation recomputes the actions
+and compares them with the approved actions before performing any writes.
+
+### Progress steps
+
+| Step | Responsibility |
+|---|---|
+| `validate` | Validate reports, retrieve the approved plan and check confirmation actions |
+| `log_progress` | Save progress entries with `applied: false` |
+| `mark_blocks_done` | Update completed calendar blocks without changing their times |
+| `delete_issues` | Delete completed issues from the tracker |
+| `record_remaining` | Store remaining percentages, clear completed issues and mark progress entries as applied |
+
+### `validate`
+
+| Failure | Code | HTTP |
+|---|---|---|
+| Empty reports | `invalid_input` | 422 |
+| Duplicate issue ID | `invalid_input` | 422 |
+| Remaining percentage outside 0–99 or not an integer | `invalid_input` | 422 |
+| Issue not in the approved plan | `invalid_input` | 422 |
+| Confirmation without actions | `invalid_input` | 422 |
+| No approved plan for the assignee and day | `not_found` | 404 |
+| The plan for the assignee and day was booked by another user | `access_denied` | 403 |
+| Confirmed actions differ from recomputed actions | `precondition_failed` | 412 |
+| A needed connection (Trello, Google Calendar) is missing, expired or revoked | `reconnect_required` ([above](#reconnect_required)) | 409 |
+
+Validation failures listed above do not modify external providers or stored
+progress. These failures are not retryable without correcting the request
+or changing the relevant state.
+
+### `mark_blocks_done` (calendar)
+
+Calendar provider failures follow the existing calendar error mapping,
+with the failed step reported as `mark_blocks_done`. The operation uses
+`get` to retrieve the existing event and `replace` to update its title.
+
+| Calendar failure | Code | retryable | may_have_applied |
+|---|---|---|---|
+| `NOT_FOUND` | Successful no-op | N/A | N/A |
+| `INVALID_INPUT` | `invalid_input` | as given | no |
+| `ACCESS_DENIED` | `access_denied` | as given | no |
+| `PROVIDER_UNAVAILABLE`, retryable=True | `provider_error` | yes | no |
+| `PROVIDER_UNAVAILABLE`, retryable=False | `service_not_configured` | no | no |
+| `PROVIDER_ERROR` on replace | `provider_error` | as given | yes, unless retryable=True |
+| `PROVIDER_ERROR` on get | `provider_error` | as given | no |
+| Unexpected exception on replace | `provider_error` | no | yes |
+| Unexpected exception on get | `provider_error` | no | no |
+
+A missing calendar event (`NOT_FOUND`) is treated as a successful no-op.
+A calendar event already marked done does not need to be updated again.
+
+A failed calendar update prevents subsequent tracker deletions.
+
+### `delete_issues` (tracker)
+
+| Tracker failure | Code | retryable | may_have_applied |
+|---|---|---|---|
+| `NOT_FOUND` | Successful no-op | N/A | N/A |
+| `ServiceError` with `provider_error` | `provider_error` | yes | yes |
+| Other `ServiceError` | Same code | no | no |
+| Unexpected exception | `provider_error` | yes | yes |
+
+An already deleted issue does not prevent the remaining actions from being
+applied.
+
+### State store failures
+
+A `StoreError` during progress processing returns `internal_error` (500)
+with the corresponding failed step and `retryable: true`.
+
+| Step | Code | HTTP | retryable | may_have_applied |
+|---|---|---|---|---|
+| `validate` | `internal_error` | 500 | yes | no |
+| `log_progress` | `internal_error` | 500 | yes | yes |
+| `record_remaining` | `internal_error` | 500 | yes | yes |
+
+Failures during state-changing steps report `may_have_applied: true`.
+A failure while reading the approved plan reports `may_have_applied: false`.
+
+### Error response
+
+A failed progress request returns the HTTP status associated with its
+error code and a step-based response containing:
+
+| Field | Meaning |
+|---|---|
+| `status` | `partial` if a step after validation succeeded or a write may have applied, otherwise `failed` |
+| `steps` | All five progress steps, each `ok`, `failed` or `skipped`; the failed step includes its error |
+| `actions` | Recomputed actions, or `null` if they could not be determined |
+| `failed_step` | The step that failed, matching `error.step` |
+| `error` | The same error fields used by focus-day |
+
+A proposal that succeeds returns HTTP 200 with `status: proposed`.
+A confirmation that succeeds returns HTTP 200 with `status: ok`.
+
+### Recovery and logging
+
+A failed confirmation can leave progress entries with `applied: false`.
+The caller can retry the same confirmation to resume the pending work.
+
+Previously applied identical reports are skipped. Calendar updates and
+tracker deletions tolerate already completed operations, preventing duplicate
+completion prefixes or failures caused by missing resources.
+
+The operation does not roll back successful external writes when a later
+step fails. Recovery relies on repeating the same confirmation after
+addressing the failure.
+
+Each handled progress failure is logged as one JSON line
+(`event: progress_failed`) containing the status, HTTP status, failed step,
+error code, retryable flag and may-have-applied flag. Provider messages
+and credentials are not included in this log entry.
+
 ## Startup errors
 
 Configuration is checked once at startup (`config.py`, `factories.py`). A
@@ -431,30 +680,39 @@ exits before serving requests. Messages name the variable, never its value.
 
 | Message                                                           | Cause                                                        |
 | ----------------------------------------------------------------- | ------------------------------------------------------------ |
-| `Missing required configuration: <VAR>`                           | a `*_PROVIDER` variable, or `CALENDAR_TOKEN_FILE` when the calendar factory takes `token_file`, is unset |
-| `<VAR> must have the form module:attr`                            | malformed provider path                                      |
+| `<VAR> is not set`                                                | `TRELLO_CONNECTOR`, `GOOGLE_CALENDAR_CONNECTOR` or `DROPBOX_CONNECTOR` is unset or blank |
+| `<VAR> must have the form module:attr`                            | malformed connector path                                     |
 | `<VAR> names a module that cannot be imported`                    | the module is not installed or fails to import               |
-| `<VAR> names an attribute that does not exist`                    | wrong attribute in the provider path                         |
+| `<VAR> names an attribute that does not exist`                    | wrong attribute in the connector path                        |
 | `<VAR> must name a callable`                                      | the attribute is not a factory                               |
-| `CALENDAR_TOKEN_FILE must be an absolute path`                    | relative token path                                          |
-| `CALENDAR_TOKEN_FILE does not name a readable file`               | the secret file is not mounted or not readable               |
+| `<VAR> names a connector that could not be built`                | the connector's factory raised (e.g. its OAuth client credentials are missing) |
+| `<VAR> does not name a <provider> connector`                      | the factory returned something without the `Connector` operations, or a connector for another provider |
+| `<VAR> is set, but providers are connected per user (POST /v1/connections/{provider}); remove it` | `TRELLO_TOKEN`, `TRELLO_LIST_ID`, `CALENDAR_TOKEN_FILE` or `DROPBOX_REFRESH_TOKEN` is set: no request may fall back to one developer's account |
+| `<VAR> is no longer used; set the *_CONNECTOR variables instead and remove it` | `TRACKER_PROVIDER`, `CALENDAR_PROVIDER` or `STORAGE_PROVIDER` is set |
+| `Missing required configuration: TOKEN_ENCRYPTION_KEYS`           | unset or blank                                               |
+| `TOKEN_ENCRYPTION_KEYS entries must have the form <version>:<base64 key>, with a positive whole-number version` | an entry has no version or a bad one |
+| `TOKEN_ENCRYPTION_KEYS has duplicate key versions`                | two entries share a version                                  |
+| `TOKEN_ENCRYPTION_KEYS has a key that is not valid base64`        | a key does not decode                                        |
+| `TOKEN_ENCRYPTION_KEYS keys must be 32 bytes`                     | a key is not 32 bytes (AES-256)                              |
 | `DEFAULT_WORKING_WINDOW must have the form HH:MM-HH:MM with start before end` | bad default window                               |
 | `DEFAULT_MINUTES must be a whole number from 1 to 1440`           | bad default block length                                     |
 | `DEFAULT_TIMEZONE must be an IANA time zone name`                 | bad default zone                                             |
-| `<VAR> could not be built; check that provider's configuration`   | the factory raised, e.g. Team 3's `DropboxAuthError` when the Dropbox credentials are missing |
-| `TRACKER_PROVIDER must build an IssueProvider`                    | the factory returned the wrong type                          |
-| `CALENDAR_PROVIDER must build a CalendarService`                  | the factory returned the wrong type                          |
-| `STORAGE_PROVIDER must build a DocumentStorage`                   | the factory returned the wrong type                          |
 | `Missing required configuration: STATE_DB_URL`                    | `STATE_DB_URL` is unset or empty                             |
 | `STATE_DB_URL must be a postgresql:// URL (or memory:// for the in-memory store)` | the value is not a `postgresql://` or `postgres://` URL with a host, nor exactly `memory://` |
 | `Cannot connect to state database; check STATE_DB_URL`            | the database could not be reached within 5 seconds, rejected the credentials, or the tables could not be created |
+| `Missing required configuration: <VAR>`                           | `PUBLIC_BASE_URL`, `CLERK_ISSUER`, `CLERK_CLIENT_ID` or `CLERK_CLIENT_SECRET` is unset or blank |
+| `PUBLIC_BASE_URL must be an https:// URL (http:// only on localhost or 127.0.0.1)` | not an `https://` URL (or `http://` on a local host), or it has a query or fragment |
+| `CLERK_ISSUER must be an https:// URL`                            | not an `https://` URL, or it has a query or fragment         |
 
-Because providers are built at startup, a missing Dropbox credential stops
-the service instead of failing each request with `service_not_configured`.
-Likewise the service connects to the state database (and creates any
+No provider is built at startup: each request builds the caller's own from
+their connection, so a user's missing or revoked connection fails only that
+user's requests ([`reconnect_required`](#reconnect_required)). The service
+does connect to the state database (and creates any
 missing tables) before serving, so a wrong or unreachable `STATE_DB_URL`
-stops startup. If the database goes down later, requests fail only at the
-`save_plan` and `read_plan` steps, and the pool reconnects once it is back.
+stops startup. If the database goes down later, operations fail at their
+first step (reading the caller's connections) or at the steps that access
+the state store, sign-in fails ([Sign-in errors](#sign-in-errors)), and the
+pool reconnects once it is back.
 
 ## Other HTTP errors
 

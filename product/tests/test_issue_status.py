@@ -43,6 +43,7 @@ def block(
 class StatusService(Service):
     def now(self, value: datetime) -> None:
         self.client.app.state.clock = lambda: value  # type: ignore[attr-defined]
+        self.sign_in()  # a session valid at the new time
 
     def get(self, **params: str) -> Any:
         return self.client.get("/v1/issue-status", params=params)

@@ -8,6 +8,7 @@ requires-python = ">=3.14"
 # The TUI talks to the product API over HTTP only (README.md).
 dependencies = [
     "httpx>=0.28.1",
+    "keyring>=25.7.0",
     "textual>=8.2.8",
 ]
 

@@ -13,7 +13,7 @@ effect. See product/docs/ERRORS.md.
 from datetime import date
 from typing import Annotated, Literal
 
-from issue_tracker_contract.errors import ErrorBody
+from issue_tracker_contract.errors import ErrorCode, ErrorDetail
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -24,7 +24,7 @@ from pydantic import (
 )
 
 from ospsd_team4_product.config import MAX_MINUTES
-from ospsd_team4_product.errors import Step
+from ospsd_team4_product.errors import ProductErrorCode, Step
 from ospsd_team4_product.planner import Block, Plan, Unscheduled
 
 # Wall-clock time of day, 00:00 to 23:59.
@@ -130,7 +130,14 @@ class FocusDayRequest(_Strict):
 StepStatus = Literal["ok", "failed", "skipped"]
 
 
-class FocusDayErrorBody(ErrorBody):
+class FocusDayErrorBody(BaseModel):
+    """The HW1 error body (`code`, `message`, `details`) plus the product's
+    fields. `code` may also be a product code (ProductErrorCode), whose
+    `details` is an object instead of a list of field problems."""
+
+    code: ErrorCode | ProductErrorCode
+    message: str
+    details: list[ErrorDetail] | dict[str, str] | None = None
     step: Step
     retryable: bool
     may_have_applied: bool
@@ -250,5 +257,71 @@ class IssueStatusErrorResponse(BaseModel):
     """A step failed. Nothing was written."""
 
     status: Literal["failed"]
+    failed_step: Step
+    error: FocusDayErrorBody
+
+
+class ProgressReport(_Strict):
+    issue_id: NonBlank
+    remaining_percent: int = Field(strict=True, ge=0, le=99)
+
+
+class MarkBlockDoneAction(_Strict):
+    type: Literal["mark_block_done"]
+    issue_id: str
+    event_id: str
+
+
+class DeleteIssueAction(_Strict):
+    type: Literal["delete_issue"]
+    issue_id: str
+
+
+class RecordRemainingAction(_Strict):
+    type: Literal["record_remaining"]
+    issue_id: str
+    remaining_percent: int = Field(strict=True, ge=1, le=99)
+
+
+ProgressAction = Annotated[
+    MarkBlockDoneAction | DeleteIssueAction | RecordRemainingAction,
+    Field(discriminator="type"),
+]
+
+
+class ProgressRequest(_Strict):
+    assignee: NonBlank
+    day: IsoDay
+    reports: list[ProgressReport] = Field(min_length=1)
+    confirm: StrictBool = False
+    actions: list[ProgressAction] | None = None
+
+    @field_validator("day")
+    @classmethod
+    def _real_day(cls, value: str) -> str:
+        date.fromisoformat(value)
+        return value
+
+    def parsed_day(self) -> date:
+        return date.fromisoformat(self.day)
+
+
+class ProgressProposal(BaseModel):
+    status: Literal["proposed"]
+    steps: list[StepModel]
+    actions: list[ProgressAction]
+
+
+class ProgressResponse(BaseModel):
+    status: Literal["ok"]
+    steps: list[StepModel]
+    actions: list[ProgressAction]
+    failed_step: None = None
+
+
+class ProgressErrorResponse(BaseModel):
+    status: Literal["partial", "failed"]
+    steps: list[StepModel]
+    actions: list[ProgressAction] | None = None
     failed_step: Step
     error: FocusDayErrorBody

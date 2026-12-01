@@ -3,7 +3,7 @@
 from datetime import date
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ospsd_team4_agent.gemini import ask_gemini
 from ospsd_team4_agent.tools import (
@@ -30,28 +30,40 @@ async def run_tool_call(
     client: httpx.AsyncClient,
     call: dict[str, object],
 ) -> dict[str, object]:
-    """Validate Gemini's arguments and run the requested tool."""
+    """Validate the requested tool's arguments and dispatch it."""
     name = call.get("name")
     args = call.get("args")
 
-    if name == "get_issue_status":
-        query = IssueStatusQuery.model_validate(args)
-        return await get_issue_status(client, query)
+    try:
+        if name == "get_issue_status":
+            query = IssueStatusQuery.model_validate(args)
+            if (query.issue_id is None) == (query.title is None):
+                return {"error": "Provide exactly one of issue_id or title."}
+            return await get_issue_status(client, query)
 
-    if name == "propose_focus_day":
-        plan = FocusDayArgs.model_validate(args)
-        return await propose_focus_day(client, assignee=plan.assignee, day=plan.day)
+        if name == "propose_focus_day":
+            plan = FocusDayArgs.model_validate(args)
+            return await propose_focus_day(client, assignee=plan.assignee, day=plan.day)
 
-    if name == "propose_progress":
-        progress = ProgressArgs.model_validate(args)
-        return await propose_progress(
-            client,
-            assignee=progress.assignee,
-            day=progress.day,
-            reports=progress.reports,
-        )
+        if name == "propose_progress":
+            progress = ProgressArgs.model_validate(args)
+            return await propose_progress(
+                client,
+                assignee=progress.assignee,
+                day=progress.day,
+                reports=progress.reports,
+            )
+    except ValidationError as exc:
+        return {
+            "error": f"Invalid arguments for {name}.",
+            "details": exc.errors(
+                include_input=False, include_url=False, include_context=False
+            ),
+        }
 
-    raise ValueError(f"Unknown tool: {name}")
+    return {
+        "error": "Unknown tool. Use get_issue_status, propose_focus_day, or propose_progress."
+    }
 
 
 def get_model_turn(reply: dict[str, object]) -> dict[str, object]:
@@ -111,8 +123,14 @@ async def run_agent(
 
             call = part.get("functionCall")
             if isinstance(call, dict):
+                name = call.get("name")
+                if not isinstance(name, str) or not name.strip():
+                    raise ValueError(
+                        "Gemini returned a function call without a tool name."
+                    )
+
                 result = await run_tool_call(product_client, call)
-                response = {"name": call["name"], "response": result}
+                response = {"name": name, "response": result}
                 if "id" in call:
                     response["id"] = call["id"]
                 tool_responses.append({"functionResponse": response})

@@ -7,16 +7,19 @@ Restart, concurrency and constraint tests need Postgres only.
 """
 
 import threading
+import uuid
 from collections.abc import Callable, Iterator
 from datetime import UTC, date, datetime, timedelta, timezone
 
 import psycopg
 import pytest
 
+from ospsd_team4_product.auth.store import PostgresAuthStore
 from ospsd_team4_product.fakes import InMemoryStateStore
 from ospsd_team4_product.store import (
     CalendarBlock,
     PlanBlock,
+    PlanOwnedByAnotherUser,
     PostgresStateStore,
     ProgressEntry,
     StateStore,
@@ -395,3 +398,39 @@ def test_unreachable_database_raises_without_the_url() -> None:
     assert str(raised.value) == "The state store is unavailable"
     assert "SECRET" not in repr(raised.value)
     assert raised.value.__cause__ is None
+
+
+def make_user(store: StateStore, name: str) -> uuid.UUID:
+    """A user who can own plans (Postgres has a foreign key to `users`)."""
+    if isinstance(store, PostgresStateStore):
+        return PostgresAuthStore(store.pool).upsert_user(f"user_{name}", name).id
+    return uuid.uuid4()
+
+
+def test_another_users_plan_is_not_replaced(store: StateStore) -> None:
+    """Plans are still keyed by the client's `assignee` (until #109), so a
+    save never replaces a plan another user booked. TODO(#109)."""
+    alice, bob = make_user(store, "alice"), make_user(store, "bob")
+    alices = [block("card-1", 9)]
+    store.save_plan("alice", DAY, alices, user_id=alice)
+
+    with pytest.raises(PlanOwnedByAnotherUser):
+        store.save_plan("alice", DAY, [block("card-2", 10)], user_id=bob)
+    with pytest.raises(PlanOwnedByAnotherUser):
+        store.save_plan("alice", DAY, [block("card-2", 10)])  # no user either
+
+    assert store.get_plan("alice", DAY) == tuple(alices)
+    assert store.plan_owner("alice", DAY) == alice
+    store.save_plan("alice", DAY, [block("card-3", 11)], user_id=alice)  # hers
+    assert store.plan_owner("alice", DAY) == alice
+
+
+def test_a_plan_saved_before_sign_in_can_be_claimed(store: StateStore) -> None:
+    alice = make_user(store, "alice")
+    store.save_plan("alice", DAY, [block("card-1", 9)])
+    assert store.plan_owner("alice", DAY) is None
+
+    store.save_plan("alice", DAY, [block("card-2", 10)], user_id=alice)
+
+    assert store.plan_owner("alice", DAY) == alice
+    assert store.plan_owner("bob", DAY) is None
