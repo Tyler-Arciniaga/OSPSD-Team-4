@@ -8,7 +8,12 @@ from textual.containers import VerticalScroll
 from textual.screen import Screen
 from textual.widgets import Button, Footer, Input, Static
 
-from focus_day_tui.client import AgentProposal, RequestFailure
+from focus_day_tui.client import (
+    AgentProposal,
+    AgentReply,
+    ProgressReview,
+    RequestFailure,
+)
 from focus_day_tui.tabs import tab_line
 
 if TYPE_CHECKING:
@@ -17,7 +22,7 @@ if TYPE_CHECKING:
 
 class AgentScreen(Screen[None]):
     TAB = "agent"
-    pending: AgentProposal | None = None
+    pending: AgentProposal | ProgressReview | None = None
 
     @property
     def focus_app(self) -> FocusDayApp:
@@ -34,6 +39,8 @@ class AgentScreen(Screen[None]):
         button = Button("Approve focus day", id="agent-approve", variant="primary")
         button.display = False
         yield button
+        yield Button("Resume conversation", id="agent-resume")
+        yield Button("Clear conversation", id="agent-cancel")
         yield Footer()
 
     def on_screen_resume(self) -> None:
@@ -51,6 +58,22 @@ class AgentScreen(Screen[None]):
     async def ask_agent(self, question: str) -> None:
         app = self.focus_app
         result = await app.client.ask_agent(question, agent_base_url=app.agent_url)
+        self.show_reply(result)
+
+    @on(Button.Pressed, "#agent-resume")
+    @on(Button.Pressed, "#agent-cancel")
+    def review_state(self, event: Button.Pressed) -> None:
+        self.clear_proposal()
+        self.load_review(event.button.id == "agent-cancel")
+
+    @work(group="agent", exclusive=True)
+    async def load_review(self, cancel: bool) -> None:
+        app = self.focus_app
+        self.show_reply(
+            await app.client.review_state(agent_base_url=app.agent_url, cancel=cancel)
+        )
+
+    def show_reply(self, result: AgentReply | RequestFailure) -> None:
         answer = self.query_one("#agent-answer", Static)
 
         if isinstance(result, RequestFailure):
@@ -63,19 +86,23 @@ class AgentScreen(Screen[None]):
             answer.update(result.answer)
             return
 
-        lines = [
-            result.answer,
-            "",
-            f"Proposed focus day for {proposal.day}",
-        ]
-        for block in proposal.plan.blocks:
-            lines.append(
-                f"{block.start} – {block.end}  {block.title} ({block.issue_id})"
-            )
-        if not proposal.plan.blocks:
-            lines.append("No scheduled blocks.")
-        if proposal.plan.unscheduled:
-            lines.append("Unscheduled: " + ", ".join(proposal.plan.unscheduled))
+        lines = [result.answer, ""]
+        if isinstance(proposal, ProgressReview):
+            lines.append(f"Progress changes for {proposal.day}")
+            lines.extend(proposal.descriptions)
+            label = "Approve progress update"
+        else:
+            lines.append(f"Proposed focus day for {proposal.day}")
+            for block in proposal.plan.blocks:
+                lines.append(
+                    f"{block.start} – {block.end}  {block.title} ({block.issue_id})"
+                )
+            if not proposal.plan.blocks:
+                lines.append("No scheduled blocks.")
+            if proposal.plan.unscheduled:
+                lines.append("Unscheduled: " + ", ".join(proposal.plan.unscheduled))
+            label = "Approve focus day"
+        self.query_one("#agent-approve", Button).label = label
         answer.update("\n".join(lines))
 
         if proposal.approval_id is not None:
@@ -97,7 +124,7 @@ class AgentScreen(Screen[None]):
         self.confirm(proposal)
 
     @work(group="agent", exclusive=True)
-    async def confirm(self, proposal: AgentProposal) -> None:
+    async def confirm(self, proposal: AgentProposal | ProgressReview) -> None:
         app = self.focus_app
         try:
             result = await app.client.confirm_agent_focus_day(
@@ -109,7 +136,7 @@ class AgentScreen(Screen[None]):
                     f"HTTP {result.http_status}" if result.http_status else result.kind
                 )
                 answer.update(
-                    f"Could not verify booking ({detail}). "
+                    f"Could not verify the update ({detail}). "
                     "Check your plan before retrying."
                 )
             else:

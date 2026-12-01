@@ -14,6 +14,7 @@ storage is Team 3's Dropbox package, each chosen by configuration.
 
 | Document | What it covers |
 | --- | --- |
+| [docs/AGENT_LEVEL3.md](docs/AGENT_LEVEL3.md) | Agent workflows, review controls, test evidence and the Gemini evaluation command |
 | [docs/DESIGN.md](docs/DESIGN.md) | Architecture, a real request trace, decisions, failure modes |
 | [docs/ERRORS.md](docs/ERRORS.md) | Every error the service can return, and every startup error |
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | The release pipeline, Terraform and the one-time human setup |

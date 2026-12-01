@@ -175,3 +175,48 @@ async def test_approve_submits_the_exact_focus_day_proposal_once(
             "day": "2026-12-01",
             "approved_plan": plan,
         }
+
+
+async def test_progress_review_shows_each_change_before_approval(
+    make_app: Callable[..., FocusDayApp], api: FakeApi
+) -> None:
+    reports = [{"issue_id": "demo-1", "remaining_percent": 0}]
+    actions = [
+        {"type": "mark_block_done", "issue_id": "demo-1", "event_id": "event-1"},
+        {"type": "delete_issue", "issue_id": "demo-1"},
+    ]
+    approval_id = "1a59c168-9814-4391-83c3-6405793bb245"
+    api.reply(
+        200,
+        {
+            "answer": "Review the changes.",
+            "proposal": {
+                "approval_id": approval_id,
+                "day": "2026-12-01",
+                "reports": reports,
+                "actions": actions,
+            },
+        },
+    )
+    api.reply(200, {"answer": "Applied."})
+    app = make_app(agent_url="http://agent.test")
+    async with app.run_test(size=(120, 40)) as pilot:
+        await settle(pilot)
+        await pilot.press("escape", "a")
+        await settle(pilot)
+        app.screen.query_one("#agent-question", Input).value = "I finished demo-1."
+        await pilot.press("enter")
+        await settle(pilot)
+        shown = str(app.screen.query_one("#agent-answer", Static).render())
+        assert "Delete tracker issue demo-1" in shown
+        assert "Mark calendar event event-1 done for demo-1" in shown
+        assert [r.url.path for r in api.requests if r.method == "POST"] == [
+            "/v1/agent/messages"
+        ]
+        await pilot.click("#agent-approve")
+        await settle(pilot)
+        assert json.loads(api.requests[-1].content) == {
+            "day": "2026-12-01",
+            "reports": reports,
+            "actions": actions,
+        }

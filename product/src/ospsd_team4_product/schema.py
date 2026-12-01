@@ -302,6 +302,14 @@ CREATE INDEX pending_approvals_user_id ON pending_approvals (user_id);
 CREATE INDEX pending_approvals_session_id ON pending_approvals (session_id);
 """
 
+_AGENT_CONVERSATIONS = """
+CREATE TABLE agent_conversations (
+    session_id uuid PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+    revision bigint NOT NULL,
+    document jsonb NOT NULL
+);
+"""
+
 # Migration N is MIGRATIONS[N - 1]. Append only.
 MIGRATIONS: tuple[LiteralString, ...] = (
     _STATE_TABLES,
@@ -311,4 +319,5 @@ MIGRATIONS: tuple[LiteralString, ...] = (
     _RATE_LIMIT_TABLES,
     _USER_KEYED_STATE,
     _PENDING_APPROVALS,
+    _AGENT_CONVERSATIONS,
 )

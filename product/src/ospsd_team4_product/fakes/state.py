@@ -14,12 +14,14 @@ that drops the approvals of a signed-out session; with none set every
 session is active.
 """
 
+import copy
 import threading
 import uuid
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import date, datetime
+from typing import Any
 
 from ospsd_team4_product.fakes._failures import FailureSchedule
 from ospsd_team4_product.store import (
@@ -50,8 +52,22 @@ class InMemoryStateStore:
         self._plans: dict[tuple[uuid.UUID, date], tuple[CalendarBlock, ...]] = {}
         self._remaining: dict[tuple[uuid.UUID, str], int] = {}
         self._log: dict[tuple[uuid.UUID, date, str], ProgressEntry] = {}
+        self._conversations: dict[uuid.UUID, tuple[int, dict[str, Any]]] = {}
         self._write_locks: dict[uuid.UUID, threading.Lock] = {}
         self._approvals: dict[uuid.UUID, PendingApproval] = {}
+
+    def agent_context(self, session: uuid.UUID) -> tuple[int, dict[str, Any]]:
+        with self._lock:
+            return copy.deepcopy(self._conversations.get(session, (0, {})))
+
+    def update_agent_context(
+        self, session: uuid.UUID, revision: int, document: dict[str, Any]
+    ) -> bool:
+        with self._lock:
+            if self._conversations.get(session, (0, {}))[0] != revision:
+                return False
+            self._conversations[session] = (revision + 1, copy.deepcopy(document))
+            return True
 
     def _display_name(self, user_id: uuid.UUID) -> str:
         if self.display_names is None:

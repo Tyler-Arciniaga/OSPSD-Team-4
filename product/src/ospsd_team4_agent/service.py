@@ -1,6 +1,11 @@
 """Run the tools requested by Gemini."""
 
+import asyncio
+import json
+import logging
+from collections.abc import Awaitable, Callable
 from datetime import date
+from time import monotonic
 from uuid import UUID
 
 import httpx
@@ -13,7 +18,7 @@ from ospsd_team4_agent.tools import (
     propose_focus_day,
     propose_progress,
 )
-from ospsd_team4_product.models import IssueStatusQuery, PlanModel
+from ospsd_team4_product.models import IssueStatusQuery, PlanModel, ProgressAction
 
 
 class FocusDayArgs(BaseModel):
@@ -33,11 +38,28 @@ class FocusDayProposal(FocusDayArgs):
     approval_id: UUID | None = None
 
 
+class ProgressProposal(ProgressArgs):
+    """Exact product actions awaiting explicit review."""
+
+    actions: list[ProgressAction]
+    approval_id: UUID | None = None
+
+
+class AgentLimit(ValueError):
+    """A bounded run stopped before any write."""
+
+
+logger = logging.getLogger(__name__)
+RUN_SECONDS = 50
+MAX_MODEL_INPUT_BYTES = 48_000
+MAX_TOOL_CALLS = 8
+
+
 class AgentResult(BaseModel):
     """The agent's answer and any Focus Day proposal available for review."""
 
     answer: str
-    proposal: FocusDayProposal | None = None
+    proposal: FocusDayProposal | ProgressProposal | None = None
 
 
 async def run_tool_call(
@@ -107,14 +129,51 @@ async def run_agent(
     product_client: httpx.AsyncClient,
     model: str,
     api_key: str,
+    history: list[tuple[str, str]] | None = None,
+    check_active: Callable[[], Awaitable[None]] | None = None,
 ) -> AgentResult:
     """Answer one question and return the latest Focus Day preview for review."""
-    conversation: list[dict[str, object]] = [
-        {"role": "user", "parts": [{"text": question}]}
-    ]
+    try:
+        async with asyncio.timeout(RUN_SECONDS):
+            return await _run(
+                question,
+                gemini_client,
+                product_client,
+                model,
+                api_key,
+                history,
+                check_active,
+            )
+    except TimeoutError as exc:
+        raise AgentLimit("Time limit reached. No changes were submitted.") from exc
 
-    proposal: FocusDayProposal | None = None
-    for _ in range(4):
+
+async def _run(
+    question: str,
+    gemini_client: httpx.AsyncClient,
+    product_client: httpx.AsyncClient,
+    model: str,
+    api_key: str,
+    history: list[tuple[str, str]] | None = None,
+    check_active: Callable[[], Awaitable[None]] | None = None,
+) -> AgentResult:
+    conversation: list[dict[str, object]] = []
+    for previous_question, previous_answer in (history or [])[-6:]:
+        conversation.append({"role": "user", "parts": [{"text": previous_question}]})
+        conversation.append({"role": "model", "parts": [{"text": previous_answer}]})
+    conversation.append({"role": "user", "parts": [{"text": question}]})
+
+    proposal: FocusDayProposal | ProgressProposal | None = None
+    calls = 0
+    input_bytes = 0
+    started = monotonic()
+    for turn_number in range(1, 5):
+        input_bytes += len(json.dumps(conversation).encode())
+        if input_bytes > MAX_MODEL_INPUT_BYTES:
+            raise AgentLimit("Input budget reached. Please narrow your request.")
+
+        if check_active:
+            await check_active()
         reply = await ask_gemini(
             gemini_client,
             model=model,
@@ -143,7 +202,37 @@ async def run_agent(
                         "Gemini returned a function call without a tool name."
                     )
 
+                calls += 1
+                if calls > MAX_TOOL_CALLS:
+                    raise AgentLimit(
+                        "Tool-call limit reached. Please narrow your request."
+                    )
+                if check_active:
+                    await check_active()
                 result = await run_tool_call(product_client, call)
+                known = name in {
+                    "get_issue_status",
+                    "propose_focus_day",
+                    "propose_progress",
+                }
+                logger.info(
+                    "agent_tool turn=%d tool=%s accepted=%s elapsed_ms=%d",
+                    turn_number,
+                    name if known else "unknown",
+                    "error" not in result,
+                    int((monotonic() - started) * 1000),
+                )
+                if name == "propose_progress":
+                    proposal = None
+                    if result.get("status") == "proposed":
+                        progress = ProgressArgs.model_validate(call.get("args"))
+                        proposal = ProgressProposal.model_validate(
+                            {
+                                **progress.model_dump(),
+                                "actions": result["actions"],
+                                "approval_id": result.get("approval_id"),
+                            }
+                        )
                 if name == "propose_focus_day":
                     proposal = None
                     if result.get("status") == "proposed":
@@ -155,7 +244,10 @@ async def run_agent(
                                 "approval_id": result.get("approval_id"),
                             }
                         )
-                response = {"name": name, "response": result}
+                feedback = {
+                    key: value for key, value in result.items() if key != "approval_id"
+                }
+                response = {"name": name, "response": feedback}
                 if "id" in call:
                     response["id"] = call["id"]
                 tool_responses.append({"functionResponse": response})
@@ -165,8 +257,14 @@ async def run_agent(
         if tool_responses:
             conversation.append({"role": "user", "parts": tool_responses})
         elif answer_parts:
+            logger.info(
+                "agent_stop reason=answer turns=%d calls=%d elapsed_ms=%d",
+                turn_number,
+                calls,
+                int((monotonic() - started) * 1000),
+            )
             return AgentResult(answer="\n".join(answer_parts), proposal=proposal)
         else:
             raise ValueError("Gemini returned neither an answer nor a tool call.")
 
-    raise ValueError("Gemini reached the four-turn limit without a final answer.")
+    raise AgentLimit("Gemini reached the four-turn limit without a final answer.")

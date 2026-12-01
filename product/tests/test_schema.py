@@ -29,6 +29,8 @@ RELEASED = (
     "ffbc36b2365cdeeeaea72c0ffd0205ddd115db7885a58fa7cb83050408076607",
     # 7. pending_approvals (#116)
     "69f864590db7ea02b77caa6aa9964205cd3990748659905d850782f04fe587ff",
+    # 8. session-scoped agent conversations
+    "f017cd25a4fe5551be0ba672963ff72bbc79747d3ae37e172fff3b3896dd2d28",
 )
 
 DAY = date(2026, 11, 30)

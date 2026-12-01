@@ -55,7 +55,7 @@ from issue_tracker_contract.errors import (
     ErrorDetail,
     ErrorResponse,
 )
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from ospsd_team4_product import access_log, pages
@@ -493,6 +493,34 @@ def _hold_user_write_lock(
             retryable=True,
             cause=exc.cause or "store_error",
         ) from None
+
+
+class AgentContext(BaseModel):
+    revision: int = Field(ge=0)
+    document: dict[str, Any]
+
+
+@app.get("/v1/agent-context")
+def read_agent_context(
+    request: Request, user: Annotated[CurrentUser, Depends(current_user)]
+) -> AgentContext:
+    """Read this session's UI conversation. Its contents grant no product permissions."""
+    store: StateStore = request.app.state.store
+    revision, document = store.agent_context(user.session_id)
+    return AgentContext(revision=revision, document=document)
+
+
+@app.put("/v1/agent-context")
+def save_agent_context(
+    body: AgentContext,
+    request: Request,
+    user: Annotated[CurrentUser, Depends(write_user)],
+) -> Response:
+    """Publish only if another request has not already updated or cancelled this run."""
+    store: StateStore = request.app.state.store
+    if not store.update_agent_context(user.session_id, body.revision, body.document):
+        return Response(status_code=409)
+    return Response(status_code=204)
 
 
 def _check_focus_day_approval(approvals: Approvals, body: FocusDayRequest) -> None:
