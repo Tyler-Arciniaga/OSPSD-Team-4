@@ -20,13 +20,17 @@ import pytest
 from ospsd_team4_product.auth.store import PostgresAuthStore
 from ospsd_team4_product.fakes import InMemoryStateStore
 from ospsd_team4_product.store import (
+    ApprovalCheck,
+    ApprovalKind,
     CalendarBlock,
+    PendingApproval,
     PlanBlock,
     PostgresStateStore,
     ProgressEntry,
     StateStore,
     StoreError,
     UserBusy,
+    delete_user_approvals,
 )
 
 DAY = date(2026, 11, 19)
@@ -355,6 +359,280 @@ def test_the_lock_is_released_when_the_block_ends_or_fails(
 
     with store.user_write_lock(alice):
         pass
+
+
+# Pending approvals (#116)
+
+REQUEST_HASH = b"\x01" * 32
+CONNECTIONS = {"trello": "t-1", "google_calendar": "c-1", "dropbox": "d-1"}
+MINUTE = timedelta(minutes=1)
+
+
+def make_session(store: StateStore, user_id: uuid.UUID) -> uuid.UUID:
+    """A session the user holds (Postgres has a foreign key to `sessions`)."""
+    session_id = uuid.uuid4()
+    if isinstance(store, PostgresStateStore):
+        with store.pool.connection() as conn:
+            conn.execute(
+                "INSERT INTO sessions (id, user_id, access_hash, access_expires_at,"
+                " refresh_hash, refresh_expires_at, authenticated_at, created_at,"
+                " last_used_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                (
+                    session_id,
+                    user_id,
+                    session_id.bytes + b"a",
+                    AT + timedelta(days=1),
+                    session_id.bytes + b"r",
+                    AT + timedelta(days=1),
+                    AT,
+                    AT,
+                    AT,
+                ),
+            )
+    return session_id
+
+
+REVOKED: set[uuid.UUID] = set()
+
+
+def revoke_session(store: StateStore, session_id: uuid.UUID) -> None:
+    """Sign the session out, as `/auth/logout` does, without deleting its row."""
+    if isinstance(store, PostgresStateStore):
+        with store.pool.connection() as conn:
+            conn.execute(
+                "UPDATE sessions SET revoked_at = %s WHERE id = %s", (AT, session_id)
+            )
+    else:
+        REVOKED.add(session_id)
+        assert isinstance(store, InMemoryStateStore)
+        store.session_active = lambda session: session not in REVOKED
+
+
+def approval(
+    user_id: uuid.UUID,
+    session_id: uuid.UUID,
+    *,
+    kind: ApprovalKind = "focus_day",
+    expires_in: timedelta = timedelta(minutes=30),
+) -> PendingApproval:
+    return PendingApproval(
+        id=uuid.uuid4(),
+        user_id=user_id,
+        session_id=session_id,
+        kind=kind,
+        request_hash=REQUEST_HASH,
+        connection_ids=dict(CONNECTIONS),
+        created_at=AT,
+        expires_at=AT + expires_in,
+    )
+
+
+def take(
+    store: StateStore,
+    pending: PendingApproval,
+    user_id: uuid.UUID | None = None,
+    *,
+    kind: ApprovalKind | None = None,
+    request_hash: bytes = REQUEST_HASH,
+    connection_ids: dict[str, str] | None = None,
+    now: datetime = AT,
+) -> ApprovalCheck:
+    return store.take_approval(
+        pending.id,
+        pending.user_id if user_id is None else user_id,
+        kind=kind or pending.kind,
+        request_hash=request_hash,
+        connection_ids=CONNECTIONS if connection_ids is None else connection_ids,
+        now=now,
+    )
+
+
+def test_an_approval_is_taken_once(store: StateStore, tyler: uuid.UUID) -> None:
+    pending = approval(tyler, make_session(store, tyler))
+    store.create_approval(pending)
+
+    assert take(store, pending) == "ok"
+    assert take(store, pending) == "not_found"
+
+
+def test_an_approval_is_found_only_by_its_own_user(
+    store: StateStore, tyler: uuid.UUID, alice: uuid.UUID
+) -> None:
+    pending = approval(tyler, make_session(store, tyler))
+    store.create_approval(pending)
+
+    # Another user's id looks like an id nobody has.
+    assert take(store, pending, alice) == "not_found"
+    assert take(store, pending, uuid.uuid4()) == "not_found"
+    assert take(store, pending) == "ok"
+
+
+def test_an_approval_is_found_only_for_its_kind(
+    store: StateStore, tyler: uuid.UUID
+) -> None:
+    pending = approval(tyler, make_session(store, tyler), kind="focus_day")
+    store.create_approval(pending)
+
+    assert take(store, pending, kind="progress") == "not_found"
+    assert take(store, pending) == "ok"
+
+
+def test_an_expired_approval_is_deleted(store: StateStore, tyler: uuid.UUID) -> None:
+    pending = approval(tyler, make_session(store, tyler))
+    store.create_approval(pending)
+
+    assert take(store, pending, now=pending.expires_at - MINUTE) == "ok"
+    store.create_approval(pending)  # the same id again, as a new row
+    assert take(store, pending, now=pending.expires_at) == "expired"
+    assert take(store, pending, now=pending.expires_at - MINUTE) == "not_found"
+
+
+def test_a_changed_request_leaves_the_approval(
+    store: StateStore, tyler: uuid.UUID
+) -> None:
+    pending = approval(tyler, make_session(store, tyler))
+    store.create_approval(pending)
+
+    assert take(store, pending, request_hash=b"\x02" * 32) == "request_changed"
+    assert take(store, pending) == "ok"
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        CONNECTIONS | {"dropbox": "d-2"},
+        {"trello": "t-1", "google_calendar": "c-1"},
+        CONNECTIONS | {"extra": "x"},
+        {},
+    ],
+)
+def test_changed_connections_leave_the_approval(
+    store: StateStore, tyler: uuid.UUID, changed: dict[str, str]
+) -> None:
+    pending = approval(tyler, make_session(store, tyler))
+    store.create_approval(pending)
+
+    assert take(store, pending, connection_ids=changed) == "connections_changed"
+    assert take(store, pending) == "ok"
+
+
+def test_a_request_change_is_reported_before_a_connection_change(
+    store: StateStore, tyler: uuid.UUID
+) -> None:
+    pending = approval(tyler, make_session(store, tyler))
+    store.create_approval(pending)
+
+    assert (
+        take(store, pending, request_hash=b"\x02" * 32, connection_ids={})
+        == "request_changed"
+    )
+
+
+def test_an_approval_of_a_signed_out_session_is_not_found(
+    store: StateStore, tyler: uuid.UUID
+) -> None:
+    kept = make_session(store, tyler)
+    signed_out = make_session(store, tyler)
+    gone = approval(tyler, signed_out)
+    stays = approval(tyler, kept)
+    store.create_approval(gone)
+    store.create_approval(stays)
+    revoke_session(store, signed_out)
+
+    assert take(store, gone) == "not_found"
+    assert take(store, stays) == "ok"
+
+
+def test_deleting_one_sessions_approvals_leaves_the_others(
+    store: StateStore, tyler: uuid.UUID, alice: uuid.UUID
+) -> None:
+    first, second = make_session(store, tyler), make_session(store, tyler)
+    one, two = approval(tyler, first), approval(tyler, second)
+    other = approval(alice, make_session(store, alice))
+    for pending in (one, two, other):
+        store.create_approval(pending)
+
+    store.delete_approvals(tyler, session_id=first)
+
+    assert take(store, one) == "not_found"
+    assert take(store, two) == "ok"
+    assert take(store, other) == "ok"
+
+
+def test_deleting_a_users_approvals_leaves_other_users(
+    store: StateStore, tyler: uuid.UUID, alice: uuid.UUID
+) -> None:
+    mine = [approval(tyler, make_session(store, tyler)) for _ in range(2)]
+    theirs = approval(alice, make_session(store, alice))
+    for pending in (*mine, theirs):
+        store.create_approval(pending)
+
+    store.delete_approvals(tyler)
+
+    assert [take(store, pending) for pending in mine] == ["not_found"] * 2
+    assert take(store, theirs) == "ok"
+
+
+def test_creating_an_approval_deletes_expired_ones(
+    store: StateStore, tyler: uuid.UUID
+) -> None:
+    session = make_session(store, tyler)
+    stale = approval(tyler, session, expires_in=timedelta(0))
+    store.create_approval(stale)
+    fresh = approval(tyler, session)
+    store.create_approval(fresh)
+
+    # Housekeeping removed the expired row: it is not even reported expired.
+    assert take(store, stale) == "not_found"
+    assert take(store, fresh) == "ok"
+
+
+def test_postgres_deletes_a_users_approvals_in_the_callers_transaction(
+    postgres_url: str,
+) -> None:
+    store = PostgresStateStore.connect(postgres_url)
+    try:
+        tyler = make_user(store, "Tyler")
+        pending = approval(tyler, make_session(store, tyler))
+        store.create_approval(pending)
+
+        with store.pool.connection() as conn:
+            delete_user_approvals(conn, tyler)
+            conn.rollback()
+        assert take(store, pending, connection_ids=CONNECTIONS) == "ok"
+        store.create_approval(pending)
+        with store.pool.connection() as conn:
+            delete_user_approvals(conn, tyler)
+        assert take(store, pending) == "not_found"
+    finally:
+        store.close()
+
+
+def test_postgres_rejects_an_unknown_approval_kind(postgres_url: str) -> None:
+    store = PostgresStateStore.connect(postgres_url)
+    try:
+        tyler = make_user(store, "Tyler")
+        session = make_session(store, tyler)
+        with pytest.raises(StoreError):
+            store.create_approval(approval(tyler, session, kind="other"))  # type: ignore[arg-type]
+    finally:
+        store.close()
+
+
+def test_postgres_deletes_approvals_with_their_session(postgres_url: str) -> None:
+    store = PostgresStateStore.connect(postgres_url)
+    try:
+        tyler = make_user(store, "Tyler")
+        session = make_session(store, tyler)
+        store.create_approval(approval(tyler, session))
+
+        with store.pool.connection() as conn:
+            conn.execute("DELETE FROM sessions WHERE id = %s", (session,))
+            count = conn.execute("SELECT count(*) FROM pending_approvals").fetchone()
+
+        assert count == (0,)
+    finally:
+        store.close()
 
 
 # Postgres only

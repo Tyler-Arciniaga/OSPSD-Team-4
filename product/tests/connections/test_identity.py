@@ -87,7 +87,11 @@ def confirm_request(api: Api, name: str, **body: Any) -> dict[str, Any]:
     return (
         {"day": DAY}
         | body
-        | {"confirm": True, "approved_plan": proposal.json()["plan"]}
+        | {
+            "confirm": True,
+            "approved_plan": proposal.json()["plan"],
+            "approval_id": proposal.json()["approval_id"],
+        }
     )
 
 
@@ -227,7 +231,12 @@ def test_progress_reported_by_A_changes_only_As_state(both: Api) -> None:
 
     done = both.client.post(
         "/v1/progress",
-        json=request | {"confirm": True, "actions": proposal.json()["actions"]},
+        json=request
+        | {
+            "confirm": True,
+            "actions": proposal.json()["actions"],
+            "approval_id": proposal.json()["approval_id"],
+        },
         headers=both.headers("alice"),
     )
 
@@ -496,7 +505,8 @@ def test_the_lock_is_released_when_a_confirm_fails(both: Api) -> None:
     )
 
     failed = confirm(both, "alice", request)
-    retried = confirm(both, "alice", request)
+    # The failed confirm used its approval: the retry proposes again.
+    retried = confirm(both, "alice", confirm_request(both, "alice"))
 
     assert failed.status_code == 502
     assert retried.status_code == 200, retried.text

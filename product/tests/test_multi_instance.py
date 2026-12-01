@@ -71,8 +71,10 @@ class Instance:
 
     def book(self, body: dict[str, Any], user: Person) -> Any:
         """Propose, then confirm the proposed plan unchanged."""
-        plan = self.focus_day(body, user).json()["plan"]
-        return self.focus_day(confirmed(body, plan), user)
+        proposal = self.focus_day(body, user).json()
+        return self.focus_day(
+            confirmed(body, proposal["plan"], proposal["approval_id"]), user
+        )
 
 
 def start(url: str) -> Instance:
@@ -231,12 +233,14 @@ def test_issue_status_on_one_instance_answers_from_a_plan_saved_on_another(
 def test_a_plan_proposed_on_one_instance_can_be_confirmed_on_another(
     instances: tuple[Instance, Instance], shared: PostgresStateStore
 ) -> None:
-    """Proposals keep no server-side state, so any instance can confirm."""
+    """Approvals are in the shared database, so any instance can confirm."""
     a, b = instances
     tyler = user(shared, "tyler")
 
     proposal = a.focus_day(REQUEST, tyler).json()
-    body = b.focus_day(confirmed(REQUEST, proposal["plan"]), tyler).json()
+    body = b.focus_day(
+        confirmed(REQUEST, proposal["plan"], proposal["approval_id"]), tyler
+    ).json()
 
     assert proposal["status"] == "proposed"
     assert body["status"] == "ok"

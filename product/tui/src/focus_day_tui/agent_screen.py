@@ -16,6 +16,7 @@ if TYPE_CHECKING:
 
 
 class AgentScreen(Screen[None]):
+    TAB = "agent"
     pending: AgentProposal | None = None
 
     @property

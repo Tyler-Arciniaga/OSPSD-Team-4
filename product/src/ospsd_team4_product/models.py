@@ -1,8 +1,9 @@
 """Request and response models of `POST /v1/focus-day` and `GET /v1/issue-status`.
 
 A focus-day request is a proposal unless it has `confirm: true`. A proposal
-returns the plan (FocusDayProposal) and books nothing; a confirmed request
-books the plan only if it still equals `approved_plan` (orchestrator.py).
+returns the plan and its `approval_id` (FocusDayProposal) and books nothing; a
+confirmed request names that `approval_id` (approvals.py) and books the plan
+only if it still equals `approved_plan` (orchestrator.py).
 
 The error bodies extend the HW1 shape (`issue_tracker_contract.errors`):
 `error.code` and `error.message` keep their HW1 meaning, and the product adds
@@ -10,6 +11,7 @@ the failed step and whether retrying is useful or a write may have taken
 effect. See product/docs/ERRORS.md.
 """
 
+import uuid
 from datetime import date
 from typing import Annotated, Literal
 
@@ -24,6 +26,7 @@ from pydantic import (
 )
 
 from ospsd_team4_product.config import MAX_MINUTES
+from ospsd_team4_product.connections.connector import Provider
 from ospsd_team4_product.errors import ProductErrorCode, Step
 from ospsd_team4_product.planner import Block, Plan, Unscheduled
 
@@ -98,10 +101,13 @@ class PlanModel(_Strict):
 
 
 class ReplayModel(_Strict):
-    """The `plan` and `created` of an earlier response, sent back to retry it."""
+    """The `plan`, `created` and `connection_ids` of an earlier response, sent
+    back to retry it. The replay runs only while the user's connections are
+    still the ones in `connection_ids` (approvals.py)."""
 
     plan: PlanModel
     created: dict[str, str] = Field(default_factory=dict)
+    connection_ids: dict[Provider, str]
 
 
 class FocusDayRequest(_Strict):
@@ -114,6 +120,8 @@ class FocusDayRequest(_Strict):
     confirm: StrictBool = False
     # The `plan` of the proposal the caller approved, sent back unchanged.
     approved_plan: PlanModel | None = None
+    # The proposal's `approval_id`; required with `approved_plan`.
+    approval_id: uuid.UUID | None = None
     replay: ReplayModel | None = None
 
     @field_validator("day")
@@ -160,6 +168,9 @@ class FocusDayProposal(BaseModel):
     status: Literal["proposed"]
     steps: list[StepModel]
     plan: PlanModel
+    # Sent back with `confirm: true`; valid once, for 30 minutes, for this
+    # session and these connections.
+    approval_id: str
     issues_truncated: bool | None
 
 
@@ -173,13 +184,16 @@ class FocusDayResponse(BaseModel):
     created: dict[str, str]
     doc: DocModel
     issues_truncated: bool | None
+    # The connection row ids this run used; None if it never got that far.
+    connection_ids: dict[str, str] | None = None
     failed_step: None = None
 
 
 class FocusDayErrorResponse(BaseModel):
-    """A step failed. `plan` and `created` are what a replay sends back once
-    `created` names a booked event (or the plan has no blocks); before
-    that, nothing was booked, so the caller confirms again instead."""
+    """A step failed. `plan`, `created` and `connection_ids` are what a replay
+    sends back (as `replay.connection_ids`) once `created` names a booked
+    event (or the plan has no blocks); before that, nothing was booked, so the
+    caller proposes and confirms again instead."""
 
     status: Literal["partial", "failed"]
     steps: list[StepModel]
@@ -187,6 +201,8 @@ class FocusDayErrorResponse(BaseModel):
     created: dict[str, str]
     doc: None = None
     issues_truncated: bool | None
+    # The connection row ids the run used; None if no provider was built.
+    connection_ids: dict[str, str] | None = None
     failed_step: Step
     error: FocusDayErrorBody
 
@@ -292,6 +308,8 @@ class ProgressRequest(_Strict):
     day: IsoDay
     reports: list[ProgressReport] = Field(min_length=1)
     confirm: StrictBool = False
+    # The proposal's `approval_id`; required with `confirm: true`.
+    approval_id: uuid.UUID | None = None
     actions: list[ProgressAction] | None = None
 
     @field_validator("day")
@@ -308,6 +326,7 @@ class ProgressProposal(BaseModel):
     status: Literal["proposed"]
     steps: list[StepModel]
     actions: list[ProgressAction]
+    approval_id: str
 
 
 class ProgressResponse(BaseModel):

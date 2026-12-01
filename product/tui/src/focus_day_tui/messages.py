@@ -5,7 +5,13 @@ says what went wrong and what to do next; none decides anything for the
 person.
 """
 
-from focus_day_tui.client import ApiError, FocusDayResult, RequestFailure, Step
+from focus_day_tui.client import (
+    ApiError,
+    FocusDayResult,
+    RequestFailure,
+    Step,
+    needs_trello_list,
+)
 
 STEP_LABELS = {
     "validate": "Checked your request",
@@ -40,7 +46,11 @@ NOTHING_TO_RETRY = "Nothing to retry."
 RETRY_HINT = "Press r to finish booking."
 PROPOSED = "Here is the plan. Nothing is booked yet."
 BOOK_HINT = "Press b to book these blocks, or change the form and submit again."
-PLAN_CHANGED = "The plan changed since you reviewed it: here is the new one."
+PLAN_CHANGED = (
+    "The plan changed since you reviewed it: here is the new one. "
+    "Submit the form again to approve it."
+)
+APPROVAL_GONE = "Submit the form again to see a new plan."
 PROPOSAL_DROPPED = "The form changed. Submit again to see a new plan."
 CHECK_QUERY = "Check the spelling, or search by ID with id:<issue id>."
 # An ID is also looked up only among the newest 100 issues (DESIGN.md,
@@ -52,6 +62,53 @@ CHECK_QUERY_TRUNCATED = (
 TRUNCATED_MARK = "newest 100 issues"
 TRY_AGAIN = "Try again in a minute."
 SAFE_TO_ASK_AGAIN = "Asking again is safe: this only reads."
+
+# Connections and account (#115)
+PROVIDER_NAMES = {
+    "trello": "Trello",
+    "google_calendar": "Google Calendar",
+    "dropbox": "Dropbox",
+}
+STATUS_TEXT = {
+    "connected": "Connected",
+    "reconnect_required": "Needs reconnecting",
+    "not_connected": "Not connected",
+}
+RECONNECT_THEN_RETRY = "Press Reconnect, then try again."
+CHOOSE_LIST_THEN_RETRY = "Choose a Trello list, then try again."
+NOT_CONNECTED_TRY_AGAIN = "Not connected. Try again."
+LIST_NOT_CHOSEN = "List not chosen"
+DISCONNECT_PLANS_GONE = (
+    "This removes your saved plans and pending approvals, and cancels any "
+    "unfinished replay. Events already in your calendar stay there."
+)
+DISCONNECT_PLANS_STAY = (
+    "This cancels pending approvals and any unfinished replay. Your saved plans stay."
+)
+DELETE_ACCOUNT_WARNING = (
+    "This deletes your account and everything the service saved for you. "
+    "It cannot be undone."
+)
+
+
+def provider_name(provider: str) -> str:
+    return PROVIDER_NAMES.get(provider, provider)
+
+
+def needs_reconnecting(provider: str) -> str:
+    return f"{provider_name(provider)} needs reconnecting"
+
+
+def open_to_connect(provider: str, url: str) -> str:
+    return f"Open this address to connect {provider_name(provider)}: {url}"
+
+
+def revoke_hint(revoke_url: str) -> str:
+    return f"Also revoke Focus Day at {revoke_url}"
+
+
+def disconnect_warning(provider: str) -> str:
+    return DISCONNECT_PLANS_STAY if provider == "dropbox" else DISCONNECT_PLANS_GONE
 
 
 def step_label(name: str) -> str:
@@ -149,6 +206,9 @@ def error_lines(
             lines = [_sentence(error.message)] if not details else []
             lines += [f"{name}: {message}" for name, message in details]
             lines.append(FIX_AND_SUBMIT)
+        case "not_found" if error.step == "validate":
+            # The approval is gone: expired, used, signed out, or disconnected.
+            lines = [_sentence(error.message), APPROVAL_GONE]
         case "not_found":
             if error.step is None:
                 check = (
@@ -171,8 +231,16 @@ def error_lines(
                 f"The {service} is not configured.",
                 "Ask the operator to re-authorize or configure it.",
             ]
+        case "reconnect_required":
+            name = provider_name(error.provider or "the provider")
+            lines = [f"{name} needs reconnecting.", RECONNECT_THEN_RETRY]
+        case "precondition_failed" if needs_trello_list(error):
+            lines = [_sentence(error.message), CHOOSE_LIST_THEN_RETRY]
         case "precondition_failed" if error.step == "plan":
             lines = [PLAN_CHANGED]
+        case "precondition_failed" if error.step == "validate":
+            # The approval expired, or the connections or request changed.
+            lines = [_sentence(error.message), APPROVAL_GONE]
         case "precondition_failed":
             # For example check_doc: the day already has a standup doc.
             lines = [_sentence(error.message)]

@@ -15,7 +15,16 @@ from focus_day_tui.app import (
     FocusDayApp,
 )
 from focus_day_tui.messages import BOOK_HINT, PLAN_CHANGED, PROPOSAL_DROPPED, PROPOSED
-from tests.bodies import DAY, OK, PARTIAL, REPLAY_OK, ZONE, failed
+from tests.bodies import (
+    APPROVAL_ID,
+    CONNECTION_IDS,
+    DAY,
+    OK,
+    PARTIAL,
+    REPLAY_OK,
+    ZONE,
+    failed,
+)
 from tests.bodies import PROPOSED as PROPOSAL
 from tests.conftest import FakeApi, screen_of, settle, text
 
@@ -255,7 +264,11 @@ async def test_b_books_exactly_the_proposed_plan(
         assert "Your focus day is booked." in text(app, "#messages")
         assert "book" not in bindings(app)
     proposal, confirm = api.posts
-    assert confirm == proposal | {"confirm": True, "approved_plan": PROPOSAL["plan"]}
+    assert confirm == proposal | {
+        "confirm": True,
+        "approved_plan": PROPOSAL["plan"],
+        "approval_id": APPROVAL_ID,
+    }
 
 
 async def test_a_changed_plan_is_shown_for_approval_again(
@@ -264,6 +277,7 @@ async def test_a_changed_plan_is_shown_for_approval_again(
     """ERRORS.md: a 412 on `plan` carries the recomputed plan to review."""
     newer = json.loads(json.dumps(OK["plan"]))
     newer["blocks"] = newer["blocks"][:2]
+    again = "1f1f1f1f-5d0e-4f6e-9a55-3f3f4a4b7c22"
     api.reply(200, PROPOSAL)
     api.reply(
         412,
@@ -274,6 +288,7 @@ async def test_a_changed_plan_is_shown_for_approval_again(
             plan=newer,
         ),
     )
+    api.reply(200, PROPOSAL | {"plan": newer, "approval_id": again})
     api.reply(200, OK | {"plan": newer})
     app = make_app()
     async with app.run_test(size=SIZE) as pilot:
@@ -281,15 +296,18 @@ async def test_a_changed_plan_is_shown_for_approval_again(
         await submit_and_book(pilot)
         messages = text(app, "#messages")
         assert PLAN_CHANGED in messages
-        assert BOOK_HINT in messages
+        assert BOOK_HINT not in messages
         shown = text(app, "#timeline")
         assert "10:30 ▚▚ 10:30–12:00 update deployment docs  proposed" in shown
         assert "fix flaky idempotency test" not in shown
-        assert "book" in bindings(app)
+        # The refused confirm used its approval up: nothing to book until the
+        # new plan is proposed, and so approved, again.
+        assert "book" not in bindings(app)
 
-        await book(pilot)
+        await submit_and_book(pilot)
         assert "Your focus day is booked." in text(app, "#messages")
-    assert api.posts[2]["approved_plan"] == newer
+    assert api.posts[3]["approved_plan"] == newer
+    assert api.posts[3]["approval_id"] == again
 
 
 async def test_editing_the_form_drops_the_proposal(
@@ -464,7 +482,11 @@ async def test_retry_replays_the_saved_run_and_then_deletes_it(
     assert retry == {
         **first,
         "confirm": True,
-        "replay": {"plan": PARTIAL["plan"], "created": PARTIAL["created"]},
+        "replay": {
+            "plan": PARTIAL["plan"],
+            "created": PARTIAL["created"],
+            "connection_ids": CONNECTION_IDS,
+        },
     }
     assert not (state_dir / "last-focus-day.json").exists()
 
@@ -491,7 +513,11 @@ async def test_retry_works_after_the_app_is_reopened(
     assert api.posts[2] == {
         **first,
         "confirm": True,
-        "replay": {"plan": PARTIAL["plan"], "created": PARTIAL["created"]},
+        "replay": {
+            "plan": PARTIAL["plan"],
+            "created": PARTIAL["created"],
+            "connection_ids": CONNECTION_IDS,
+        },
     }
     assert not (state_dir / "last-focus-day.json").exists()
 

@@ -30,6 +30,20 @@ def post_progress(service: Service, body: dict[str, Any]) -> Any:
     return service.client.post("/v1/progress", json=body)
 
 
+def confirmation(proposal: Any, **changes: Any) -> dict[str, Any]:
+    """The confirm request for a progress proposal, with its approval."""
+    body = proposal.json()
+    return (
+        PROGRESS_REQUEST
+        | {
+            "confirm": True,
+            "actions": body["actions"],
+            "approval_id": body["approval_id"],
+        }
+        | changes
+    )
+
+
 def test_progress_proposal_has_no_side_effects(service: Service) -> None:
     booked = service.book(REQUEST)
     assert booked.status_code == 200
@@ -82,11 +96,7 @@ def test_confirm_progress_applies_all_actions(service: Service) -> None:
 
     response = post_progress(
         service,
-        PROGRESS_REQUEST
-        | {
-            "confirm": True,
-            "actions": proposal.json()["actions"],
-        },
+        confirmation(proposal),
     )
 
     assert response.status_code == 200
@@ -218,20 +228,16 @@ def test_changed_actions_are_rejected(
     events_before = dict(service.calendar.events)
     issues_before = list(service.tracker.issues)
 
-    response = post_progress(
-        service,
-        PROGRESS_REQUEST
-        | {
-            "confirm": True,
-            "actions": actions,
-        },
-    )
+    response = post_progress(service, confirmation(proposal, actions=actions))
 
     assert response.status_code == 412
     body = response.json()
 
     assert body["failed_step"] == "validate"
     assert body["error"]["code"] == "precondition_failed"
+    assert body["error"]["message"] == (
+        "The request changed since you reviewed this plan"
+    )
 
     assert service.calendar.events == events_before
     assert service.tracker.issues == issues_before
@@ -239,7 +245,7 @@ def test_changed_actions_are_rejected(
     assert service.store.get_remaining(service.user_id) == {}
 
 
-def test_identical_confirmation_is_safe_to_retry(
+def test_repeating_a_confirmed_report_is_safe(
     service: Service,
 ) -> None:
     assert service.book(REQUEST).status_code == 200
@@ -247,12 +253,7 @@ def test_identical_confirmation_is_safe_to_retry(
     proposal = post_progress(service, PROGRESS_REQUEST)
     assert proposal.status_code == 200
 
-    confirmation = PROGRESS_REQUEST | {
-        "confirm": True,
-        "actions": proposal.json()["actions"],
-    }
-
-    first = post_progress(service, confirmation)
+    first = post_progress(service, confirmation(proposal))
     assert first.status_code == 200
 
     events_before = dict(service.calendar.events)
@@ -260,7 +261,10 @@ def test_identical_confirmation_is_safe_to_retry(
     logs_before = service.store.get_log(service.user_id, DAY)
     remaining_before = service.store.get_remaining(service.user_id)
 
-    second = post_progress(service, confirmation)
+    # The approval is used up: a second report is proposed and confirmed anew.
+    assert post_progress(service, confirmation(proposal)).status_code == 404
+    again = post_progress(service, PROGRESS_REQUEST)
+    second = post_progress(service, confirmation(again))
 
     assert second.status_code == 200
     assert second.json()["status"] == "ok"
@@ -296,11 +300,7 @@ def test_calendar_failure_prevents_issue_deletion(
 
     response = post_progress(
         service,
-        PROGRESS_REQUEST
-        | {
-            "confirm": True,
-            "actions": proposal.json()["actions"],
-        },
+        confirmation(proposal),
     )
 
     assert response.status_code == 502
@@ -332,11 +332,6 @@ def test_tracker_failure_can_be_retried_safely(
     proposal = post_progress(service, PROGRESS_REQUEST)
     assert proposal.status_code == 200
 
-    confirmation = PROGRESS_REQUEST | {
-        "confirm": True,
-        "actions": proposal.json()["actions"],
-    }
-
     service.tracker.failures.fail(
         "delete_issue",
         ServiceError(
@@ -345,7 +340,7 @@ def test_tracker_failure_can_be_retried_safely(
         ),
     )
 
-    first = post_progress(service, confirmation)
+    first = post_progress(service, confirmation(proposal))
 
     assert first.status_code == 502
     body = first.json()
@@ -365,7 +360,9 @@ def test_tracker_failure_can_be_retried_safely(
 
     replace_calls = service.calendar.failures.calls("replace")
 
-    second = post_progress(service, confirmation)
+    # The failed confirm used its approval: propose again, then retry.
+    retry = post_progress(service, PROGRESS_REQUEST)
+    second = post_progress(service, confirmation(retry))
 
     assert second.status_code == 200
     assert second.json()["status"] == "ok"
@@ -397,11 +394,7 @@ def test_missing_calendar_event_does_not_block_progress(
 
     response = post_progress(
         service,
-        PROGRESS_REQUEST
-        | {
-            "confirm": True,
-            "actions": proposal.json()["actions"],
-        },
+        confirmation(proposal),
     )
 
     assert response.status_code == 200
@@ -431,11 +424,7 @@ def test_missing_tracker_issue_does_not_block_progress(
 
     response = post_progress(
         service,
-        PROGRESS_REQUEST
-        | {
-            "confirm": True,
-            "actions": proposal.json()["actions"],
-        },
+        confirmation(proposal),
     )
 
     assert response.status_code == 200
@@ -467,11 +456,7 @@ def test_progress_failure_logging_does_not_expose_secrets(
 
     response = post_progress(
         service,
-        PROGRESS_REQUEST
-        | {
-            "confirm": True,
-            "actions": proposal.json()["actions"],
-        },
+        confirmation(proposal),
     )
 
     assert response.status_code == 502

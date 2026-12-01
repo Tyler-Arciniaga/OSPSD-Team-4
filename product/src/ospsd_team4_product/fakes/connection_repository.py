@@ -48,9 +48,12 @@ class InMemoryConnectionRepository:
         delete_plans: Callable[[uuid.UUID], None] | None = None,
         *,
         lock_wait: timedelta = REFRESH_LOCK_WAIT,
+        delete_approvals: Callable[[uuid.UUID], None] | None = None,
     ) -> None:
-        """`delete_plans`: the in-memory state store's, for `delete`."""
+        """`delete_plans` and `delete_approvals`: the in-memory state store's,
+        for `delete`."""
         self._delete_plans = delete_plans
+        self._delete_approvals = delete_approvals
         self._lock_wait = lock_wait.total_seconds()
         self._rows: dict[tuple[uuid.UUID, Provider], ConnectionRecord] = {}
         self._requests: dict[bytes, ConnectRequest] = {}
@@ -148,9 +151,11 @@ class InMemoryConnectionRepository:
         with self._lock:
             if (user_id, provider) not in self._rows:
                 return None
+            # First: if one fails, the connection stays for a retry, as
+            # the Postgres transaction rolls back.
+            if self._delete_approvals is not None:
+                self._delete_approvals(user_id)
             if delete_plans and self._delete_plans is not None:
-                # First: if it fails, the connection stays for a retry, as
-                # the Postgres transaction rolls back.
                 self._delete_plans(user_id)
             return self._rows.pop((user_id, provider))
 
