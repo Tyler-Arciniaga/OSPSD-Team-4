@@ -45,7 +45,7 @@ async def propose(pilot: Pilot[None]) -> FocusDayScreen:
     app = pilot.app
     screen = app.screen
     assert isinstance(screen, FocusDayScreen)
-    screen.query_one("#assignee", Input).value = "tyler"
+    screen.query_one("#block-minutes", Input).value = "60"
     await pilot.click("#submit")
     await settle(pilot)
     assert screen.proposal is not None
@@ -91,7 +91,7 @@ async def test_after_sign_out_the_next_account_cannot_book_the_proposal(
         await pilot.press("b")
         await settle(pilot)
         # The form keeps what was typed.
-        assert screen.query_one("#assignee", Input).value == "tyler"
+        assert screen.query_one("#block-minutes", Input).value == "60"
     assert len(focus_day_posts(api)) == 1  # the proposal only, never a confirm
 
 
@@ -157,7 +157,7 @@ async def test_a_request_still_running_at_sign_out_is_not_shown_after(
         await settle(pilot)
         screen = app.screen
         assert isinstance(screen, FocusDayScreen)
-        screen.query_one("#assignee", Input).value = "tyler"
+        screen.query_one("#block-minutes", Input).value = "60"
         await pilot.click("#submit")
         while screen.loading_text is None:
             await pilot.pause()
@@ -181,7 +181,7 @@ async def test_a_request_still_running_at_sign_out_is_not_shown_after(
 def save_run(state_dir: Path, user_id: str) -> None:
     LocalStateStore(state_dir).save_last_run(
         LastRun(
-            {"assignee": "tyler", "day": DAY},
+            {"day": DAY},
             PARTIAL["plan"],
             PARTIAL["created"],
             user_id=user_id,
@@ -212,7 +212,7 @@ async def test_a_run_saved_before_sign_in_existed_is_not_offered(
     (state_dir / "last-focus-day.json").write_text(
         json.dumps(
             {
-                "request": {"assignee": "tyler", "day": DAY},
+                "request": {"day": DAY},
                 "plan": PARTIAL["plan"],
                 "created": PARTIAL["created"],
             }

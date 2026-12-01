@@ -1,4 +1,4 @@
-"""Migration 5 (#109): the state tables are keyed by `user_id`.
+"""Migration 6 (#109): the state tables are keyed by `user_id`.
 
 A database at the previous release has the `assignee`-keyed tables and some
 rows. Starting the new release replaces the tables and discards those rows
@@ -17,7 +17,7 @@ from ospsd_team4_product.schema import MIGRATIONS
 from ospsd_team4_product.store import CalendarBlock, PostgresStateStore, migrate
 from tests.test_store import run_concurrently
 
-USER_KEYED_MIGRATION = 5
+USER_KEYED_MIGRATION = 6
 DAY = date(2026, 11, 30)
 STATE_TABLES = ("approved_plans", "plan_blocks", "remaining_work", "progress_log")
 BLOCK = CalendarBlock(
@@ -55,7 +55,7 @@ def counts(url: str) -> dict[str, int]:
 
 @pytest.fixture
 def version_one_database(empty_postgres_url: str) -> str:
-    """A database as the previous release left it: migrations 1 to 4 applied,
+    """A database as the previous release left it: migrations 1 to 5 applied,
     and `assignee`-keyed rows in every state table."""
     with psycopg.connect(empty_postgres_url) as conn:
         migrate(conn, MIGRATIONS[: USER_KEYED_MIGRATION - 1])
@@ -73,7 +73,7 @@ def version_one_database(empty_postgres_url: str) -> str:
             " recorded_at) VALUES ('tyler', %s, 'card-1', 50, now())",
             (DAY,),
         )
-    assert versions(empty_postgres_url) == [1, 2, 3, 4]
+    assert versions(empty_postgres_url) == list(range(1, USER_KEYED_MIGRATION))
     assert counts(empty_postgres_url) == dict.fromkeys(STATE_TABLES, 1)
     return empty_postgres_url
 

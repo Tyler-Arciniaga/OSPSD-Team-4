@@ -444,7 +444,7 @@ def test_ac10_disconnect_revokes_the_refresh_token_and_deletes_only_this_users_d
     bobs = http.service.record(http.user_id("bob"), CALENDAR)
     assert alices and alices.tokens and bobs and bobs.tokens
     store = http.client.app.state.store  # type: ignore[attr-defined]
-    assert store.get_plan("alice", DAY) is not None
+    assert store.get_plan(http.user_id("alice"), DAY) is not None
 
     response = http.delete("alice")
 
@@ -454,11 +454,11 @@ def test_ac10_disconnect_revokes_the_refresh_token_and_deletes_only_this_users_d
     assert [form["token"] for form in revoke] == [alices.tokens.refresh_token]
     assert http.google.revoked(str(alices.tokens.refresh_token))
     assert http.service.record(http.user_id("alice"), CALENDAR) is None
-    assert store.get_plan("alice", DAY) is None
+    assert store.get_plan(http.user_id("alice"), DAY) is None
     # Bob is untouched.
     assert not http.google.revoked(str(bobs.tokens.refresh_token))
     assert http.service.record(http.user_id("bob"), CALENDAR) == bobs
-    assert store.get_plan("bob", DAY) is not None
+    assert store.get_plan(http.user_id("bob"), DAY) is not None
 
 
 def test_ac16_a_failed_revoke_still_disconnects_and_shows_where_to_remove_access(

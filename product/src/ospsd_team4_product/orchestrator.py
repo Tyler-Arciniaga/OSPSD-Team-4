@@ -59,7 +59,7 @@ from ospsd_team4_product.adapters.calendar import CalendarAdapter
 from ospsd_team4_product.adapters.storage import StorageAdapter
 from ospsd_team4_product.adapters.tracker import TrackerAdapter
 from ospsd_team4_product.config import ProductConfig
-from ospsd_team4_product.doc import doc_path, render_doc, validate_assignee
+from ospsd_team4_product.doc import doc_path, render_doc
 from ospsd_team4_product.errors import STEPS, Step, StepError
 from ospsd_team4_product.models import (
     DocModel,
@@ -371,9 +371,6 @@ class FocusDay:
         window = request.working_window
         day = request.parsed_day()
         try:
-            # The doc path no longer holds the assignee, so check it here.
-            # TODO(#109): the assignee leaves the request.
-            validate_assignee(request.assignee)
             inputs = _Inputs(
                 day=day,
                 path=doc_path(day),

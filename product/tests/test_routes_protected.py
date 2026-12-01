@@ -13,7 +13,7 @@ from fastapi import Depends, FastAPI
 from fastapi.dependencies.models import Dependant
 from fastapi.routing import iter_route_contexts
 
-from ospsd_team4_product.auth.dependencies import current_user
+from ospsd_team4_product.auth.dependencies import current_user, write_user
 from ospsd_team4_product.auth.models import CurrentUser
 from ospsd_team4_product.auth.routes import router as auth_router
 from ospsd_team4_product.connections.routes import router as connections_router
@@ -44,11 +44,14 @@ PUBLIC_PATHS = frozenset(
 # session `current_user` would already refuse (expired, or already revoked).
 # They still answer 401 with no credential (tested below).
 SELF_AUTHENTICATED_PATHS = frozenset({"/auth/logout", "/auth/logout-all"})
+# The dependencies that require a session. `write_user` (#117) calls
+# `current_user` itself, not through `Depends`, so it is named here.
+SESSION_DEPENDENCIES = (current_user, write_user)
 
 
 def _needs_current_user(dependant: Dependant) -> bool:
     return any(
-        sub.call is current_user or _needs_current_user(sub)
+        sub.call in SESSION_DEPENDENCIES or _needs_current_user(sub)
         for sub in dependant.dependencies
     )
 

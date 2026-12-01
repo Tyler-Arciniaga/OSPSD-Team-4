@@ -756,7 +756,7 @@ def test_disconnecting_revokes_deletes_the_row_and_keeps_plans_and_other_users(
     assert api.book("alice").status_code == 200
     assert api.book("bob").status_code == 200
     store = api.app.state.store
-    assert store.get_plan("alice", DAY) is not None
+    assert store.get_plan(api.user_id("alice"), DAY) is not None
     alice_token = dbx.tokens("alice").access_token
     bob_grant = world.grant_of("bob-dropbox")
 
@@ -769,12 +769,12 @@ def test_disconnecting_revokes_deletes_the_row_and_keeps_plans_and_other_users(
     assert alice_token in world.revoked[0].access
     assert world.grant_of("alice-dropbox") is None
     # Her saved plan is kept: disconnecting storage only stops work in flight.
-    assert store.get_plan("alice", DAY) is not None
+    assert store.get_plan(api.user_id("alice"), DAY) is not None
     # Bob is unaffected: connected, his grant alive, and he can still book.
     assert bob_grant is not None and world.grant_of("bob-dropbox") is bob_grant
     assert dbx.status("bob") == "connected"
     assert api.record("bob", "dropbox") is not None
-    assert store.get_plan("bob", DAY) is not None
+    assert store.get_plan(api.user_id("bob"), DAY) is not None
     assert dbx.files("bob").keys() == {DOC}
     # And Alice is told to connect again.
     later = api.focus_day("alice")
