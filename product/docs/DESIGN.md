@@ -872,6 +872,62 @@ environment variables and one mounted secret file:
     on replay, its `replay.plan`, which must name at least one booked
     event unless it has no blocks) (#90).
 
+## Hardening (#117)
+
+### Rate limits
+
+Fixed one-minute windows counted in the shared `rate_limits` table
+(migration 5), one `INSERT ... ON CONFLICT DO UPDATE ... RETURNING count`
+per check, so N instances share one count. Keys: `ip:<ip>:auth` (20),
+`session:<id>:refresh` (10; unknown tokens count under the IP key),
+`user:<id>:api` (120, applied in `current_user` to every `/v1/*` request),
+`user:<id>:write` (20, applied in `write_user` to `POST /v1/focus-day`,
+`POST /v1/progress` (proposals and confirms alike, so a booking costs two),
+`POST /v1/connections/{provider}` and `DELETE /v1/connections/{provider}`).
+Every check runs before any provider call or state
+write. Over the limit: 429 `rate_limited` with `Retry-After`. Rows older than
+an hour are deleted at startup and on 1% of checks.
+
+**Fail closed / fail open.** If the counter query fails, `/auth/*` and write
+routes get 503 (no session or write happens); reads are allowed and
+`rate_limit_unavailable` is logged.
+
+### Client IP
+
+uvicorn runs with `--proxy-headers --forwarded-allow-ips
+"$FORWARDED_ALLOW_IPS"` (image default `10.0.0.0/8`, Render's private
+network). uvicorn then takes the rightmost `X-Forwarded-For` entry that is
+not a trusted proxy, which a client cannot spoof. `*` must not be used: it
+takes the leftmost entry, which the client controls. **Trust assumption, not
+yet verified:** Render's docs do not say which address its proxy connects
+from or how it builds `X-Forwarded-For`. Verify after deploying by signing
+in and comparing the `client_ip` of the `sign_in` security event with your
+public IP.
+
+### Request limits and headers
+
+Bodies over 64 KiB get 413 and query strings over 2 KiB get 414, both
+before parsing (`hardening.py`). `/auth/*` and `/v1/*` responses carry HSTS,
+`Cache-Control: no-store` and `nosniff`. HTML pages also get `CSP: default-src
+'none'; style-src 'unsafe-inline'`, and `/auth/*` responses get
+`Referrer-Policy: no-referrer`. Every HTML page escapes interpolated values
+(`pages.py`). With `ENVIRONMENT=production` (the default) there are no API
+docs, and there are no administrative routes.
+
+### Security event log
+
+Logger `ospsd_team4_product.security` (`security_log.py`): `event`, `actor`
+(user ID or `anonymous`), `action`, `outcome` (`success`/`denied`/`failed`),
+`reason`, `trace_id` (from `traceparent` or new), and `client_ip` for sign-in
+events only. Never tokens, codes, verifiers, `state`, emails, display names
+or provider text. Events emitted today: `sign_in`, `sign_in_failed`,
+`token_exchange_failed`, `session_refreshed`, `refresh_reuse_detected`,
+`sign_out`, `sign_out_all`, `rate_limited`. Defined for later issues:
+`connect_*`, `disconnect`, `reconnect_required` (#111),
+`access_denied_cross_user` (#109), `display_name_changed`, `account_deleted`,
+`account_delete_clerk_failed` (#110). The product has no OpenTelemetry
+exporter, so records go through standard logging (stdout).
+
 ## 4.3 Failure modes
 
 Every failure response has the body described in

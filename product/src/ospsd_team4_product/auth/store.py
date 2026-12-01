@@ -27,6 +27,7 @@ from ospsd_team4_product.auth.models import (
     CurrentUser,
     LoginCode,
     NewSession,
+    ReuseDetected,
     Rotation,
     SessionInfo,
     User,
@@ -75,13 +76,18 @@ class AuthStore(Protocol):
         *,
         sliding: timedelta,
         absolute: timedelta,
-    ) -> SessionInfo | None:
+    ) -> SessionInfo | ReuseDetected | None:
         """Replace the session's tokens if `refresh_hash` is its current
         refresh token and the session is live; None otherwise.
 
         If `refresh_hash` is the token the last rotation replaced, the
-        session is revoked (reuse detection).
+        session is revoked (reuse detection) and ReuseDetected returned.
         """
+        ...
+
+    def find_refresh_session(self, refresh_hash: bytes) -> uuid.UUID | None:
+        """The session whose current or replaced refresh token this is, if
+        any (revoked or not). A read only: the rate limit's key (#117)."""
         ...
 
     def authenticate(
@@ -253,7 +259,7 @@ class PostgresAuthStore:
         *,
         sliding: timedelta,
         absolute: timedelta,
-    ) -> SessionInfo | None:
+    ) -> SessionInfo | ReuseDetected | None:
         with self._transaction() as conn:
             row = conn.execute(
                 "SELECT id, user_id, refresh_hash, refresh_expires_at, created_at,"
@@ -271,7 +277,7 @@ class PostgresAuthStore:
                     "UPDATE sessions SET revoked_at = %s WHERE id = %s",
                     (now, session_id),
                 )
-                return None
+                return ReuseDetected(session_id=session_id, user_id=user_id)
             if refresh_expires <= now or created + absolute <= now:
                 return None
             new_refresh_expires = min(now + sliding, created + absolute)
@@ -330,6 +336,15 @@ class PostgresAuthStore:
             session_id=session_id,
             authenticated_at=authenticated_at,
         )
+
+    def find_refresh_session(self, refresh_hash: bytes) -> uuid.UUID | None:
+        with self._transaction() as conn:
+            row = conn.execute(
+                "SELECT id FROM sessions"
+                " WHERE refresh_hash = %s OR previous_refresh_hash = %s",
+                (refresh_hash, refresh_hash),
+            ).fetchone()
+        return None if row is None else row[0]
 
     def find_session(self, access_hash: bytes) -> tuple[uuid.UUID, uuid.UUID] | None:
         with self._transaction() as conn:

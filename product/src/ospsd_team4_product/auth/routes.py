@@ -7,7 +7,6 @@ problem is the one 401 `unauthenticated` response, and a database outage
 the 500 `internal_error` response (dependencies.py).
 """
 
-import html
 import json
 import logging
 from typing import Annotated
@@ -16,9 +15,11 @@ from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
+from ospsd_team4_product import ratelimit
 from ospsd_team4_product.auth.dependencies import bearer_token, current_user
 from ospsd_team4_product.auth.models import CurrentUser
 from ospsd_team4_product.auth.service import AuthService, SignInError, Tokens
+from ospsd_team4_product.pages import html_page
 from ospsd_team4_product.store import StoreError
 
 logger = logging.getLogger("ospsd_team4_product.auth")
@@ -62,13 +63,17 @@ def _service(request: Request) -> AuthService:
     return service
 
 
+PAGE_TITLE = "Focus Day sign-in"
+
+# The `auth` limit per client address, checked before anything else
+# (ratelimit.py).
+IP_LIMITED = [Depends(ratelimit.enforce_ip)]
+
+
 def _page(message: str, status_code: int = 400) -> HTMLResponse:
-    body = (
-        "<!doctype html><html><head><meta charset='utf-8'>"
-        "<title>Focus Day sign-in</title></head>"
-        f"<body><p>{html.escape(message)}</p></body></html>"
+    return html_page(
+        message, status_code=status_code, title=PAGE_TITLE, headers=NO_STORE
     )
-    return HTMLResponse(body, status_code=status_code, headers=NO_STORE)
 
 
 def _unavailable_page(exc: StoreError) -> HTMLResponse:
@@ -98,7 +103,7 @@ def _tokens(tokens: Tokens) -> Response:
     )
 
 
-@router.get("/auth/start", response_class=HTMLResponse)
+@router.get("/auth/start", response_class=HTMLResponse, dependencies=IP_LIMITED)
 def auth_start(
     request: Request,
     redirect_uri: str | None = None,
@@ -122,7 +127,7 @@ def auth_start(
     return _redirect(url)
 
 
-@router.get("/auth/callback", response_class=HTMLResponse)
+@router.get("/auth/callback", response_class=HTMLResponse, dependencies=IP_LIMITED)
 def auth_callback(
     request: Request,
     state: str | None = None,
@@ -141,7 +146,7 @@ def auth_callback(
     return _redirect(url)
 
 
-@router.post("/auth/token", response_model=TokenResponse)
+@router.post("/auth/token", response_model=TokenResponse, dependencies=IP_LIMITED)
 def auth_token(body: TokenRequest, request: Request) -> Response:
     """Exchange the one-time login code (with the TUI's PKCE verifier)."""
     return _tokens(
@@ -156,7 +161,16 @@ def auth_token(body: TokenRequest, request: Request) -> Response:
 
 @router.post("/auth/refresh", response_model=TokenResponse)
 def auth_refresh(body: RefreshRequest, request: Request) -> Response:
-    """Rotate the session's tokens."""
+    """Rotate the session's tokens.
+
+    Limited per session (an unknown token counts against the client
+    address), before anything is written.
+    """
+    session_id = _service(request).refresh_session(body.refresh_token)
+    if session_id is None:
+        ratelimit.enforce_ip(request)
+    else:
+        ratelimit.enforce(request, ratelimit.Scope.REFRESH, f"session:{session_id}")
     return _tokens(
         _service(request).refresh(
             refresh_token=body.refresh_token, now=request.app.state.clock()

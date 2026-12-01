@@ -23,6 +23,8 @@ RELEASED = (
     "fa6ddebd85911ddd96c124e099e09898aadd1a6ca3acfcb88ec69bf6f7188f50",
     # 4. approved_plans.user_id (#111)
     "ed9e375ecaff589d206d33391d93c7d664c49e9141e94dbce94c157c9093b305",
+    # 5. rate limits (#117)
+    "979e25e024874029002ee756a3e7dc63a84e4bbd7e41df25058df20546e0fee1",
 )
 
 DAY = date(2026, 11, 30)
@@ -77,6 +79,7 @@ def test_a_database_from_before_migrations_keeps_its_data(
         conn.execute("DROP TABLE schema_migrations")
         conn.execute("ALTER TABLE approved_plans DROP COLUMN user_id")
         for table in (
+            "rate_limits",
             "connect_requests",
             "provider_connections",
             "login_codes",

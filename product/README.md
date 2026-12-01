@@ -60,6 +60,12 @@ a log line naming the variable, never its value (see
 | `CLERK_ISSUER` | yes | The Clerk instance's Frontend API URL, e.g. `https://<slug>.clerk.accounts.dev` (`https://` only). Must equal the ID token's `iss` ([evidence/clerk-setup.md](docs/evidence/clerk-setup.md)) |
 | `CLERK_CLIENT_ID` | yes | The Clerk OAuth application's client ID (the ID token's `aud`) |
 | `CLERK_CLIENT_SECRET` | yes | The Clerk OAuth application's client secret. A secret: never logged or printed |
+| `ENVIRONMENT` | no, default `production` | `production` or `development`. Only `development` serves `/docs`, `/redoc` and `/openapi.json` |
+| `RATE_LIMIT_AUTH_PER_MINUTE` | no, default `20` | Per client IP: `/auth/start`, `/auth/callback`, `/auth/token`, `/auth/refresh` with an unknown token |
+| `RATE_LIMIT_REFRESH_PER_MINUTE` | no, default `10` | Per session: `/auth/refresh` |
+| `RATE_LIMIT_API_PER_MINUTE` | no, default `120` | Per user: every authenticated `/v1/*` request |
+| `RATE_LIMIT_WRITE_PER_MINUTE` | no, default `20` | Per user: focus-day, progress, and connection create/delete |
+| `FORWARDED_ALLOW_IPS` | no, image default `10.0.0.0/8` | Proxy addresses uvicorn trusts for `X-Forwarded-For` (the client IP used by the per-IP limit). See DESIGN.md "Client IP" |
 
 Each user connects their own Trello, Google Calendar and Dropbox accounts
 (`POST /v1/connections/{provider}`), and every request uses only the
