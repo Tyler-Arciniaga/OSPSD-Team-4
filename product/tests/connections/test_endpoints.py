@@ -14,6 +14,7 @@ from ospsd_team4_product.main import app
 from ospsd_team4_product.store import UNAVAILABLE, StoreError, delete_user_plans
 from tests import app_support
 from tests.connections.api import Api
+from tests.helpers import provider_calls
 
 DAY = date(2026, 12, 1)
 STATUS_FIELDS = {
@@ -325,7 +326,9 @@ def test_disconnect_is_idempotent(alice: Api) -> None:
 
 def plans(api: Api) -> dict[str, bool]:
     store = api.app.state.store
-    return {name: store.get_plan(name, DAY) is not None for name in ("alice", "bob")}
+    return {
+        name: store.get_plan(api.user_id(name), DAY) is not None for name in api.users
+    }
 
 
 @pytest.mark.parametrize(
@@ -454,16 +457,6 @@ def test_connecting_another_account_replaces_the_old_one(
     assert plans(both) == {"alice": not deletes_plans, "bob": True}
 
 
-def provider_calls() -> int:
-    """Every call any fake account's tracker, calendar or storage received."""
-    fakes = app_support.current()
-    return sum(
-        account.resource.failures.total_calls()
-        for connector in (fakes.trello, fakes.google_calendar, fakes.dropbox)
-        for account in connector.server.accounts.values()
-    )
-
-
 def test_after_disconnecting_focus_day_needs_a_reconnect_and_uses_no_one_else(
     both: Api,
 ) -> None:
@@ -501,115 +494,7 @@ def test_issue_status_needs_only_a_trello_connection(alice: Api) -> None:
     assert response.json()["status"] == "no_approved_plan"
 
 
-# Another user's plan (until #109 removes `assignee`)
-
-
-def test_booking_another_users_saved_day_is_refused_before_any_provider_call(
-    both: Api,
-) -> None:
-    """`assignee` is still the client's: Bob naming Alice's assignee for a day
-    she booked must not replace her plan (and make it his, for disconnect)."""
-    both.connect_all("alice")
-    both.connect_all("bob")
-    assert both.book("alice").status_code == 200
-    calls = provider_calls()
-    store = both.app.state.store
-    alices = store.get_plan("alice", DAY)
-
-    response = both.client.post(
-        "/v1/focus-day",
-        json={"assignee": "alice", "day": DAY.isoformat()},
-        headers=both.headers("bob"),
-    )
-
-    assert response.status_code == 403
-    body = response.json()
-    assert body["failed_step"] == "validate"
-    assert body["error"]["code"] == "access_denied"
-    assert body["error"]["may_have_applied"] is False
-    assert provider_calls() == calls
-    assert store.get_plan("alice", DAY) == alices
-    assert store.plan_owner("alice", DAY) == both.user_id("alice")
-    # So Bob's disconnect leaves it, and Alice's still deletes it.
-    assert both.delete("bob", "google_calendar").status_code == 200
-    assert store.get_plan("alice", DAY) == alices
-    assert both.delete("alice", "google_calendar").status_code == 200
-    assert store.get_plan("alice", DAY) is None
-
-
-def test_another_user_saving_the_day_during_a_run_is_not_overwritten(
-    both: Api, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """If Alice saves the day after Bob's run passed `validate`, Bob's save
-    still leaves her plan; his events and doc already exist, so 403 says
-    `may_have_applied`."""
-    both.connect_all("alice")
-    both.connect_all("bob")
-    assert both.book("alice").status_code == 200
-    store = both.app.state.store
-    alices = store.get_plan("alice", DAY)
-    monkeypatch.setattr(store, "plan_owner", lambda assignee, day: None)
-    request = {"assignee": "alice", "day": DAY.isoformat()}
-    proposal = both.client.post(
-        "/v1/focus-day", json=request, headers=both.headers("bob")
-    )
-    assert proposal.json()["status"] == "proposed"
-
-    response = both.client.post(
-        "/v1/focus-day",
-        json=request | {"confirm": True, "approved_plan": proposal.json()["plan"]},
-        headers=both.headers("bob"),
-    )
-
-    assert response.status_code == 403
-    body = response.json()
-    assert body["failed_step"] == "save_plan"
-    assert body["error"]["code"] == "access_denied"
-    assert body["error"]["may_have_applied"] is True
-    assert store.get_plan("alice", DAY) == alices
-
-
-@pytest.mark.parametrize("confirm", [False, True])
-def test_reporting_progress_on_another_users_plan_is_refused_before_any_provider_call(
-    both: Api, confirm: bool
-) -> None:
-    """Bob naming Alice's assignee must not mark her blocks done, delete
-    issues (in his own tracker, by her issue IDs) or record her remaining
-    work, whether he asks for a proposal or confirms actions he made up."""
-    both.connect_all("alice")
-    both.connect_all("bob")
-    booked = both.book("alice")
-    assert booked.status_code == 200
-    event_id = booked.json()["created"]["demo-1"]
-    store = both.app.state.store
-    alices = store.get_plan("alice", DAY)
-    calls = provider_calls()
-    request: dict[str, Any] = {
-        "assignee": "alice",
-        "day": DAY.isoformat(),
-        "reports": [{"issue_id": "demo-1", "remaining_percent": 0}],
-    }
-    if confirm:
-        request |= {
-            "confirm": True,
-            "actions": [
-                {"type": "mark_block_done", "issue_id": "demo-1", "event_id": event_id},
-                {"type": "delete_issue", "issue_id": "demo-1"},
-            ],
-        }
-
-    response = both.client.post(
-        "/v1/progress", json=request, headers=both.headers("bob")
-    )
-
-    assert response.status_code == 403
-    body = response.json()
-    assert body["failed_step"] == "validate"
-    assert body["error"]["code"] == "access_denied"
-    assert body["error"]["may_have_applied"] is False
-    assert provider_calls() == calls
-    assert store.get_plan("alice", DAY) == alices
-    assert store.get_remaining("alice") == {}
+# Progress on one's own plan
 
 
 def test_alice_can_report_progress_on_her_own_plan(both: Api) -> None:
@@ -620,7 +505,6 @@ def test_alice_can_report_progress_on_her_own_plan(both: Api) -> None:
     response = both.client.post(
         "/v1/progress",
         json={
-            "assignee": "alice",
             "day": DAY.isoformat(),
             "reports": [{"issue_id": "demo-1", "remaining_percent": 50}],
         },

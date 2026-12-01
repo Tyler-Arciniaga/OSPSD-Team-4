@@ -2,14 +2,15 @@
 
 Only checks that need no product knowledge happen here: a required field is
 empty, a time is not `HH:MM`, an end is not after its start, a number is not
-a whole number. Anything else (assignee format, minute limits, …) is left
+a whole number. Anything else (minute limits, …) is left
 to the API's 422.
 
 Blank working window or block minutes are left out of the request, so the
 service's configured defaults apply.
 
-Form field keys (used to place messages next to fields): `assignee`, `day`,
-`window`, `block_minutes`, `timezone`, `busy[<i>]`.
+Form field keys (used to place messages next to fields): `day`, `window`,
+`block_minutes`, `timezone`, `busy[<i>]`. The request names no user: the
+service takes the user from the session.
 """
 
 import re
@@ -32,7 +33,6 @@ class BusyRow:
 
 @dataclass(frozen=True)
 class FormValues:
-    assignee: str
     day: str
     window_start: str
     window_end: str
@@ -84,10 +84,6 @@ def build_request(values: FormValues) -> tuple[dict[str, Any] | None, dict[str, 
     """The request body, or None and a message per form field key."""
     errors: dict[str, str] = {}
 
-    assignee = values.assignee.strip()
-    if not assignee:
-        errors["assignee"] = "Enter the assignee"
-
     day = parse_day(values.day)
     if not values.day.strip():
         errors["day"] = "Enter the day"
@@ -127,7 +123,6 @@ def build_request(values: FormValues) -> tuple[dict[str, Any] | None, dict[str, 
         return None, errors
 
     body: dict[str, Any] = {
-        "assignee": assignee,
         "day": day.isoformat(),
         "timezone": values.timezone.strip(),
         "busy": [
@@ -151,7 +146,7 @@ def form_key_for_api_field(field: str, values: FormValues) -> str | None:
     The request leaves empty busy rows out, so the API's `busy[i]` is the
     i-th filled row.
     """
-    if field in ("assignee", "day", "timezone"):
+    if field in ("day", "timezone"):
         return field
     if field.startswith("working_window"):
         return "window"

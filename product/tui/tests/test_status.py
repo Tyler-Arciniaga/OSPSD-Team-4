@@ -77,7 +77,7 @@ async def test_s_opens_status_and_f_goes_back_keeping_the_form(
     app = make_status_app()
     async with app.run_test(size=SIZE) as pilot:
         await settle(pilot)
-        app.screen.query_one("#assignee", Input).value = "tyler"
+        app.screen.query_one("#block-minutes", Input).value = "45"
         await open_status(pilot)
         assert isinstance(app.screen, StatusScreen)
         assert app.focused is widget(app, "#query")
@@ -89,7 +89,7 @@ async def test_s_opens_status_and_f_goes_back_keeping_the_form(
         await pilot.press("f")
         await pilot.pause()
         assert isinstance(app.screen, FocusDayScreen)
-        assert app.screen.query_one("#assignee", Input).value == "tyler"
+        assert app.screen.query_one("#block-minutes", Input).value == "45"
         await pilot.press("escape", "s")
         await pilot.pause()
         assert isinstance(app.screen, StatusScreen)

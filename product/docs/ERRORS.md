@@ -22,8 +22,9 @@ the HW2 service. Sign-in adds its own codes, listed after this table.
 | `provider_error`         | 502         |
 | `internal_error`         | 500         |
 
-`idempotency_key_reused` (422) and `request_in_progress` (409) exist in the
-HW1 model but the product does not use them.
+`idempotency_key_reused` (422) exists in the HW1 model but the product does
+not use it. `request_in_progress` (409) is used since #109, for a second
+write by the same user ([below](#request_in_progress)).
 
 Level 4.1 adds product-level codes in the same `{"error": {"code",
 "message"}}` shape (the agreed list is in issue #106). Implemented so far:
@@ -33,6 +34,7 @@ Level 4.1 adds product-level codes in the same `{"error": {"code",
 | `unauthenticated` | 401         | A missing, malformed, unknown, expired or revoked credential: no or a non-`Bearer` `Authorization` header, an unknown or expired access token, a revoked session; also a rejected login code (`POST /auth/token`) or refresh token (`POST /auth/refresh`) |
 | `reconnect_required` | 409      | A provider connection the operation needs is missing, expired or revoked ([below](#reconnect_required)) |
 | `reauthentication_required` | 403 | A sensitive action (`PATCH /v1/me`, `DELETE /v1/me`) on a session whose sign-in with Clerk was more than 15 minutes ago. Refreshing the session does not reset this; only signing in again does ([Account errors](#account-errors)) |
+| `request_in_progress` | 409     | The same user has another write operation running ([below](#request_in_progress)) |
 
 `unauthenticated` is one response for every case, so a caller cannot tell
 which check failed: the message is always `Sign in again.`, and the
@@ -46,6 +48,19 @@ credential.
 | `invalid_input` | 413 | A body over 64 KiB (`Content-Length` or chunked), rejected before parsing |
 | `invalid_input` | 414 | A query string over 2 KiB |
 | `service_not_configured` | 503 | The rate-limit counter (state database) is unavailable on a fail-closed route: `/auth/*` and writes (focus-day, progress, connection create/delete). Reads fail open |
+
+### `request_in_progress`
+
+One user runs one write operation at a time, on every instance: a focus-day
+confirm (or replay) or a progress confirm takes the user's write lock
+(`StateStore.user_write_lock`) before it starts. A second one by the same
+user does not wait: it fails the `validate` step with 409
+`request_in_progress`, `retryable: true`, `may_have_applied: false`, before
+any provider is called and with nothing applied. Message: `Another request of
+yours that changes data is still running. Wait for it to finish, then retry.`
+Proposals, issue-status and the other users' requests never get it. If the
+lock cannot be taken because the state store is unavailable, the step fails
+with a retryable 500 `internal_error` instead.
 
 ### `reconnect_required`
 
@@ -334,17 +349,16 @@ Schema errors (the request body itself, `models.py`):
 | Field                                        | Problem                                     |
 | -------------------------------------------- | ------------------------------------------- |
 | `body`                                       | missing or not a JSON object                |
-| `assignee`, `day`                            | missing                                     |
+| `day`                                        | missing                                     |
 | `day`                                        | not `YYYY-MM-DD`, or not a real date        |
 | `working_window.start`, `working_window.end` | not `HH:MM` (00:00 to 23:59)                |
 | `default_minutes`                            | not a whole number from 1 to 1440           |
-| any unknown field                            | extra fields are rejected                   |
+| any unknown field                            | extra fields are rejected; a body naming `assignee` (removed in #109: the user comes from the session) is a 422 with the detail on `assignee` |
 
 Planner and path rules (`PlanInputError(field, message)`):
 
 | Field                                        | Problem                                         |
 | -------------------------------------------- | ----------------------------------------------- |
-| `assignee`                                   | not 1 to 64 of `a-z 0-9 . _ -` (lowercase only), or `.`/`..` |
 | `timezone`                                   | not an IANA time zone name                      |
 | `working_window`                             | start is not before end                         |
 | `busy[i].start`, `busy[i].end`               | not RFC 3339 with whole seconds and an offset   |
@@ -366,14 +380,8 @@ Approval rules (#90, [Propose and confirm](#propose-and-confirm)):
 | `approved_plan` | sent together with `replay`; `replay.plan` is the approved plan      |
 | `approved_plan.*` | not a plan (`blocks` and `unscheduled`, as in a response)          |
 
-Another user's saved day (until #109 removes `assignee`): if the plan saved
-for `assignee` and `day` was booked by a different signed-in user, saving
-would replace their plan, so `validate` fails with `access_denied` (403),
-not retryable, nothing applied, before any provider call: `Another user's
-plan is saved for this assignee and day. Choose another assignee.` A plan
-saved before sign-in existed (no user) is not protected. If the state store
-cannot be read for this check, `validate` fails with `internal_error` (500),
-retryable (`The saved plans could not be read. Try again later.`).
+There is no "another user's day" check: a request names no user, so it can
+only read and write the signed-in user's own plan and doc (#109).
 
 ## `check_doc` (storage)
 
@@ -390,17 +398,19 @@ plan that could not be booked. It calls `get_metadata` on the doc path:
 | `ReconnectRequired` (the provider rejected the user's token) | reconnect_required (409), not retryable, nothing applied; the connection is marked ([above](#reconnect_required)) |
 | any other error                 | the storage mapping below, with `may_have_applied` always false (it is a read) |
 
-The 412 message is "A standup doc already exists for this assignee and day;
-replay the earlier response instead". To plan that day again from scratch,
+The 412 message is "A standup doc already exists for this day;
+replay the earlier response instead". The doc is in the signed-in user's own
+storage, so another user's doc for the same day never causes it. To plan that day again from scratch,
 remove the earlier events and the doc by hand first.
 
 What the check does not catch:
 
 - A run that failed before writing its doc (for example the calendar failed
-  on block 2 of 3) leaves no doc, so sending it again without `replay`
-  books its events a second time. Replay instead.
-- Two runs for the same assignee and day that start at the same time both
-  pass the check before either writes the doc.
+  on block 2 of 3) leaves no doc, so sending
+  it again without `replay` books its events a second time. Replay instead.
+- Two confirms by one user that start at the same time: the user's write
+  lock refuses the second with 409 `request_in_progress` before it gets here
+  ([below](#request_in_progress)).
 
 ## `plan` (approval check)
 
@@ -514,7 +524,7 @@ Unexpected exceptions are logged by class name only.
 
 Source: `src/ospsd_team4_product/orchestrator.py`, `store.py`. The step runs
 only after every other step succeeded, and saves the plan with each block's
-event ID as the assignee's approved plan for the day. A failed earlier step
+event ID as the signed-in user's approved plan for the day. A failed earlier step
 skips it, so a `partial` or `failed` run never saves anything.
 
 The save is one database transaction that replaces the day's plan, so a
@@ -525,13 +535,6 @@ with:
 | Store error  | Code             | HTTP | retryable | may_have_applied |
 | ------------ | ---------------- | ---- | --------- | ---------------- |
 | `StoreError` | `internal_error` | 500  | yes       | no               |
-| `PlanOwnedByAnotherUser` | `access_denied` | 403 | no | yes        |
-
-`PlanOwnedByAnotherUser` happens only if another user saved this day after
-this run's `validate` check passed. Their plan is left as it is; this run's
-events and doc exist (`Another user saved a plan for this assignee and day
-while this one was being booked, so it was not saved. Your calendar blocks
-and standup doc were created.`).
 
 Message: `Your calendar blocks and standup doc are done, but the plan could
 not be saved. Retry with replay to save it.` By then every event exists and
@@ -630,8 +633,7 @@ and compares them with the approved actions before performing any writes.
 | Remaining percentage outside 0–99 or not an integer | `invalid_input` | 422 |
 | Issue not in the approved plan | `invalid_input` | 422 |
 | Confirmation without actions | `invalid_input` | 422 |
-| No approved plan for the assignee and day | `not_found` | 404 |
-| The plan for the assignee and day was booked by another user | `access_denied` | 403 |
+| No approved plan for the signed-in user and day | `not_found` | 404 |
 | Confirmed actions differ from recomputed actions | `precondition_failed` | 412 |
 | A needed connection (Trello, Google Calendar) is missing, expired or revoked | `reconnect_required` ([above](#reconnect_required)) | 409 |
 

@@ -170,7 +170,6 @@ class FocusDayScreen(Screen[None]):
         yield Static(tab_line("focus_day", app.display_name), id="tabs")
         with Horizontal(id="main"):
             with VerticalScroll(id="form"):
-                yield from self._field("Assignee", "assignee", saved.assignee)
                 yield from self._field(
                     "Day", "day", app.today.isoformat(), placeholder="YYYY-MM-DD"
                 )
@@ -264,7 +263,6 @@ class FocusDayScreen(Screen[None]):
 
     def form_values(self) -> FormValues:
         return FormValues(
-            assignee=self._get("assignee"),
             day=self._get("day"),
             window_start=self._get("window-start"),
             window_end=self._get("window-end"),
@@ -386,10 +384,7 @@ class FocusDayScreen(Screen[None]):
             request = self.last_run.request
             self.show_messages(
                 [
-                    (
-                        f"The focus day for {request.get('assignee', '?')} on "
-                        f"{request.get('day', '?')} stopped partway."
-                    ),
+                    f"The focus day for {request.get('day', '?')} stopped partway.",
                     RETRY_HINT,
                 ]
             )
@@ -758,11 +753,11 @@ class FocusDayApp(App[None]):
     def action_focus_day(self) -> None:
         if isinstance(self.screen, StatusScreen):
             self.pop_screen()
-        self.call_after_refresh(self._focus_assignee)
+        self.call_after_refresh(self._focus_day)
 
-    def _focus_assignee(self) -> None:
+    def _focus_day(self) -> None:
         if isinstance(self.screen, FocusDayScreen):
-            self.screen.query_one("#assignee", Input).focus()
+            self.screen.query_one("#day", Input).focus()
 
     def action_status(self) -> None:
         if isinstance(self.screen, StatusScreen):

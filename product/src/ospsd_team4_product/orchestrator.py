@@ -18,7 +18,7 @@ Steps, in order, each run at most once per request:
 
 0. `validate`: the whole request, before any provider is called.
 1. `check_doc`: a run without `replay` stops with 412 if the doc for this
-   assignee and day already exists, so sending the same request twice does
+   user and day already exists, so sending the same request twice does
    not book a second set of events (F5).
 2. `list_issues`: every issue in the configured tracker collection, up to
    100; `issues_truncated` reports when the limit was reached (F6).
@@ -26,7 +26,7 @@ Steps, in order, each run at most once per request:
 4. `create_events`: one calendar event per block, in block order. Fails fast
    on the first calendar error; an uncertain create is never retried.
 5. `write_standup_doc`: upsert the doc, only once every event exists.
-6. `save_plan`: save the plan, with each block's event ID, as the assignee's
+6. `save_plan`: save the plan, with each block's event ID, as the user's
    approved plan for the day (store.py). Only a run whose other steps all
    succeeded saves anything, so the store never holds a draft. Saving
    replaces any earlier plan for that day, so a replay can repeat it.
@@ -59,7 +59,7 @@ from ospsd_team4_product.adapters.calendar import CalendarAdapter
 from ospsd_team4_product.adapters.storage import StorageAdapter
 from ospsd_team4_product.adapters.tracker import TrackerAdapter
 from ospsd_team4_product.config import ProductConfig
-from ospsd_team4_product.doc import doc_path, render_doc, validate_assignee
+from ospsd_team4_product.doc import doc_path, render_doc
 from ospsd_team4_product.errors import STEPS, Step, StepError
 from ospsd_team4_product.models import (
     DocModel,
@@ -82,7 +82,6 @@ from ospsd_team4_product.planner import (
 )
 from ospsd_team4_product.store import (
     CalendarBlock,
-    PlanOwnedByAnotherUser,
     StateStore,
     StoreError,
 )
@@ -93,15 +92,6 @@ SAVE_FAILED = (
     "Your calendar blocks and standup doc are done, but the plan could not be"
     " saved. Retry with replay to save it."
 )
-OTHER_USERS_PLAN = (
-    "Another user's plan is saved for this assignee and day. Choose another assignee."
-)
-OTHER_USERS_PLAN_AFTER_BOOKING = (
-    "Another user saved a plan for this assignee and day while this one was"
-    " being booked, so it was not saved. Your calendar blocks and standup doc"
-    " were created."
-)
-OWNER_UNREADABLE = "The saved plans could not be read. Try again later."
 
 
 @dataclass(frozen=True)
@@ -118,7 +108,6 @@ class Outcome:
 class _Inputs:
     """The request with configuration defaults applied; all validated."""
 
-    assignee: str
     day: date
     path: str
     timezone: str
@@ -324,11 +313,14 @@ class FocusDay:
         storage: StorageAdapter,
         store: StateStore,
         config: ProductConfig,
-        user_id: uuid.UUID | None = None,
+        user_id: uuid.UUID,
+        display_name: str,
     ) -> None:
-        """`user_id`: the signed-in user running it, recorded with the
-        saved plan (#111). TODO(#109): the plan is keyed by it."""
+        """`user_id` and `display_name`: the signed-in user running it. Every
+        store key, provider and the doc's heading come from them, never from
+        the request."""
         self._user_id = user_id
+        self._display_name = display_name
         self._tracker = tracker
         self._calendar = calendar
         self._storage = storage
@@ -339,7 +331,6 @@ class FocusDay:
         progress = _Progress()
         try:
             inputs = self._inputs(request)
-            self._check_not_another_users_plan(inputs)
             progress.done("validate")
             if inputs.replay_plan is None:
                 self._storage.check_doc_absent(inputs.path)
@@ -363,7 +354,7 @@ class FocusDay:
                 render_doc(
                     progress.plan,
                     day=inputs.day,
-                    assignee=inputs.assignee,
+                    display_name=self._display_name,
                     timezone=inputs.timezone,
                 ),
             )
@@ -380,11 +371,7 @@ class FocusDay:
         window = request.working_window
         day = request.parsed_day()
         try:
-            # The doc path no longer holds the assignee, so check it here.
-            # TODO(#109): the assignee leaves the request.
-            validate_assignee(request.assignee)
             inputs = _Inputs(
-                assignee=request.assignee,
                 day=day,
                 path=doc_path(day),
                 timezone=request.timezone or config.default_timezone,
@@ -415,33 +402,9 @@ class FocusDay:
             raise _invalid(exc) from None
         return replace(inputs, replay_plan=replay_plan, replay_created=replay_created)
 
-    def _check_not_another_users_plan(self, inputs: _Inputs) -> None:
-        """Refuse, before any provider call, a day whose saved plan another
-        user booked: saving would replace it (403 `access_denied`).
-        TODO(#109): plans are keyed by user_id and this check goes."""
-        if self._user_id is None:
-            return
-        try:
-            owner = self._store.plan_owner(inputs.assignee, inputs.day)
-        except StoreError as exc:
-            raise StepError(
-                "validate",
-                ErrorCode.INTERNAL_ERROR,
-                OWNER_UNREADABLE,
-                retryable=True,
-                cause=exc.cause or "store_error",
-            ) from None
-        if owner is not None and owner != self._user_id:
-            raise StepError(
-                "validate",
-                ErrorCode.ACCESS_DENIED,
-                OTHER_USERS_PLAN,
-                cause="plan_owned_by_another_user",
-            )
-
     def _plan(self, issues: list[PlanIssue], inputs: _Inputs) -> Plan:
         try:
-            remaining = self._store.get_remaining(inputs.assignee)
+            remaining = self._store.get_remaining(self._user_id)
         except StoreError as exc:
             raise StepError(
                 "plan",
@@ -479,18 +442,7 @@ class FocusDay:
             for block in plan.blocks
         ]
         try:
-            self._store.save_plan(
-                inputs.assignee, inputs.day, blocks, user_id=self._user_id
-            )
-        except PlanOwnedByAnotherUser:
-            # Only if another user saved this day after `validate` checked.
-            raise StepError(
-                "save_plan",
-                ErrorCode.ACCESS_DENIED,
-                OTHER_USERS_PLAN_AFTER_BOOKING,
-                may_have_applied=True,
-                cause="plan_owned_by_another_user",
-            ) from None
+            self._store.save_plan(self._user_id, inputs.day, blocks)
         except StoreError as exc:
             # Nothing was saved (the write is one transaction), and saving
             # replaces the day's plan, so a replay can simply repeat it.

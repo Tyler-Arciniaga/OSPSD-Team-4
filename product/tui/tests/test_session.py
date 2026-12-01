@@ -201,7 +201,7 @@ async def test_a_refused_refresh_clears_the_credential_and_keeps_the_form(
         await settle(pilot)
         screen = app.screen
         assert isinstance(screen, FocusDayScreen)
-        values = {"assignee": "tyler", "window-start": "09:00", "window-end": "17:00"}
+        values = {"window-start": "09:00", "window-end": "17:00"}
         for widget_id, value in values.items():
             screen.query_one(f"#{widget_id}").value = value  # type: ignore[attr-defined]
         await pilot.click("#submit")

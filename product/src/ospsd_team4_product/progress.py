@@ -29,11 +29,6 @@ from ospsd_team4_product.store import (
     StoreError,
 )
 
-OTHER_USERS_PLAN = (
-    "Another user booked the approved plan for this assignee and day."
-    " Report progress on your own plan."
-)
-
 
 @dataclass(frozen=True)
 class ProgressOutcome:
@@ -102,10 +97,10 @@ class Progress:
         tracker: TrackerAdapter,
         calendar: CalendarAdapter,
         store: StateStore,
-        user_id: uuid.UUID | None = None,
+        user_id: uuid.UUID,
     ) -> None:
-        """`user_id`: the signed-in user reporting, who must be the one who
-        booked the plan (or it was saved before #111 with no user)."""
+        """`user_id`: the signed-in user reporting. Every store key comes
+        from it, never from the request."""
         self._tracker = tracker
         self._calendar = calendar
         self._store = store
@@ -131,11 +126,7 @@ class Progress:
                 "actions are required when confirming",
             )
 
-        plan = self._store.get_plan(
-            request.assignee,
-            request.parsed_day(),
-        )
-        self._check_not_another_users_plan(request)
+        plan = self._store.get_plan(self._user_id, request.parsed_day())
 
         if plan is None:
             raise StepError(
@@ -155,23 +146,6 @@ class Progress:
                 )
 
         return blocks
-
-    def _check_not_another_users_plan(self, request: ProgressRequest) -> None:
-        """Refuse, before any provider call, a plan another user booked:
-        its events and issues are in their accounts, not the caller's, and
-        its remaining work is theirs (403 `access_denied`). A StoreError
-        reaches `run`, which reports it as a retryable `validate` failure.
-        TODO(#109): plans are keyed by user_id and this check goes."""
-        if self._user_id is None:
-            return
-        owner = self._store.plan_owner(request.assignee, request.parsed_day())
-        if owner is not None and owner != self._user_id:
-            raise StepError(
-                "validate",
-                ErrorCode.ACCESS_DENIED,
-                OTHER_USERS_PLAN,
-                cause="plan_owned_by_another_user",
-            )
 
     def _actions(
         self,
@@ -251,7 +225,7 @@ class Progress:
 
             existing = {
                 entry.issue_id: entry
-                for entry in self._store.get_log(request.assignee, day)
+                for entry in self._store.get_log(self._user_id, day)
             }
 
             pending: set[str] = set()
@@ -269,7 +243,7 @@ class Progress:
 
                 self._store.log_progress(
                     ProgressEntry(
-                        assignee=request.assignee,
+                        user_id=self._user_id,
                         day=day,
                         issue_id=report.issue_id,
                         remaining_percent=report.remaining_percent,
@@ -314,19 +288,19 @@ class Progress:
 
                 if report.remaining_percent == 0:
                     self._store.clear_remaining(
-                        request.assignee,
+                        self._user_id,
                         report.issue_id,
                     )
                 else:
                     self._store.set_remaining(
-                        request.assignee,
+                        self._user_id,
                         report.issue_id,
                         report.remaining_percent,
                     )
 
             for report in request.reports:
                 if report.issue_id in pending and not self._store.mark_applied(
-                    request.assignee,
+                    self._user_id,
                     day,
                     report.issue_id,
                 ):

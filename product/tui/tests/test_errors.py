@@ -40,7 +40,7 @@ CASES = {
             "replay.created: names an issue with no block",
             "Fix these and submit again.",
         ],
-        {"error-assignee": "must be 1 to 64 of A-Z a-z 0-9 . _ -"},
+        {"error-timezone": "Unknown time zone"},
     ),
     "404 not_found": Case(
         httpx.Response(
@@ -182,7 +182,6 @@ async def test_each_error_shows_what_to_do_next(
     api.reply(200, OK)
     app = make_app()
     async with app.run_test(size=(120, 50)) as pilot:
-        screen_of(app).query_one("#assignee", Input).value = "tyler"
         await pilot.click("#submit")
         await settle(pilot)
         shown = text(app, "#messages")
@@ -209,7 +208,6 @@ async def test_invalid_busy_rows_from_the_api_are_shown_on_their_row(
     app = make_app()
     async with app.run_test(size=(120, 50)) as pilot:
         screen = screen_of(app)
-        screen.query_one("#assignee", Input).value = "tyler"
         for start, end in (("", ""), ("12:00", "13:00")):
             await pilot.click("#add-busy")
             await pilot.pause()

@@ -105,7 +105,6 @@ class ReplayModel(_Strict):
 
 
 class FocusDayRequest(_Strict):
-    assignee: str
     day: IsoDay
     timezone: str | None = None
     working_window: WorkingWindowModel | None = None
@@ -290,7 +289,6 @@ ProgressAction = Annotated[
 
 
 class ProgressRequest(_Strict):
-    assignee: NonBlank
     day: IsoDay
     reports: list[ProgressReport] = Field(min_length=1)
     confirm: StrictBool = False

@@ -8,14 +8,18 @@ from zoneinfo import ZoneInfo
 from focus_day_tui import timeline
 from focus_day_tui.client import FocusDayResult, RequestFailure, parse_focus_day
 from focus_day_tui.form import BusyRow, FormValues, build_request, to_iso
-from focus_day_tui.state import LastRun, LocalStateStore, default_state_dir
+from focus_day_tui.state import (
+    LastRun,
+    LocalStateStore,
+    Preferences,
+    default_state_dir,
+)
 from focus_day_tui.zones import system_timezone
 from tests.bodies import OK, PARTIAL, PROPOSED
 
 
 def values(**overrides: object) -> FormValues:
     base: dict[str, object] = {
-        "assignee": "tyler",
         "day": "2026-03-08",
         "window_start": "",
         "window_end": "",
@@ -60,13 +64,13 @@ def test_unreadable_state_files_are_treated_as_empty(tmp_path: Path) -> None:
     store = LocalStateStore(tmp_path)
     (tmp_path / "preferences.json").write_text("{not json")
     (tmp_path / "last-focus-day.json").write_text(json.dumps({"plan": []}))
-    assert store.load_preferences().assignee == ""
+    assert store.load_preferences() == Preferences()
     assert store.load_last_run() is None
 
 
 def test_the_last_run_round_trips(tmp_path: Path) -> None:
     store = LocalStateStore(tmp_path / "new")
-    run = LastRun({"assignee": "tyler"}, PARTIAL["plan"], PARTIAL["created"])
+    run = LastRun({"day": "2026-11-19"}, PARTIAL["plan"], PARTIAL["created"])
     store.save_last_run(run)
     assert store.load_last_run() == run
     store.clear_last_run()
@@ -113,10 +117,10 @@ def test_a_proposal_is_parsed_and_one_with_bookings_is_not() -> None:
 def test_a_replay_is_confirmed_even_from_a_run_saved_before_confirm() -> None:
     """Runs saved before #90 have no `confirm`, and `approved_plan` must
     never go out with `replay` (a 422)."""
-    request = {"assignee": "tyler", "approved_plan": PARTIAL["plan"]}
+    request = {"day": "2026-11-19", "approved_plan": PARTIAL["plan"]}
     body = LastRun(request, PARTIAL["plan"], PARTIAL["created"]).replay_request()
     assert body == {
-        "assignee": "tyler",
+        "day": "2026-11-19",
         "confirm": True,
         "replay": {"plan": PARTIAL["plan"], "created": PARTIAL["created"]},
     }
@@ -126,3 +130,25 @@ def test_titles_cannot_inject_markup() -> None:
     item = timeline.Item("booked", 9 * 60, 10 * 60, "[red]x[/red]")
     rendered = timeline.render(date(2026, 11, 19), "UTC", None, [item])
     assert "\\[red]x" in rendered
+
+
+def test_a_replay_leaves_out_a_user_name_saved_before_the_service_used_the_session() -> (
+    None
+):
+    request = {"assignee": "tyler", "day": "2026-11-19", "timezone": "UTC", "busy": []}
+    body = LastRun(request, PARTIAL["plan"], PARTIAL["created"]).replay_request()
+    assert body == {
+        "day": "2026-11-19",
+        "timezone": "UTC",
+        "busy": [],
+        "confirm": True,
+        "replay": {"plan": PARTIAL["plan"], "created": PARTIAL["created"]},
+    }
+
+
+def test_preferences_saved_with_an_assignee_still_load(tmp_path: Path) -> None:
+    store = LocalStateStore(tmp_path)
+    (tmp_path / "preferences.json").write_text(
+        json.dumps({"assignee": "tyler", "window_start": "08:30", "timezone": "UTC"})
+    )
+    assert store.load_preferences() == Preferences(window_start="08:30", timezone="UTC")

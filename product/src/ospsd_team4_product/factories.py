@@ -56,10 +56,13 @@ def _postgres(store: StateStore) -> PostgresStateStore:
 
 def build_auth_store(config: ProductConfig, store: StateStore) -> AuthStore:
     """The sign-in store: in the state database, sharing `store`'s connection
-    pool, or in memory for MEMORY_STORE_URL."""
+    pool, or in memory for MEMORY_STORE_URL, where `store` then asks it for
+    each plan owner's display name (Postgres joins `users` instead)."""
     if config.state_db_url == MEMORY_STORE_URL:
         fakes = importlib.import_module("ospsd_team4_product.fakes")
-        return cast(AuthStore, fakes.InMemoryAuthStore())
+        auth_store = fakes.InMemoryAuthStore()
+        store.display_names = auth_store.display_name  # type: ignore[attr-defined]
+        return cast(AuthStore, auth_store)
     return PostgresAuthStore(_postgres(store).pool)
 
 

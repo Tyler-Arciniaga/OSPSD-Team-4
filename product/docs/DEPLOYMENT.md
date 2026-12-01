@@ -328,3 +328,25 @@ or docs a faulty release created.
   (`ospsd-team4-product-state`; deleting it deletes every saved plan), the
   GitHub environments and variable, the HCP workspace, the Google OAuth
   client, the Dropbox app.
+
+## State database
+
+Release notes for #109 (identity from the session on every operation).
+This is a **breaking** change:
+
+- **Migration 6 discards all existing plans, remaining work and progress
+  log entries.** The four state tables (`approved_plans`, `plan_blocks`,
+  `remaining_work`, `progress_log`) were keyed by a client-supplied
+  `assignee` string, so no row can be attributed to a user. Startup drops
+  them and creates the `user_id`-keyed tables, once, under the advisory lock
+  (several instances starting together are safe). It cannot be undone:
+  rolling back the code does not bring the rows back, and the previous
+  release cannot run on the new tables. Take a database backup first if the
+  data matters, and tell users to book their days again.
+- `POST /v1/focus-day` and `POST /v1/progress` no longer accept `assignee`
+  (422), and every operation needs a signed-in session (401 otherwise).
+- Each write now holds one extra database connection for its duration (the
+  per-user write lock), in addition to the pool of 5.
+- The release smoke check signs in only if `SMOKE_ACCESS_TOKEN` is set (how a
+  live token is provisioned is #119's); without it only the signed-out and
+  readiness checks run.

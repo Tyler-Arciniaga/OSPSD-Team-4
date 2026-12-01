@@ -142,7 +142,7 @@ curl -s -X POST localhost:8000/v1/connections/trello -H "Authorization: Bearer $
 # {"authorize_url": "https://...", "expires_at": "..."}
 curl -s localhost:8000/v1/connections -H "Authorization: Bearer $TOKEN"
 
-BODY='{"assignee": "tyler", "day": "2026-11-19",
+BODY='{"day": "2026-11-19",
        "busy": [{"start": "2026-11-19T12:00:00-05:00", "end": "2026-11-19T13:00:00-05:00"}]}'
 
 # 1. Propose: returns {"status": "proposed", "plan": {...}} and books nothing.
@@ -171,9 +171,12 @@ example an issue was added to the tracker), the confirm returns 412
 `precondition_failed` on `plan`, books nothing, and carries the new plan to
 review and confirm instead. **A request without `"confirm": true` never
 books anything** (a breaking change in #90: before it, the first call
-booked the day). The assignee must be lowercase (`a-z`,
-`0-9`, `.`, `_`, `-`); anything else is rejected with 422 on the `validate`
-step. No folder is needed: the doc is at the root of each user's own
+booked the day). **There is no `assignee` field** (#109, a breaking
+change): the service takes the user from the session, so a body that still
+sends one is rejected with 422 on `assignee`, and every operation without a
+valid `Authorization` header returns 401 `unauthenticated`. A second
+confirm by the same user while one is running returns 409
+`request_in_progress`. No folder is needed: the doc is at the root of each user's own
 storage, so nobody creates one ([DESIGN.md, Provider
 connections](docs/DESIGN.md#provider-connections)).
 
@@ -193,7 +196,7 @@ With the in-memory providers and the approved plan from the previous
 example:
 
 ```sh
-PROGRESS='{"assignee": "tyler", "day": "2026-11-19",
+PROGRESS='{"day": "2026-11-19",
            "reports": [
              {"issue_id": "demo-1", "remaining_percent": 0},
              {"issue_id": "demo-3", "remaining_percent": 25}
@@ -217,7 +220,7 @@ and the issue is deleted from the tracker.
 
 Values from 1 to 99 record unfinished work. Issues omitted from the
 report remain unchanged. Reported issues must belong to the saved
-approved plan for the supplied assignee and day.
+approved plan for your own plan on the supplied day.
 
 A proposal performs no writes. Confirmation requires the returned
 actions unchanged; modified, reordered or removed actions are rejected
@@ -288,7 +291,7 @@ which the service now refuses.
 | `GET /readyz` | Readiness: configuration loaded; reports the deployed commit |
 | `POST /v1/focus-day` | The operation: propose a plan, then confirm it to book it; request, response and errors in [DESIGN.md](docs/DESIGN.md) and [ERRORS.md](docs/ERRORS.md) |
 | `POST /v1/progress` | Propose and confirm progress reports, complete issues and record remaining work; see [DESIGN.md](docs/DESIGN.md#report-progress) |
-| `GET /v1/issue-status` | Whether an issue is scheduled, how much is left, and whether its block passed with no report. Read-only; exactly one of `issue_id` and `title`, and an optional `day` ([DESIGN.md](docs/DESIGN.md#issue-status), [ERRORS.md](docs/ERRORS.md#get-v1issue-status)) |
+| `GET /v1/issue-status` | Whether an issue is scheduled, how much is left, and whether its block passed with no report. The issue is looked up in your own Trello list (one you cannot see is a 404, as if it did not exist), and `owner` is the plan owner's display name. Read-only; exactly one of `issue_id` and `title`, and an optional `day` ([DESIGN.md](docs/DESIGN.md#issue-status), [ERRORS.md](docs/ERRORS.md#get-v1issue-status)) |
 | `GET /auth/start` | Browser: begins "Continue with Google" through Clerk. Query: `redirect_uri=http://127.0.0.1:<port>/callback`, `state`, `code_challenge`, `code_challenge_method=S256` (the terminal's PKCE). Redirects to Clerk |
 | `GET /auth/callback` | Browser: Clerk's redirect back. Redirects to the terminal's `redirect_uri` with a one-time `code` (60 seconds) and its `state` |
 | `POST /auth/token` | `{code, code_verifier, redirect_uri}` → `{access_token, access_expires_in, refresh_token, refresh_expires_in, user: {id, display_name}}`. Access tokens (`fd_at_…`) last 1 hour |

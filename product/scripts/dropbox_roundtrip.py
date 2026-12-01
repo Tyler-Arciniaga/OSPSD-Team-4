@@ -2,8 +2,9 @@
 
 Checks the shared storage contract operations the product relies on, and
 answers the open question from the brief: does `create` make missing parent
-folders? The standup doc lives at /standups/<day>/<assignee>.md, so if it
-does not, the product must fall back to a flat path.
+folders? The standup doc lives at /standup-<day>.md, in the root of the
+user's own App Folder, so it needs no parent folder; this still records
+whether `create` makes them.
 
 Usage, from product/, with the Dropbox test account's credentials exported
 in the shell (never in a file in the repo):

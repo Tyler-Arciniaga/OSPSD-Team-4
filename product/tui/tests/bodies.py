@@ -160,7 +160,7 @@ INVALID_INPUT = failed(
     "invalid_input",
     "The request is invalid",
     details=[
-        {"field": "assignee", "message": "must be 1 to 64 of A-Z a-z 0-9 . _ -"},
+        {"field": "timezone", "message": "Unknown time zone"},
         {"field": "busy[0]", "message": "start is not before end"},
         {"field": "replay.created", "message": "names an issue with no block"},
     ],

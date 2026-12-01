@@ -163,14 +163,14 @@ def test_an_unknown_refresh_token_counts_against_the_ip(auth: Auth) -> None:
     assert any(key.startswith("ip:") for key, _ in rate_rows(auth))
 
 
-def _snapshot(auth: Auth) -> tuple[Any, ...]:
+def _snapshot(auth: Auth, user_id: uuid.UUID) -> tuple[Any, ...]:
     state = auth.client.app.state  # type: ignore[attr-defined]
     calendar = app_support.account("google_calendar", "tyler-google_calendar")
     storage = app_support.account("dropbox", "tyler-dropbox")
     return (
         dict(calendar.events),
         dict(storage.files),
-        state.store.get_plan("tyler", date(2026, 11, 18)),
+        state.store.get_plan(user_id, date(2026, 11, 18)),
     )
 
 
@@ -178,7 +178,8 @@ def test_over_the_write_limit_a_focus_day_changes_nothing(auth: Auth) -> None:
     # Proposals count too: booking the 17th (2) and proposing the 18th (3)
     # use up the limit, so confirming the 18th is over it.
     set_limit(auth, Scope.WRITE, 3)
-    headers = connected(auth).headers
+    tyler = connected(auth)
+    headers = tyler.headers
     other_day = REQUEST | {"day": "2026-11-17", "busy": []}
     proposal = auth.client.post("/v1/focus-day", json=other_day, headers=headers)
     first = auth.client.post(
@@ -190,18 +191,18 @@ def test_over_the_write_limit_a_focus_day_changes_nothing(auth: Auth) -> None:
     proposed = auth.client.post("/v1/focus-day", json=REQUEST, headers=headers)
     assert proposed.status_code == 200, proposed.text
     confirm = confirmed(REQUEST, proposed.json()["plan"])
-    before = _snapshot(auth)
+    before = _snapshot(auth, tyler.user_id)
 
     over = auth.client.post("/v1/focus-day", json=confirm, headers=headers)
 
     assert_rate_limited(over)
-    assert _snapshot(auth) == before
+    assert _snapshot(auth, tyler.user_id) == before
     assert before[2] is None  # the denied run's plan was never saved
     # Control: the same confirm succeeds in the next window.
     auth.clock.advance(minutes=1)
     ok = auth.client.post("/v1/focus-day", json=confirm, headers=headers)
     assert ok.status_code == 200, ok.text
-    assert _snapshot(auth) != before
+    assert _snapshot(auth, tyler.user_id) != before
 
 
 def test_connection_create_and_delete_count_against_the_write_limit(

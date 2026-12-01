@@ -85,6 +85,12 @@ class InMemoryAuthStore:
                 return User(id=row.id, display_name=row.display_name)
         return None
 
+    def display_name(self, user_id: uuid.UUID) -> str:
+        """The user's display name, for the in-memory state store."""
+        with self._lock:
+            user = self._user(user_id)
+        return "" if user is None else user.display_name
+
     def create_auth_request(self, request: AuthRequest, now: datetime) -> None:
         with self._lock:
             for key in [k for k, r in self._requests.items() if r.expires_at <= now]:

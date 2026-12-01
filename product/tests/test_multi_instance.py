@@ -11,8 +11,8 @@ to that database directly, and both instances use them: a session or a
 connection made through one instance works on every other. The connectors
 are tests/stateless_connectors.py, whose tokens any process accepts.
 
-Until the read endpoints exist (#86, #87), the plan an instance saved is
-read through a third, independent store, standing in for instance B's.
+The plan an instance saved is also read through a third, independent store,
+standing in for instance B's.
 """
 
 import os
@@ -20,6 +20,7 @@ import socket
 import subprocess
 import sys
 import time
+import uuid
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -54,15 +55,21 @@ def free_port() -> int:
         return port
 
 
+@dataclass(frozen=True)
+class Person:
+    user_id: uuid.UUID
+    headers: dict[str, str]
+
+
 @dataclass
 class Instance:
     process: subprocess.Popen[bytes]
     client: httpx.Client
 
-    def focus_day(self, body: dict[str, Any], user: dict[str, str]) -> Any:
-        return self.client.post("/v1/focus-day", json=body, headers=user)
+    def focus_day(self, body: dict[str, Any], user: Person) -> Any:
+        return self.client.post("/v1/focus-day", json=body, headers=user.headers)
 
-    def book(self, body: dict[str, Any], user: dict[str, str]) -> Any:
+    def book(self, body: dict[str, Any], user: Person) -> Any:
         """Propose, then confirm the proposed plan unchanged."""
         plan = self.focus_day(body, user).json()["plan"]
         return self.focus_day(confirmed(body, plan), user)
@@ -134,9 +141,9 @@ class _App:
         )
 
 
-def user(shared: PostgresStateStore, name: str) -> dict[str, str]:
+def user(shared: PostgresStateStore, name: str) -> Person:
     """Sign `name` in and connect all three providers, through the database
-    both instances share; returns the request headers."""
+    both instances share."""
     app = _App(shared)
     signed_in = sign_in(app, sub=f"user_{name}", name=name)
     repository = PostgresConnectionRepository(shared.pool, parse_keys(TEST_KEYS))
@@ -148,7 +155,7 @@ def user(shared: PostgresStateStore, name: str) -> dict[str, str]:
             provider,
             stateless_connectors.tokens_for(f"{name}-{provider}"),
         )
-    return signed_in.headers
+    return Person(signed_in.user_id, signed_in.headers)
 
 
 def test_a_plan_saved_through_one_instance_is_visible_to_another(
@@ -157,16 +164,17 @@ def test_a_plan_saved_through_one_instance_is_visible_to_another(
     a, b = instances
     alice, bob = user(shared, "alice"), user(shared, "bob")
 
-    body_a = a.book(REQUEST | {"assignee": "alice"}, alice).json()
-    body_b = b.book(REQUEST | {"assignee": "bob"}, bob).json()
+    body_a = a.book(REQUEST, alice).json()
+    body_b = b.book(REQUEST, bob).json()
 
     assert body_a["status"] == body_b["status"] == "ok"
-    for assignee, body in (("alice", body_a), ("bob", body_b)):
-        plan = shared.get_plan(assignee, DAY)
+    for person, body in ((alice, body_a), (bob, body_b)):
+        plan = shared.get_plan(person.user_id, DAY)
         assert plan is not None
         assert [block.event_id for block in plan] == list(body["created"].values())
     matches = shared.find_plans_with_issue("demo-1")
-    assert {match.assignee for match in matches} == {"alice", "bob"}
+    assert {match.user_id for match in matches} == {alice.user_id, bob.user_id}
+    assert {match.display_name for match in matches} == {"alice", "bob"}
 
 
 def test_concurrent_saves_through_both_instances_leave_one_whole_plan(
@@ -175,6 +183,8 @@ def test_concurrent_saves_through_both_instances_leave_one_whole_plan(
     a, b = instances
     # A repeated run for the same day must be a replay (check_doc, F5), so
     # the concurrent saves are replays of one run, through both instances.
+    # One user runs one write at a time (across instances): each replay
+    # either runs whole or is refused with `request_in_progress`.
     tyler = user(shared, "tyler")
     first = a.book(REQUEST, tyler).json()
     replay = replay_of(first)
@@ -184,12 +194,16 @@ def test_concurrent_saves_through_both_instances_leave_one_whole_plan(
             pool.map(lambda i: (a, b)[i % 2].focus_day(replay, tyler), range(10))
         )
 
-    assert [response.status_code for response in responses] == [200] * 10
-    plan = shared.get_plan("tyler", DAY)
+    refused = [r for r in responses if r.status_code == 409]
+    assert all(r.json()["error"]["code"] == "request_in_progress" for r in refused)
+    done = [r for r in responses if r.status_code == 200]
+    assert done
+    assert len(done) + len(refused) == 10
+    plan = shared.get_plan(tyler.user_id, DAY)
     assert plan is not None
     assert [block.issue_id for block in plan] == ["demo-1", "demo-2", "demo-3"]
     # Every block comes from the same response: one writer won, whole.
-    winners = [r.json()["created"] for r in responses]
+    winners = [r.json()["created"] for r in done]
     assert {block.issue_id: block.event_id for block in plan} in winners
 
 
@@ -199,11 +213,11 @@ def test_issue_status_on_one_instance_answers_from_a_plan_saved_on_another(
     a, b = instances
 
     alice = user(shared, "alice")
-    saved = a.book(REQUEST | {"assignee": "alice"}, alice).json()
+    saved = a.book(REQUEST, alice).json()
     response = b.client.get(
         "/v1/issue-status",
         params={"issue_id": "demo-1", "day": "2026-11-18"},
-        headers=alice,
+        headers=alice.headers,
     )
 
     assert response.status_code == 200
@@ -227,6 +241,6 @@ def test_a_plan_proposed_on_one_instance_can_be_confirmed_on_another(
     assert proposal["status"] == "proposed"
     assert body["status"] == "ok"
     assert body["plan"] == proposal["plan"]
-    plan = shared.get_plan("tyler", DAY)
+    plan = shared.get_plan(tyler.user_id, DAY)
     assert plan is not None
     assert [block.event_id for block in plan] == list(body["created"].values())

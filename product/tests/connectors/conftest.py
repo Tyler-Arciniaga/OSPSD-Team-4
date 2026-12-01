@@ -181,7 +181,7 @@ class Http:
         assert response.status_code == 200, response.text
 
     def focus_day(self, name: str, **body: Any) -> Any:
-        request = {"assignee": name, "day": "2026-12-01"} | body
+        request = {"day": "2026-12-01"} | body
         return self.client.post(
             "/v1/focus-day", json=request, headers=self.headers(name)
         )
