@@ -19,7 +19,12 @@ from collections.abc import Mapping, Sequence
 
 import httpx
 
-from focus_day_tui.app import DEFAULT_API_URL, DEFAULT_TIMEOUT, FocusDayApp
+from focus_day_tui.app import (
+    DEFAULT_AGENT_URL,
+    DEFAULT_API_URL,
+    DEFAULT_TIMEOUT,
+    FocusDayApp,
+)
 from focus_day_tui.client import ApiClient
 from focus_day_tui.credentials import (
     InsecureCredentialFile,
@@ -61,6 +66,12 @@ def parse_args(
         type=_url,
         default=None,
         help=f"the product API (env {API_URL_ENV}, default {DEFAULT_API_URL})",
+    )
+    parser.add_argument(
+        "--agent-url",
+        type=_url,
+        default=environ.get("FOCUS_DAY_AGENT_URL") or DEFAULT_AGENT_URL,
+        help=f"the agent service (env FOCUS_DAY_AGENT_URL, default {DEFAULT_AGENT_URL})",
     )
     parser.add_argument(
         "--timeout",
@@ -123,6 +134,7 @@ def main(
             return
         app = FocusDayApp(
             api_url=args.api_url,
+            agent_url=args.agent_url,
             timeout=args.timeout,
             state_dir=default_state_dir(),
             transport=transport,

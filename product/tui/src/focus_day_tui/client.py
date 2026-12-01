@@ -719,3 +719,26 @@ class ApiClient:
         if isinstance(sent, RequestFailure):
             return sent
         return parse_issue_status(*sent)
+
+    async def ask_agent(
+        self,
+        question: str,
+        *,
+        agent_base_url: str,
+    ) -> str | RequestFailure:
+        """Send a signed question to the configured agent and return its answer."""
+        url = f"{agent_base_url.rstrip('/')}/v1/agent/messages"
+        sent = await self._send("POST", url, {"question": question})
+        if isinstance(sent, RequestFailure):
+            return sent
+
+        status, body, trace_id = sent
+        if status != 200:
+            return RequestFailure("error", status, trace_id=trace_id)
+
+        if isinstance(body, dict):
+            answer = body.get("answer")
+            if isinstance(answer, str):
+                return answer
+
+        return RequestFailure("unexpected", status, trace_id=trace_id)

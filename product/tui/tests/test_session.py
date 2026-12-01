@@ -74,6 +74,21 @@ def sign_in_message(app: FocusDayApp) -> str:
 # Bearer and refresh
 
 
+async def test_agent_question_uses_agent_url_and_session_token(api: FakeApi) -> None:
+    question = "When is demo-1 scheduled?"
+    api.reply(200, {"answer": "Alice is scheduled for 9 AM."})
+    client = ApiClient(API_URL, 5, api.transport, credentials=MemoryStore(signed_in()))
+
+    answer = await client.ask_agent(question, agent_base_url="http://agent.test")
+
+    assert answer == "Alice is scheduled for 9 AM."
+    [request] = api.requests
+    assert request.method == "POST"
+    assert str(request.url) == "http://agent.test/v1/agent/messages"
+    assert bearer(request) == STORED
+    assert json.loads(request.content) == {"question": question}
+
+
 async def test_every_request_sends_the_bearer_token_but_readyz(
     api: FakeApi,
 ) -> None:

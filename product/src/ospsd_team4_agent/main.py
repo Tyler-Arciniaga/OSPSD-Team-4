@@ -3,7 +3,7 @@
 import os
 
 import httpx
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from ospsd_team4_agent.service import run_agent
@@ -20,7 +20,7 @@ class AgentResponse(BaseModel):
 
 
 @app.post("/v1/agent/messages")
-async def send_message(body: AgentRequest) -> AgentResponse:
+async def send_message(body: AgentRequest, request: Request) -> AgentResponse:
     api_key = os.getenv("GEMINI_API_KEY")
     model = os.getenv("GEMINI_MODEL")
     product_url = os.getenv("PRODUCT_API_URL")
@@ -29,10 +29,13 @@ async def send_message(body: AgentRequest) -> AgentResponse:
             status_code=503, detail="Agent configuration is incomplete."
         )
 
+    authorization = request.headers.get("Authorization")
+    product_headers = {"Authorization": authorization} if authorization else {}
+
     try:
         async with (
             httpx.AsyncClient() as gemini,
-            httpx.AsyncClient(base_url=product_url) as product,
+            httpx.AsyncClient(base_url=product_url, headers=product_headers) as product,
         ):
             answer = await run_agent(
                 body.question,
