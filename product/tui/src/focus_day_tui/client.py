@@ -25,6 +25,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal
+from uuid import UUID
 
 import httpx
 
@@ -78,6 +79,7 @@ class Plan:
 
 @dataclass(frozen=True)
 class AgentProposal:
+    approval_id: UUID | None
     assignee: str
     day: str
     plan: Plan
@@ -756,13 +758,39 @@ class ApiClient:
                 return AgentReply(answer)
 
             proposal = _dict(data["proposal"])
+            raw_id = proposal.get("approval_id")
             return AgentReply(
                 answer,
                 AgentProposal(
+                    approval_id=UUID(_str(raw_id)) if raw_id is not None else None,
                     assignee=_str(proposal.get("assignee")),
                     day=_str(proposal.get("day")),
                     plan=parse_plan(proposal.get("plan")),
                 ),
             )
-        except _Unexpected:
+        except _Unexpected, ValueError:
             return RequestFailure("unexpected", status, trace_id=trace_id)
+
+    async def confirm_agent_focus_day(
+        self, proposal: AgentProposal, *, agent_base_url: str
+    ) -> str | RequestFailure:
+        """Submit the reviewed proposal through the signed agent client."""
+        if proposal.approval_id is None:
+            return RequestFailure("unexpected")
+
+        url = f"{agent_base_url.rstrip('/')}/v1/agent/approvals/{proposal.approval_id}/confirm"
+        body = {
+            "assignee": proposal.assignee,
+            "day": proposal.day,
+            "approved_plan": proposal.plan.raw,
+        }
+        sent = await self._send("POST", url, body, prompt=False)
+        if isinstance(sent, RequestFailure):
+            return sent
+
+        status, payload, trace_id = sent
+        if status != 200:
+            return RequestFailure("error", status, trace_id=trace_id)
+        if isinstance(payload, dict) and isinstance(payload.get("answer"), str):
+            return str(payload["answer"])
+        return RequestFailure("unexpected", status, trace_id=trace_id)

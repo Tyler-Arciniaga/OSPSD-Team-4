@@ -111,3 +111,69 @@ async def test_agent_screen_shows_exact_focus_day_preview(
         assert "09:00" in visible_text
         assert "10:30" in visible_text
         assert api.posts == []
+
+
+async def test_approve_submits_the_exact_focus_day_proposal_once(
+    make_app: Callable[..., FocusDayApp],
+    api: FakeApi,
+) -> None:
+    approval_id = "1a59c168-9814-4391-83c3-6405793bb245"
+    agent_url = "http://agent.test"
+    confirm_path = f"/v1/agent/approvals/{approval_id}/confirm"
+    plan = {
+        "blocks": [
+            {
+                "issue_id": "demo-1",
+                "title": "Draft the design doc",
+                "start": "2026-12-01T09:00:00-05:00",
+                "end": "2026-12-01T10:30:00-05:00",
+            }
+        ],
+        "unscheduled": [],
+    }
+    api.reply(
+        200,
+        {
+            "answer": "Here is your proposed focus day.",
+            "proposal": {
+                "approval_id": approval_id,
+                "assignee": "alice",
+                "day": "2026-12-01",
+                "plan": plan,
+            },
+        },
+    )
+    api.reply(200, {"answer": "Your focus day is booked."})
+    app = make_app(agent_url=agent_url)
+
+    async with app.run_test(size=(120, 40)) as pilot:
+        await settle(pilot)
+        await pilot.press("escape", "a")
+        await settle(pilot)
+
+        field = app.screen.query_one("#agent-question", Input)
+        field.value = "Propose a focus day for Alice on December 1."
+        await pilot.press("enter")
+        await settle(pilot)
+
+        # Reviewing the proposal has only sent the original question.
+        assert [r.url.path for r in api.requests if r.method == "POST"] == [
+            "/v1/agent/messages"
+        ]
+
+        await pilot.click("#agent-approve")
+        await settle(pilot)
+
+        posts = [r for r in api.requests if r.method == "POST"]
+        assert [r.url.path for r in posts] == ["/v1/agent/messages", confirm_path]
+        confirmation = posts[1]
+        assert str(confirmation.url) == f"{agent_url}{confirm_path}"
+        assert (
+            confirmation.headers["Authorization"]
+            == f"Bearer {signed_in().access_token}"
+        )
+        assert json.loads(confirmation.content) == {
+            "assignee": "alice",
+            "day": "2026-12-01",
+            "approved_plan": plan,
+        }
