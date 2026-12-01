@@ -161,7 +161,7 @@ Ranked by the damage a wrong assumption would cause.
 | Question | Owner | Date |
 | :---- | :---- | :---- |
 | If someone deletes a card in the tracker themselves, does it count as done or cancelled? | Chan | Nov 22 |
-| Determine what specific Agent provider to use and with what tier. | Turki | Nov 23 |
+| **Resolved.** Google Gemini Developer API free tier, `gemini-3.5-flash-lite`. See the [agent model decision](AGENT.md). | Turki | Nov 23 |
 | What format should weekly availability take: recurring hours plus meetings? | Turki | Nov 22 |
 | Which Dropbox account and folder hold the standup docs? | Vanchi | Nov 23 |
 | What numeric targets do we set for the four metrics? | Tyler | Nov 22 |
