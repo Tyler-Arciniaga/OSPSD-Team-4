@@ -39,10 +39,20 @@ Rate limits (documented): 100 requests per 10 seconds per token and 300 per
 10 seconds per key. A 429 (`API_TOKEN_LIMIT_EXCEEDED`) is a retryable
 `provider_error`. Listing boards costs one request plus one per board.
 
+## Writes need `write:board:trello`
+
+The progress step deletes cards the user marks done. Live, with a token
+granted only `read:board:trello offline_access`, `DELETE /1/cards/{id}`
+answered **403**. `SCOPES` now also requests `write:board:trello`, and the
+OAuth 2.0 tab must tick **Write boards**
+([DESIGN.md, Trello OAuth 2.0 limitations](../DESIGN.md#trello-oauth-20-limitations)).
+The `(f)` row above records the scopes granted during the check, before this
+change.
+
 ## Not checked live
 
-- Whether Trello refuses the product's writes (deleting completed cards) with
-  only `read:board:trello` ([DESIGN.md, Trello OAuth 2.0 limitations](../DESIGN.md#trello-oauth-20-limitations)).
+- A delete with a token that has `write:board:trello` (the fake Trello
+  allows it; the live 403 above was the read-only case).
 - The length of the refresh-token reuse window: somewhere between a few
   minutes and the next day.
 - The whole flow through the running service (`POST /v1/connections/trello`,

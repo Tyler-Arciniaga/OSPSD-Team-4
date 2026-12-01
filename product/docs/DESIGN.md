@@ -742,8 +742,8 @@ Error mappings and response bodies:
     refreshing an expired access token first (Dropbox's last about four
     hours), without saving it.
   - **Trello** (`connectors/trello.py`, #112): OAuth 2.0 (3LO) with PKCE
-    S256, `prompt=consent` and exactly `read:board:trello offline_access`
-    (the unconfirmed details are in
+    S256, `prompt=consent` and exactly `read:board:trello write:board:trello
+    offline_access` (the live check is in
     [evidence/trello-oauth.md](evidence/trello-oauth.md) and the
     [limitations below](#trello-oauth-20-limitations)). The account is read
     from `GET /1/members/me`; the label is `@username`. Refresh tokens
@@ -1162,7 +1162,7 @@ is a place where Trello's behaviour is new or undocumented.
 | `state` handling is undocumented | A callback could be forgeable if Trello dropped `state` | The service requires its own random, single-use, 10-minute `state` bound to the session, and PKCE S256, whatever Trello does |
 | Revocation (`DELETE /1/tokens/{token}`) does not work for 3LO tokens: the live check got a 400 and the token kept working | A disconnected grant stays valid at Trello until the user removes it | The connection and its tokens are deleted first; a failed revoke tells the user to remove the app under Applications at `trello.com/u/<username>/account` |
 | Refresh tokens rotate and last 90 days. Live, a used one was still accepted minutes later and refused the next day with 403 `unauthorized_client`; the documentation says a reuse "can be flagged as a breach" | Two requests refreshing with the same token could get the account flagged or lose the new token | One refresh per connection at a time under the shared row lock, the rotated token saved in the same transaction; a timeout or 5xx changes nothing, so the old token is retried; a rejected one (400, 401 or 403) marks the connection `reconnect_required` and deletes the tokens |
-| Scope is `read:board:trello` only | The product's writes (deleting completed cards) may be refused by Trello | A 403 is reported as `access_denied` without marking the connection; to be confirmed live |
+| Scope includes `write:board:trello` | The service may change any board the user can see, not only the chosen list | Needed: live, a card delete with only `read:board:trello` was a 403. The service writes only by deleting cards the user's own approved progress report marks done, on the chosen list; a 403 is reported as `access_denied` without marking the connection |
 | Power-Up clients may only be authorized by members of the Power-Up's workspace (Trello's client configuration page) | A user outside that workspace cannot connect | Documented in [DEPLOYMENT.md](DEPLOYMENT.md#4-trello-the-oauth-20-client); the demo uses members of the owning workspace |
 | A user chooses the list | A forged `list_id` could read another user's list | `PUT /v1/connections/trello/settings` accepts only a list in the caller's own `/lists` result (404 otherwise) and every read uses the caller's token, so Trello itself refuses a list the caller cannot see |
 | Trello error bodies are provider text | Could leak into a response or log | They are never copied: only the status code is kept, and a scanning test checks every response and log |

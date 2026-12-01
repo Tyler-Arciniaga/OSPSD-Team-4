@@ -37,7 +37,7 @@ from tests.connections.api import START
 
 ACCESS_LIFETIME = timedelta(hours=1)
 REDIRECT_URI = "https://focus-day.example/v1/connections/trello/callback"
-SCOPES = frozenset({"read:board:trello", "offline_access"})
+SCOPES = frozenset({"read:board:trello", "write:board:trello", "offline_access"})
 # In the body of every refusal the fake sends.
 MARKER = "TRELLO-RESPONSE-TEXT-do-not-leak"
 
@@ -353,6 +353,9 @@ class FakeTrello:
                     return self._refused(404)
                 return httpx.Response(200, json={"id": list_id})
             case ("DELETE", "card", ["cards", card_id]):
+                if "write:board:trello" not in grant.scopes:
+                    # Live: a card delete with only read:board:trello is a 403.
+                    return self._refused(403)
                 for board in self.boards.values():
                     if account not in board.members:
                         continue

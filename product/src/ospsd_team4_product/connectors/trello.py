@@ -10,10 +10,10 @@ client's identity (Power-Up admin, "OAuth 2.0" tab), not one user's
 credentials, and the redirect URI is
 `<PUBLIC_BASE_URL>/v1/connections/trello/callback`.
 
-Only `read:board:trello` and `offline_access` are requested. Several details
-are undocumented or unconfirmed against the live service; each is one named
-constant below, and docs/evidence/trello-oauth.md lists them with the live
-check still to do.
+`read:board:trello`, `write:board:trello` (deleting a completed card needs
+it) and `offline_access` are requested. Several details are undocumented;
+each is one named constant below, and docs/evidence/trello-oauth.md records
+what the live check found.
 
 Select it with
 `TRELLO_CONNECTOR=ospsd_team4_product.connectors.trello:TrelloConnector`.
@@ -72,9 +72,10 @@ REVOKE_URL = "https://trello.com/my/account"
 REVOKE_URL_FOR_USER = "https://trello.com/u/{username}/account"
 CALLBACK_PATH = "/v1/connections/trello/callback"
 
-# Spike (f): `read:member:trello` is not requested; whether `members/me`
-# needs it is a live check.
-SCOPES = ("read:board:trello", "offline_access")
+# Spike (f): `members/me` works without `read:member:trello`, so it is not
+# requested. Live, deleting a card with only `read:board:trello` was a 403:
+# the progress step's deletes need `write:board:trello`.
+SCOPES = ("read:board:trello", "write:board:trello", "offline_access")
 
 _OAUTH_ERROR = re.compile(r"[a-z_]{1,64}")
 _OK = httpx.codes.OK

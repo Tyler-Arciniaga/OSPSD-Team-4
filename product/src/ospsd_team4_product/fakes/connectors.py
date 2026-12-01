@@ -56,7 +56,7 @@ from ospsd_team4_product.fakes.tracker import InMemoryIssueProvider
 ACCESS_LIFETIME = timedelta(hours=1)
 
 # Each provider's least-privilege scopes (#106, decision 9).
-TRELLO_SCOPES = frozenset({"read:board:trello", "offline_access"})
+TRELLO_SCOPES = frozenset({"read:board:trello", "write:board:trello", "offline_access"})
 GOOGLE_CALENDAR_SCOPES = frozenset({"https://www.googleapis.com/auth/calendar.events"})
 DROPBOX_SCOPES = frozenset({"files.content.read", "files.content.write"})
 

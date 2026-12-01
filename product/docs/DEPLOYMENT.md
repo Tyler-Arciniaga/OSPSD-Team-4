@@ -181,8 +181,9 @@ Nothing here is confirmed live yet: see
       For local runs also add
       `http://127.0.0.1:8000/v1/connections/trello/callback`: Trello
       accepts it (live check (d)), so no tunnel is needed.
-- [ ] **Scopes**: tick only **Read boards** (`read:board:trello`), then
-      **Save**. `offline_access` is not in the table: the service requests
+- [ ] **Scopes**: tick only **Read boards** (`read:board:trello`) and
+      **Write boards** (`write:board:trello`, for deleting completed cards),
+      then **Save**. `offline_access` is not in the table: the service requests
       it in the authorize URL. `read:member:trello` is not needed (live
       check (f)).
 - [ ] Put the **client ID** and **client secret** in the environment group

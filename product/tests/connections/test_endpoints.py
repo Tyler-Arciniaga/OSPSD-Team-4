@@ -72,7 +72,11 @@ def test_connect_stores_an_active_connection_and_reports_it(alice: Api) -> None:
     assert set(trello) == STATUS_FIELDS
     assert trello["status"] == "connected"
     assert trello["account_label"] == "alice-trello@trello.fake.test"
-    assert trello["scopes"] == ["offline_access", "read:board:trello"]
+    assert trello["scopes"] == [
+        "offline_access",
+        "read:board:trello",
+        "write:board:trello",
+    ]
     assert trello["connected_at"] is not None
     assert connections["dropbox"] == {
         "provider": "dropbox",

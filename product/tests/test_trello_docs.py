@@ -33,6 +33,7 @@ def test_k1_the_evidence_file_answers_every_spike_question_with_the_date() -> No
         "TRELLO_CLIENT_ID",
         "TRELLO_CLIENT_SECRET",
         "read:board:trello",
+        "write:board:trello",
         "offline_access",
     ],
 )

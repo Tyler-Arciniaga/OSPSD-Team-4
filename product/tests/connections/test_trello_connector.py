@@ -187,7 +187,7 @@ def test_c1_the_authorize_url_has_exactly_two_scopes_pkce_and_consent(
     query = parse_qs(parts.query, keep_blank_values=True)
     assert {key: value[0] for key, value in query.items()} == {
         "client_id": world.client_id,
-        "scope": "read:board:trello offline_access",
+        "scope": "read:board:trello write:board:trello offline_access",
         "redirect_uri": REDIRECT_URI,
         "state": "the-state",
         "response_type": "code",
@@ -225,7 +225,11 @@ def test_c2_the_exchange_sends_the_code_verifier(world: FakeTrello) -> None:
     assert sent["code_verifier"] == verifier
     assert sent["grant_type"] == "authorization_code"
     assert sent["redirect_uri"] == REDIRECT_URI
-    assert tokens.scopes == {"read:board:trello", "offline_access"}
+    assert tokens.scopes == {
+        "read:board:trello",
+        "write:board:trello",
+        "offline_access",
+    }
     other, _ = world.approve(url, "alice")
     with pytest.raises(AuthorizationFailed) as raised:
         world.connector.exchange(other, "not-the-verifier")
@@ -260,7 +264,11 @@ def test_c3_the_account_id_and_label_come_from_members_me(
     assert record is not None and record.status == "active"
     assert record.external_account_id == "alice"
     assert record.account_label == "@user-alice"
-    assert record.scopes == {"read:board:trello", "offline_access"}
+    assert record.scopes == {
+        "read:board:trello",
+        "write:board:trello",
+        "offline_access",
+    }
     assert record.settings == {}
     me = world.calls_of("me")
     assert me and me[0].path == "/1/members/me"
@@ -427,7 +435,11 @@ def test_x10_every_url_is_one_named_constant() -> None:
         trello_module.API_BASE,
     }
     assert all(url.startswith("https://") for url in constants)
-    assert trello_module.SCOPES == ("read:board:trello", "offline_access")
+    assert trello_module.SCOPES == (
+        "read:board:trello",
+        "write:board:trello",
+        "offline_access",
+    )
 
 
 # C4, C5, X7: refresh
@@ -1191,6 +1203,29 @@ def test_x1_the_connector_does_not_turn_a_403_into_a_reconnect(
     world.fail_api["cards"] = 401
     with pytest.raises(ReconnectRequired):
         tracker.list_issues(limit=5)
+
+
+def test_deleting_a_card_needs_the_write_scope(world: FakeTrello) -> None:
+    """Live: a card delete with only `read:board:trello` was a 403, so the
+    connector asks for `write:board:trello` too."""
+    verifier = "a-pkce-verifier-0123456789-0123456789-0123456789"
+    url = world.connector.authorize_url("a-state-value", s256(verifier))
+    code, _ = world.approve(
+        url, "alice", scopes=frozenset({"read:board:trello", "offline_access"})
+    )
+    read_only = world.connector.build(
+        world.connector.exchange(code, verifier), {"list_id": "list-a1"}
+    )
+    card = read_only.list_issues(limit=5)[0]
+
+    with pytest.raises(Exception) as raised:
+        read_only.delete_issue(card.id)
+    assert not isinstance(raised.value, ReconnectRequired)
+    assert getattr(raised.value, "cause", None) == "provider_status=403"
+
+    full = world.connector.build(exchange(world), {"list_id": "list-a1"})
+    full.delete_issue(card.id)
+    assert card.id not in {issue.id for issue in full.list_issues(limit=5)}
 
 
 def test_a_missing_list_is_settings_required_before_any_call(
