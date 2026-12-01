@@ -302,28 +302,6 @@ CREATE INDEX pending_approvals_user_id ON pending_approvals (user_id);
 CREATE INDEX pending_approvals_session_id ON pending_approvals (session_id);
 """
 
-# 7. Approvals bound to a user and a session (#116): a proposal's `approval_id`,
-# single use, expiring after 30 minutes. `request_hash` is the SHA-256 of the
-# canonical request and proposed plan; `connection_ids` the connection rows the
-# proposal was made with. Sessions are revoked, not deleted, so signing out
-# deletes the rows explicitly (auth/store.py); the cascade covers a session
-# deleted later.
-_PENDING_APPROVALS = """
-CREATE TABLE pending_approvals (
-    id uuid PRIMARY KEY,
-    user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    session_id uuid NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-    kind text NOT NULL CHECK (kind IN ('focus_day', 'progress')),
-    request_hash bytea NOT NULL,
-    connection_ids jsonb NOT NULL,
-    created_at timestamptz NOT NULL,
-    expires_at timestamptz NOT NULL
-);
-
-CREATE INDEX pending_approvals_user_id ON pending_approvals (user_id);
-CREATE INDEX pending_approvals_session_id ON pending_approvals (session_id);
-"""
-
 # Migration N is MIGRATIONS[N - 1]. Append only.
 MIGRATIONS: tuple[LiteralString, ...] = (
     _STATE_TABLES,
