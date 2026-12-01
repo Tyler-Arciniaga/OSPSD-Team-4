@@ -111,6 +111,7 @@ async def test_agent_screen_shows_exact_focus_day_preview(
         assert "09:00" in visible_text
         assert "10:30" in visible_text
         assert api.posts == []
+        assert not app.screen.query_one("#agent-approve").display
 
 
 async def test_approve_submits_the_exact_focus_day_proposal_once(

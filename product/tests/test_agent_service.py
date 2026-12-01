@@ -164,7 +164,14 @@ def test_preview_tool_routes(
     assert asyncio.run(run()) == {"status": "proposed"}
 
 
-def test_agent_returns_exact_focus_day_proposal_for_review() -> None:
+@pytest.mark.parametrize(
+    "approval_id",
+    [None, "1a59c168-9814-4391-83c3-6405793bb245"],
+    ids=["without-approval-id", "with-approval-id"],
+)
+def test_agent_returns_exact_focus_day_proposal_for_review(
+    approval_id: str | None,
+) -> None:
     question = "Propose a focus day for Alice on December 1."
     answer = "I found one focus block for Alice."
     args = {"assignee": "alice", "day": "2026-12-01"}
@@ -201,7 +208,11 @@ def test_agent_returns_exact_focus_day_proposal_for_review() -> None:
         assert body["assignee"] == args["assignee"]
         assert body["day"] == args["day"]
         assert body["confirm"] is False
-        return httpx.Response(200, json={"status": "proposed", "plan": plan})
+
+        preview: dict[str, object] = {"status": "proposed", "plan": plan}
+        if approval_id is not None:
+            preview["approval_id"] = approval_id
+        return httpx.Response(200, json=preview)
 
     async def run() -> AgentResult:
         async with (
@@ -223,4 +234,8 @@ def test_agent_returns_exact_focus_day_proposal_for_review() -> None:
     assert len(requests) == 1
     assert result.answer == answer
     assert result.proposal is not None
-    assert result.proposal.model_dump(mode="json") == {**args, "plan": plan}
+
+    expected: dict[str, object] = {**args, "plan": plan}
+    if approval_id is not None:
+        expected["approval_id"] = approval_id
+    assert result.proposal.model_dump(mode="json", exclude_none=True) == expected

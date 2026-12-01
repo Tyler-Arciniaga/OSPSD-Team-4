@@ -1,6 +1,7 @@
 """Run the tools requested by Gemini."""
 
 from datetime import date
+from uuid import UUID
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -30,6 +31,7 @@ class FocusDayProposal(FocusDayArgs):
     """The exact Focus Day plan returned for this assignee and day."""
 
     plan: PlanModel
+    approval_id: UUID | None = None
 
 
 class AgentResult(BaseModel):
@@ -148,10 +150,13 @@ async def run_agent(
                     proposal = None
                     if result.get("status") == "proposed":
                         args = FocusDayArgs.model_validate(call.get("args"))
-                        proposal = FocusDayProposal(
-                            assignee=args.assignee,
-                            day=args.day,
-                            plan=PlanModel.model_validate(result.get("plan")),
+                        proposal = FocusDayProposal.model_validate(
+                            {
+                                "assignee": args.assignee,
+                                "day": args.day,
+                                "plan": result.get("plan"),
+                                "approval_id": result.get("approval_id"),
+                            }
                         )
                 response = {"name": name, "response": result}
                 if "id" in call:
