@@ -5,10 +5,11 @@ from typing import Literal
 
 from textual.markup import escape
 
-Tab = Literal["focus_day", "status"]
+Tab = Literal["focus_day", "status", "agent"]
 TABS: tuple[tuple[Tab, str, str], ...] = (
     ("focus_day", "f", "Focus day"),
     ("status", "s", "Status"),
+    ("agent", "a", "Agent"),
 )
 
 

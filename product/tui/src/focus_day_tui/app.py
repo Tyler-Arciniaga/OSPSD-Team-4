@@ -1,4 +1,4 @@
-"""The Textual app: the Focus day screen, and the Status screen next to it.
+"""The Textual app for Focus day, Status and Agent.
 
 Submit asks the service to propose a plan, which books nothing; `b` books
 that exact plan by confirming it (`confirm` and `approved_plan`, #90).
@@ -8,9 +8,8 @@ Every HTTP call runs in a Textual worker, so the screen stays responsive
 the form into the API's request shape and shows what comes back; it never
 decides what to plan, book or retry.
 
-Status (`status_screen.py`) is an installed screen pushed over Focus day, so
-switching back keeps the form as it was. Progress is added when its
-endpoint lands.
+Status and Agent are installed screens. Opening either keeps the Focus day
+form available underneath.
 
 Sign-in (#108): with no credential, the sign-in screen (`signin_screen.py`)
 is pushed over Focus day at start. When the session ends mid-run, the
@@ -46,6 +45,7 @@ from textual.screen import Screen
 from textual.widgets import Button, Footer, Input, Label, LoadingIndicator, Static
 
 from focus_day_tui import timeline
+from focus_day_tui.agent_screen import AgentScreen
 from focus_day_tui.client import (
     ApiClient,
     FocusDayResult,
@@ -83,8 +83,10 @@ from focus_day_tui.tabs import tab_line
 from focus_day_tui.zones import system_timezone
 
 DEFAULT_API_URL = "http://localhost:8000"
+DEFAULT_AGENT_URL = "http://localhost:8003"
 DEFAULT_TIMEOUT = 60.0
 STATUS_SCREEN = "status"
+AGENT_SCREEN = "agent"
 
 WAITING_PROPOSE = "Planning your focus blocks…"
 WAITING_BOOK = "Booking your focus blocks…"
@@ -596,6 +598,8 @@ class FocusDayApp(App[None]):
     BINDINGS: ClassVar[list[BindingType]] = [
         Binding("f", "focus_day", "Focus day"),
         Binding("s", "status", "Status"),
+        Binding("a", "agent", "Agent"),
+        Binding("escape", "leave_agent_field", show=False),
         Binding("q", "quit", "Quit"),
     ]
 
@@ -603,6 +607,7 @@ class FocusDayApp(App[None]):
         self,
         *,
         api_url: str = DEFAULT_API_URL,
+        agent_url: str = DEFAULT_AGENT_URL,
         timeout: float = DEFAULT_TIMEOUT,
         state_dir: Path,
         transport: httpx.AsyncBaseTransport | None = None,
@@ -620,6 +625,7 @@ class FocusDayApp(App[None]):
         `sign_out_stores` are the other places a sign-in may be kept, ended
         too by Sign out (signout.other_stores)."""
         super().__init__()
+        self.agent_url = agent_url
         self.client = ApiClient(
             api_url,
             timeout,
@@ -649,6 +655,7 @@ class FocusDayApp(App[None]):
 
     def on_mount(self) -> None:
         self.install_screen(StatusScreen(), name=STATUS_SCREEN)
+        self.install_screen(AgentScreen(), name=AGENT_SCREEN)
         if self.notice:
             self.notify(self.notice, severity="warning", timeout=20)
         if self.client.credential is None:
@@ -686,11 +693,12 @@ class FocusDayApp(App[None]):
         await self.request_sign_in(message)
 
     def _open_screens(self) -> list[Screen[Any]]:
-        """The stacked screens, and Status when it is mounted but not shown."""
+        """Include mounted tabs even when another tab is visible."""
         screens: list[Screen[Any]] = list(self.screen_stack)
-        status = self.get_screen(STATUS_SCREEN)
-        if status not in screens and status.is_mounted:
-            screens.append(status)
+        for name in (STATUS_SCREEN, AGENT_SCREEN):
+            screen = self.get_screen(name)
+            if screen not in screens and screen.is_mounted:
+                screens.append(screen)
         return screens
 
     def account_changed(self) -> None:
@@ -702,7 +710,7 @@ class FocusDayApp(App[None]):
             return
         self.account = current
         for screen in self._open_screens():
-            if isinstance(screen, FocusDayScreen | StatusScreen):
+            if isinstance(screen, FocusDayScreen | StatusScreen | AgentScreen):
                 screen.switch_account()
 
     def refresh_account(self) -> None:
@@ -712,6 +720,8 @@ class FocusDayApp(App[None]):
                 line = tab_line("focus_day", self.display_name)
             elif isinstance(screen, StatusScreen):
                 line = tab_line("status", self.display_name)
+            elif isinstance(screen, AgentScreen):
+                line = tab_line("agent", self.display_name)
             else:
                 continue
             for widget in screen.query("#tabs"):
@@ -745,13 +755,18 @@ class FocusDayApp(App[None]):
         self.request_sign_in(message)
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if action == "leave_agent_field":
+            return isinstance(self.screen, AgentScreen) and isinstance(
+                self.focused, Input
+            )
         # Sign in first: no switching screens from the sign-in screen.
         return not (
-            action in ("focus_day", "status") and isinstance(self.screen, SignInScreen)
+            action in ("focus_day", "status", "agent")
+            and isinstance(self.screen, SignInScreen)
         )
 
     def action_focus_day(self) -> None:
-        if isinstance(self.screen, StatusScreen):
+        if isinstance(self.screen, StatusScreen | AgentScreen):
             self.pop_screen()
         self.call_after_refresh(self._focus_day)
 
@@ -762,5 +777,21 @@ class FocusDayApp(App[None]):
     def action_status(self) -> None:
         if isinstance(self.screen, StatusScreen):
             self.screen.query_one("#query", Input).focus()
+        elif isinstance(self.screen, AgentScreen):
+            self.switch_screen(STATUS_SCREEN)
         else:
             self.push_screen(STATUS_SCREEN)
+
+    def action_agent(self) -> None:
+        if isinstance(self.screen, StatusScreen):
+            self.switch_screen(AGENT_SCREEN)
+        elif isinstance(self.screen, FocusDayScreen):
+            self.push_screen(AGENT_SCREEN)
+        self.call_after_refresh(self._focus_agent_question)
+
+    def _focus_agent_question(self) -> None:
+        if isinstance(self.screen, AgentScreen):
+            self.screen.query_one("#agent-question", Input).focus()
+
+    def action_leave_agent_field(self) -> None:
+        self.screen.set_focus(None)
