@@ -85,9 +85,36 @@ class AgentProposal:
 
 
 @dataclass(frozen=True)
+class ProgressReview:
+    approval_id: UUID | None
+    day: str
+    reports: list[dict[str, Any]]
+    actions: list[dict[str, Any]]
+    descriptions: tuple[str, ...]
+
+
+def _describe_action(action: dict[str, Any]) -> str:
+    issue = _str(action.get("issue_id"))
+    match action.get("type"):
+        case "record_remaining":
+            remaining = _optional_int(action.get("remaining_percent"))
+            if remaining is None or not 1 <= remaining <= 99:
+                raise _Unexpected
+            return f"Record {remaining}% remaining on {issue}"
+        case "mark_block_done":
+            return (
+                f"Mark calendar event {_str(action.get('event_id'))} done for {issue}"
+            )
+        case "delete_issue":
+            return f"Delete tracker issue {issue}"
+        case _:
+            raise _Unexpected
+
+
+@dataclass(frozen=True)
 class AgentReply:
     answer: str
-    proposal: AgentProposal | None = None
+    proposal: AgentProposal | ProgressReview | None = None
 
 
 @dataclass(frozen=True)
@@ -743,6 +770,17 @@ class ApiClient:
         """Send a signed question and parse the answer and optional preview."""
         url = f"{agent_base_url.rstrip('/')}/v1/agent/messages"
         sent = await self._send("POST", url, {"question": question})
+        return self._agent_reply(sent)
+
+    async def review_state(
+        self, *, agent_base_url: str, cancel: bool = False
+    ) -> AgentReply | RequestFailure:
+        url = f"{agent_base_url.rstrip('/')}/v1/agent/conversation"
+        sent = await self._send("DELETE" if cancel else "GET", url, prompt=False)
+        return self._agent_reply(sent)
+
+    @staticmethod
+    def _agent_reply(sent: Sent | RequestFailure) -> AgentReply | RequestFailure:
         if isinstance(sent, RequestFailure):
             return sent
 
@@ -758,6 +796,18 @@ class ApiClient:
 
             proposal = _dict(data["proposal"])
             raw_id = proposal.get("approval_id")
+            if "actions" in proposal:
+                actions = [_dict(a) for a in _list(proposal["actions"])]
+                return AgentReply(
+                    answer,
+                    ProgressReview(
+                        UUID(_str(raw_id)) if raw_id is not None else None,
+                        _str(proposal.get("day")),
+                        [_dict(r) for r in _list(proposal.get("reports"))],
+                        actions,
+                        tuple(_describe_action(a) for a in actions),
+                    ),
+                )
             return AgentReply(
                 answer,
                 AgentProposal(
@@ -770,17 +820,18 @@ class ApiClient:
             return RequestFailure("unexpected", status, trace_id=trace_id)
 
     async def confirm_agent_focus_day(
-        self, proposal: AgentProposal, *, agent_base_url: str
+        self, proposal: AgentProposal | ProgressReview, *, agent_base_url: str
     ) -> str | RequestFailure:
         """Submit the reviewed proposal through the signed agent client."""
         if proposal.approval_id is None:
             return RequestFailure("unexpected")
 
         url = f"{agent_base_url.rstrip('/')}/v1/agent/approvals/{proposal.approval_id}/confirm"
-        body = {
-            "day": proposal.day,
-            "approved_plan": proposal.plan.raw,
-        }
+        body: dict[str, Any] = {"day": proposal.day}
+        if isinstance(proposal, ProgressReview):
+            body.update(reports=proposal.reports, actions=proposal.actions)
+        else:
+            body["approved_plan"] = proposal.plan.raw
         sent = await self._send("POST", url, body, prompt=False)
         if isinstance(sent, RequestFailure):
             return sent

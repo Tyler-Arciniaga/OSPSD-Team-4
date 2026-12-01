@@ -29,6 +29,26 @@ def test_confirm_forwards_exact_proposal_once(
     async def capture(
         self: httpx.AsyncHTTPTransport, request: httpx.Request
     ) -> httpx.Response:
+        if request.url.path == "/v1/agent-context":
+            if request.method == "PUT":
+                return httpx.Response(204)
+            return httpx.Response(
+                200,
+                json={
+                    "revision": 2,
+                    "document": {
+                        "phase": "review",
+                        "result": {
+                            "answer": "Review",
+                            "proposal": {
+                                "day": body["day"],
+                                "plan": body["approved_plan"],
+                                "approval_id": approval_id,
+                            },
+                        },
+                    },
+                },
+            )
         requests.append(request)
         return httpx.Response(product_status, json={"status": outcome})
 

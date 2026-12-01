@@ -279,6 +279,14 @@ CREATE TABLE progress_log (
 );
 """
 
+_AGENT_CONVERSATIONS = """
+CREATE TABLE agent_conversations (
+    session_id uuid PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+    revision bigint NOT NULL,
+    document jsonb NOT NULL
+);
+"""
+
 # Migration N is MIGRATIONS[N - 1]. Append only.
 MIGRATIONS: tuple[LiteralString, ...] = (
     _STATE_TABLES,
@@ -287,4 +295,5 @@ MIGRATIONS: tuple[LiteralString, ...] = (
     _PLAN_OWNER,
     _RATE_LIMIT_TABLES,
     _USER_KEYED_STATE,
+    _AGENT_CONVERSATIONS,
 )

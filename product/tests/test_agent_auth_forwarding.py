@@ -1,3 +1,5 @@
+from collections.abc import Awaitable, Callable
+
 import httpx
 import pytest
 from fastapi.testclient import TestClient
@@ -19,6 +21,8 @@ def test_agent_forwards_session_token_only_to_product(
         *,
         gemini_client: httpx.AsyncClient,
         product_client: httpx.AsyncClient,
+        check_active: Callable[[], Awaitable[None]],
+        history: list[tuple[str, str]],
         model: str,
         api_key: str,
     ) -> AgentResult:
@@ -31,6 +35,16 @@ def test_agent_forwards_session_token_only_to_product(
         assert "Authorization" not in gemini_request.headers
         return AgentResult(answer="Lookup complete.")
 
+    async def context_api(
+        self: httpx.AsyncHTTPTransport, request: httpx.Request
+    ) -> httpx.Response:
+        assert request.headers["Authorization"] == token
+        assert request.url.path == "/v1/agent-context"
+        if request.method == "PUT":
+            return httpx.Response(204)
+        return httpx.Response(200, json={"revision": 0, "document": {}})
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", context_api)
     monkeypatch.setattr(agent, "run_agent", check_clients)
 
     with TestClient(agent.app) as client:

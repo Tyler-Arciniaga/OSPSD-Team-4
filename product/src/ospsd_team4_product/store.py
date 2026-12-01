@@ -25,6 +25,7 @@ Failures raise StoreError. Its message is safe to show and never includes
 the connection URL or a database message.
 """
 
+import json
 import uuid
 from collections.abc import Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager
@@ -138,6 +139,12 @@ class UserBusy(Exception):
 
 
 class StateStore(Protocol):
+    def agent_context(self, session: uuid.UUID) -> tuple[int, dict[str, Any]]: ...
+
+    def update_agent_context(
+        self, session: uuid.UUID, revision: int, document: dict[str, Any]
+    ) -> bool: ...
+
     def save_plan(
         self, user_id: uuid.UUID, day: date, blocks: Sequence[CalendarBlock]
     ) -> None:
@@ -312,6 +319,34 @@ class PostgresStateStore:
                 yield conn
         except psycopg.Error as exc:
             raise StoreError(message, cause=type(exc).__name__) from None
+
+    def agent_context(self, session: uuid.UUID) -> tuple[int, dict[str, Any]]:
+        with self._transaction() as conn:
+            row = conn.execute(
+                "SELECT revision, document FROM agent_conversations WHERE session_id = %s",
+                (session,),
+            ).fetchone()
+        return (0, {}) if row is None else (row[0], row[1])
+
+    def update_agent_context(
+        self, session: uuid.UUID, revision: int, document: dict[str, Any]
+    ) -> bool:
+        with self._transaction() as conn:
+            if revision == 0:
+                return (
+                    conn.execute(
+                        "INSERT INTO agent_conversations (session_id, revision, document) VALUES (%s, 1, %s::jsonb) ON CONFLICT DO NOTHING",
+                        (session, json.dumps(document)),
+                    ).rowcount
+                    == 1
+                )
+            return (
+                conn.execute(
+                    "UPDATE agent_conversations SET revision = revision + 1, document = %s::jsonb WHERE session_id = %s AND revision = %s",
+                    (json.dumps(document), session, revision),
+                ).rowcount
+                == 1
+            )
 
     def save_plan(
         self, user_id: uuid.UUID, day: date, blocks: Sequence[CalendarBlock]
