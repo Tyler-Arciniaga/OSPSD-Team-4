@@ -34,6 +34,54 @@ ISSUE_STATUS_TOOL = {
     },
 }
 
+FOCUS_DAY_TOOL = {
+    "name": "propose_focus_day",
+    "description": (
+        "Preview a focus schedule when the user asks to plan their day. "
+        "Ask for the assignee or date if unknown. This only previews the plan."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "assignee": {"type": "string", "description": "The assignee's name."},
+            "day": {"type": "string", "description": "The date in YYYY-MM-DD format."},
+        },
+        "required": ["assignee", "day"],
+    },
+}
+
+PROGRESS_TOOL = {
+    "name": "propose_progress",
+    "description": (
+        "Preview updates when the user reports progress on one or more issues. "
+        "Convert percent done to percent remaining: 75% done means 25 remaining, "
+        "and finished means 0. Ask for missing issue IDs, assignee, or date."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "assignee": {"type": "string", "description": "The assignee's name."},
+            "day": {"type": "string", "description": "The date in YYYY-MM-DD format."},
+            "reports": {
+                "type": "array",
+                "description": "One or more issue progress reports.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "issue_id": {"type": "string"},
+                        "remaining_percent": {
+                            "type": "integer",
+                            "description": "Whole percent remaining, from 0 to 99.",
+                        },
+                    },
+                    "required": ["issue_id", "remaining_percent"],
+                },
+            },
+        },
+        "required": ["assignee", "day", "reports"],
+    },
+}
+
 
 async def ask_gemini(
     client: httpx.AsyncClient,
@@ -57,7 +105,15 @@ async def ask_gemini(
         json={
             "systemInstruction": {"parts": [{"text": instruction}]},
             "contents": contents,
-            "tools": [{"functionDeclarations": [ISSUE_STATUS_TOOL]}],
+            "tools": [
+                {
+                    "functionDeclarations": [
+                        ISSUE_STATUS_TOOL,
+                        FOCUS_DAY_TOOL,
+                        PROGRESS_TOOL,
+                    ]
+                }
+            ],
         },
         timeout=30.0,
     )

@@ -8,8 +8,8 @@ or storage (#111). Select them like the real connectors:
     GOOGLE_CALENDAR_CONNECTOR=ospsd_team4_product.fakes.connectors:FakeGoogleCalendarConnector
     DROPBOX_CONNECTOR=ospsd_team4_product.fakes.connectors:FakeDropboxConnector
 
-`STATE_DB_URL=memory://` selects the in-memory state store, sign-in store
-and connection repository.
+`STATE_DB_URL=memory://` selects the in-memory state store, sign-in store,
+connection repository and rate-limit counter.
 
 Used by tests and the disposable environment, so neither needs credentials.
 
@@ -25,6 +25,7 @@ from ospsd_team4_product.fakes.calendar import (
 from ospsd_team4_product.fakes.connection_repository import (
     InMemoryConnectionRepository,
 )
+from ospsd_team4_product.fakes.ratelimit import InMemoryRateCounter
 from ospsd_team4_product.fakes.state import InMemoryStateStore
 from ospsd_team4_product.fakes.storage import InMemoryDocumentStorage
 from ospsd_team4_product.fakes.tracker import InMemoryIssueProvider
@@ -35,6 +36,7 @@ __all__ = [
     "InMemoryConnectionRepository",
     "InMemoryDocumentStorage",
     "InMemoryIssueProvider",
+    "InMemoryRateCounter",
     "InMemoryStateStore",
     "calendar_outage_on_second_create",
 ]

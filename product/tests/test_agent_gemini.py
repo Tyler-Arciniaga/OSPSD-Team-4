@@ -29,8 +29,12 @@ def test_ask_gemini_sends_question_and_tool() -> None:
         assert "name that person" in instruction
         assert "titles and IDs" in instruction
         assert body["contents"] == conversation
-        tool = body["tools"][0]["functionDeclarations"][0]
-        assert tool["name"] == "get_issue_status"
+        tools = body["tools"][0]["functionDeclarations"]
+        assert sorted(tool["name"] for tool in tools) == [
+            "get_issue_status",
+            "propose_focus_day",
+            "propose_progress",
+        ]
         return httpx.Response(200, json=reply)
 
     async def send_question() -> dict[str, object]:

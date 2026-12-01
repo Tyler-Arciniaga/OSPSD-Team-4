@@ -83,3 +83,12 @@ class SessionInfo:
     user: User
     created_at: datetime
     refresh_expires_at: datetime
+
+
+@dataclass(frozen=True)
+class ReuseDetected:
+    """A refresh presented the token the last rotation replaced: the session
+    was revoked (reuse detection)."""
+
+    session_id: uuid.UUID
+    user_id: uuid.UUID

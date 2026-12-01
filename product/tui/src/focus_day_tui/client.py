@@ -4,13 +4,37 @@ Response shapes are those documented in product/docs/DESIGN.md (4.1 and
 Issue status) and product/docs/ERRORS.md. Anything else, a network failure or a timeout is
 returned as a `RequestFailure`, never raised, so the UI always has
 something to show.
+
+Signed requests (#108): every request but `/readyz` and the sign-in
+endpoints sends `Authorization: Bearer <access token>`. The access token is
+refreshed ahead of time when it expires within a minute, and once after a
+401; one refresh runs at a time, and requests that were waiting for it use
+its result. When the session has ended (the refresh is refused too), the
+stored credential is deleted and `sign_in_needed` is awaited: the app shows
+the sign-in screen and returns once the person is signed in again, and the
+request is retried once, unless another account signed in. A 403
+`reauthentication_required` does the same.
+
+Before refreshing, the stored entry is read again: another focus-day on the
+same device shares it, and if it has already refreshed, its tokens are used
+instead (replaying the replaced refresh token would revoke the session).
 """
 
+import asyncio
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal
 
 import httpx
+
+from focus_day_tui.credentials import (
+    Credential,
+    CredentialStore,
+    CredentialStoreError,
+    InsecureCredentialFile,
+    MemoryStore,
+)
 
 TRACE_HEADER = "X-Trace-ID"
 
@@ -82,12 +106,16 @@ class FocusDayResult:
         )
 
 
-FailureKind = Literal["error", "unreachable", "timeout", "unexpected"]
+FailureKind = Literal["error", "unreachable", "timeout", "unexpected", "signed_out"]
 
 
 @dataclass(frozen=True)
 class RequestFailure:
-    """No focus-day body: a plain HW1 error, no answer, or an unknown shape."""
+    """No focus-day body: a plain HW1 error, no answer, or an unknown shape.
+
+    `signed_out`: the session ended and nobody was there to sign in again
+    (`focus-day --sign-out-all`, or a client without `sign_in_needed`).
+    """
 
     kind: FailureKind
     http_status: int | None = None
@@ -341,23 +369,147 @@ def parse_issue_status(
         return RequestFailure("unexpected", http_status, trace_id=trace_id)
 
 
+SESSION_ENDED = "Your session ended. Sign in again."
+REAUTHENTICATE = "For this action, confirm it's you: sign in again."
+NOT_SIGNED_IN = "You are not signed in on this device."
+SIGNED_OUT = "Signed out."
+SIGNED_OUT_EVERYWHERE = "Signed out everywhere: every session of your account ended."
+SERVER_UNREACHED = (
+    "Signed out on this device; the server could not be reached to revoke the session."
+)
+ALREADY_ENDED = (
+    "Signed out on this device. Your session had already ended, so other "
+    "devices were not signed out; sign in and choose Sign out everywhere again."
+)
+# Refresh ahead of time when the access token expires within this.
+REFRESH_AHEAD = timedelta(seconds=60)
+
+SignInNeeded = Callable[[str], Awaitable[None]]
+
+
+def parse_tokens(body: object, now: datetime) -> Credential | None:
+    """The `/auth/token` or `/auth/refresh` body as a credential."""
+    try:
+        data = _dict(body)
+        user = _dict(data.get("user"))
+        access_in = _optional_int(data.get("access_expires_in"))
+        refresh_in = _optional_int(data.get("refresh_expires_in"))
+        if access_in is None or refresh_in is None:
+            raise _Unexpected
+        return Credential(
+            access_token=_str(data.get("access_token")),
+            access_expires_at=now + timedelta(seconds=access_in),
+            refresh_token=_str(data.get("refresh_token")),
+            refresh_expires_at=now + timedelta(seconds=refresh_in),
+            user_id=_str(user.get("id")),
+            display_name=_str(user.get("display_name")),
+        )
+    except _Unexpected:
+        return None
+
+
+def _error_code(body: object) -> str | None:
+    if isinstance(body, dict) and isinstance(body.get("error"), dict):
+        code = body["error"].get("code")
+        return code if isinstance(code, str) else None
+    return None
+
+
+Sent = tuple[int, object, str | None]
+
+
 class ApiClient:
-    """One short-lived HTTP client per call; `transport` is injected by tests."""
+    """One short-lived HTTP client per call; `transport` is injected by tests.
+
+    Holds the signed-in credential (loaded from `credentials` at start) and
+    keeps `credentials` in step with it.
+    """
 
     def __init__(
         self,
         base_url: str,
         timeout: float,
         transport: httpx.AsyncBaseTransport | None = None,
+        *,
+        credentials: CredentialStore | None = None,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
         self._transport = transport
+        self.credentials: CredentialStore = credentials or MemoryStore()
+        self.credential: Credential | None = self.credentials.load()
+        self.clock = clock
+        # Set by the app: show the sign-in screen, return once signed in.
+        self.sign_in_needed: SignInNeeded | None = None
+        self._refresh_lock = asyncio.Lock()
+
+    def for_store(self, credentials: CredentialStore) -> ApiClient:
+        """Another client for the same API, holding `credentials`'s sign-in."""
+        return ApiClient(
+            self.base_url,
+            self.timeout,
+            self._transport,
+            credentials=credentials,
+            clock=self.clock,
+        )
 
     def _client(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(
             base_url=self.base_url, timeout=self.timeout, transport=self._transport
         )
+
+    # The credential
+
+    def adopt(self, credential: Credential) -> str | None:
+        """Use and store `credential`; a warning when it could not be stored."""
+        self.credential = credential
+        try:
+            self.credentials.save(credential)
+        except CredentialStoreError as exc:
+            return str(exc)
+        return None
+
+    def _stored(self) -> Credential | None:
+        """What the store holds now; None when it cannot be read."""
+        try:
+            return self.credentials.load()
+        except InsecureCredentialFile:
+            return None
+
+    def forget(self) -> None:
+        self.credential = None
+        self.credentials.clear()
+
+    # Sending
+
+    async def _raw(
+        self,
+        method: str,
+        path: str,
+        body: dict[str, Any] | None = None,
+        params: dict[str, str] | None = None,
+        token: str | None = None,
+    ) -> Sent | RequestFailure:
+        """One request; the body is None when the response has none (204)."""
+        headers = {"Authorization": f"Bearer {token}"} if token else None
+        try:
+            async with self._client() as client:
+                response = await client.request(
+                    method, path, json=body, params=params, headers=headers
+                )
+        except httpx.TimeoutException:
+            return RequestFailure("timeout")
+        except httpx.HTTPError:
+            return RequestFailure("unreachable")
+        trace_id = response.headers.get(TRACE_HEADER)
+        if not response.content:
+            return response.status_code, None, trace_id
+        try:
+            payload: object = response.json()
+        except ValueError:
+            return RequestFailure("unexpected", response.status_code, trace_id=trace_id)
+        return response.status_code, payload, trace_id
 
     async def _send(
         self,
@@ -365,24 +517,178 @@ class ApiClient:
         path: str,
         body: dict[str, Any] | None = None,
         params: dict[str, str] | None = None,
-    ) -> tuple[int, object, str | None] | RequestFailure:
-        try:
-            async with self._client() as client:
-                response = await client.request(method, path, json=body, params=params)
-        except httpx.TimeoutException:
-            return RequestFailure("timeout")
-        except httpx.HTTPError:
-            return RequestFailure("unreachable")
-        trace_id = response.headers.get(TRACE_HEADER)
-        try:
-            payload: object = response.json()
-        except ValueError:
-            return RequestFailure("unexpected", response.status_code, trace_id=trace_id)
-        return response.status_code, payload, trace_id
+        *,
+        prompt: bool = True,
+    ) -> Sent | RequestFailure:
+        """A signed request: refreshed or signed in again as needed, and
+        retried once after that. `prompt=False` never asks to sign in."""
+        retried = False
+        sender: str | None = None
+        while True:
+            token = await self._access_token(prompt)
+            if isinstance(token, RequestFailure):
+                return token
+            assert self.credential is not None
+            if sender is None:
+                sender = self.credential.user_id
+            elif self.credential.user_id != sender:
+                # Another account signed in meanwhile: the request was made
+                # as `sender`, so it is not repeated as someone else.
+                return RequestFailure("signed_out", 401)
+            sent = await self._raw(method, path, body, params, token)
+            if retried or isinstance(sent, RequestFailure):
+                return sent
+            status, payload, _ = sent
+            if status == 401:
+                ended = await self._refresh(token, prompt)
+                if ended is not None:
+                    return ended
+            elif status == 403 and _error_code(payload) == "reauthentication_required":
+                if not prompt or self.sign_in_needed is None:
+                    return sent
+                await self._sign_in_again(REAUTHENTICATE, revoke=token)
+            else:
+                return sent
+            retried = True
+
+    async def _access_token(self, prompt: bool) -> str | RequestFailure:
+        credential = self.credential
+        if credential is None or credential.refresh_expires_at <= self.clock():
+            if credential is not None:
+                self.forget()  # the refresh token has expired too
+            ended = await self._session_ended(prompt)
+            if ended is not None:
+                return ended
+        elif credential.access_expires_at - self.clock() <= REFRESH_AHEAD:
+            failure = await self._refresh(credential.access_token, prompt)
+            if failure is not None:
+                return failure
+        assert self.credential is not None
+        return self.credential.access_token
+
+    async def _refresh(self, stale: str, prompt: bool) -> RequestFailure | None:
+        """Replace the access token `stale`. None when there is a usable
+        credential afterwards (refreshed here, by a request that got here
+        first, or by signing in again)."""
+        async with self._refresh_lock:
+            credential = self.credential
+            if credential is not None and credential.access_token != stale:
+                return None  # another request already refreshed it
+            if credential is not None:
+                # Another focus-day on this device shares the stored entry and
+                # may have refreshed it: refreshing again with our replaced
+                # refresh token would make the API revoke the session.
+                stored = self._stored()
+                if (
+                    stored is not None
+                    and stored.user_id == credential.user_id
+                    and stored.refresh_token != credential.refresh_token
+                ):
+                    self.credential = stored
+                    return None
+                sent = await self._raw(
+                    "POST",
+                    "/auth/refresh",
+                    {"refresh_token": credential.refresh_token},
+                )
+                if isinstance(sent, RequestFailure):
+                    return sent
+                status, payload, trace_id = sent
+                if status == 200:
+                    renewed = parse_tokens(payload, self.clock())
+                    if renewed is None:
+                        return RequestFailure("unexpected", status, trace_id=trace_id)
+                    self.adopt(renewed)
+                    return None
+                if status != 401:
+                    error = _error_code(payload)
+                    if error is None:
+                        return RequestFailure("unexpected", status, trace_id=trace_id)
+                    return RequestFailure(
+                        "error", status, parse_error(_dict(payload)["error"]), trace_id
+                    )
+                self.forget()
+        return await self._session_ended(prompt)
+
+    async def _session_ended(self, prompt: bool) -> RequestFailure | None:
+        if self.credential is not None:
+            return None  # signed in again meanwhile
+        self.forget()
+        if not prompt or self.sign_in_needed is None:
+            return RequestFailure("signed_out", 401)
+        await self.sign_in_needed(SESSION_ENDED)
+        if self.credential is not None:
+            return None
+        return RequestFailure("signed_out", 401)
+
+    async def _sign_in_again(self, message: str, *, revoke: str) -> None:
+        assert self.sign_in_needed is not None
+        await self.sign_in_needed(message)
+        if self.credential is not None and self.credential.access_token != revoke:
+            # Best effort: the session this one replaces is not needed.
+            await self._raw("POST", "/auth/logout", token=revoke)
+
+    # Sign-in and sign-out
+
+    async def exchange_code(
+        self, code: str, code_verifier: str, redirect_uri: str
+    ) -> Credential | RequestFailure:
+        """`POST /auth/token`: the one-time login code for a session."""
+        sent = await self._raw(
+            "POST",
+            "/auth/token",
+            {
+                "code": code,
+                "code_verifier": code_verifier,
+                "redirect_uri": redirect_uri,
+            },
+        )
+        if isinstance(sent, RequestFailure):
+            return sent
+        status, payload, trace_id = sent
+        credential = parse_tokens(payload, self.clock()) if status == 200 else None
+        if credential is not None:
+            return credential
+        if status >= 400 and _error_code(payload) is not None:
+            return RequestFailure(
+                "error", status, parse_error(_dict(payload)["error"]), trace_id
+            )
+        return RequestFailure("unexpected", status, trace_id=trace_id)
+
+    async def sign_out(self, *, everywhere: bool = False) -> str:
+        """Revoke this session (or all of the account's) and delete the local
+        credential, whatever the server says. Returns what to tell the person."""
+        credential = self.credential
+        if credential is None:
+            self.forget()
+            return NOT_SIGNED_IN
+        sent: Sent | RequestFailure
+        if everywhere:
+            # The server needs a valid session for this one: refresh if needed.
+            sent = await self._send("POST", "/auth/logout-all", prompt=False)
+        else:
+            sent = await self._raw(
+                "POST", "/auth/logout", token=credential.access_token
+            )
+        self.forget()
+        if isinstance(sent, RequestFailure):
+            if sent.kind in ("unreachable", "timeout"):
+                return SERVER_UNREACHED
+            status = sent.http_status
+        else:
+            status = sent[0]
+            if status == 204:
+                return SIGNED_OUT_EVERYWHERE if everywhere else SIGNED_OUT
+        if everywhere and status == 401:
+            return ALREADY_ENDED
+        shown = "no answer" if status is None else f"HTTP {status}"
+        return f"Signed out on this device; the server did not confirm it ({shown})."
+
+    # Product endpoints
 
     async def ready(self) -> RequestFailure | None:
-        """None when `GET /readyz` answers 200."""
-        sent = await self._send("GET", "/readyz")
+        """None when `GET /readyz` answers 200 (no sign-in needed)."""
+        sent = await self._raw("GET", "/readyz")
         if isinstance(sent, RequestFailure):
             return sent
         status, _, trace_id = sent

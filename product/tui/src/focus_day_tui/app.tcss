@@ -243,3 +243,37 @@
     margin-top: 1;
     color: $text-muted;
 }
+
+/* Sign-in screen (#108) */
+
+#sign-in {
+    height: auto;
+    padding: 1 2;
+}
+
+#sign-in-message {
+    margin-top: 1;
+}
+
+#sign-in-message.error {
+    color: $error;
+}
+
+#sign-in-button {
+    margin-top: 1;
+}
+
+#sign-in-waiting {
+    height: 1;
+    margin-top: 1;
+}
+
+#sign-in-waiting LoadingIndicator {
+    width: 6;
+    height: 1;
+}
+
+#sign-in-url {
+    margin-top: 1;
+    color: $text-muted;
+}

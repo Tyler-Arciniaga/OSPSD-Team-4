@@ -456,3 +456,35 @@ class PostgresStateStore:
                 (assignee, day),
             ).fetchall()
         return [ProgressEntry(*row) for row in rows]
+
+
+class PostgresRateCounter:
+    """The rate-limit counter (ratelimit.py `RateCounter`): `rate_limits` in
+    the state database, on the state store's pool."""
+
+    def __init__(self, pool: ConnectionPool) -> None:
+        self._pool = pool
+
+    def hit(self, key: str, window_start: datetime) -> int:
+        try:
+            with self._pool.connection() as conn:
+                row = conn.execute(
+                    "INSERT INTO rate_limits (key, window_start, count)"
+                    " VALUES (%s, %s, 1) ON CONFLICT (key, window_start)"
+                    " DO UPDATE SET count = rate_limits.count + 1 RETURNING count",
+                    (key, window_start),
+                ).fetchone()
+        except Exception as exc:  # noqa: BLE001  (pool timeouts are not psycopg.Error)
+            raise StoreError(UNAVAILABLE, cause=type(exc).__name__) from None
+        assert row is not None
+        count: int = row[0]
+        return count
+
+    def delete_before(self, cutoff: datetime) -> None:
+        try:
+            with self._pool.connection() as conn:
+                conn.execute(
+                    "DELETE FROM rate_limits WHERE window_start < %s", (cutoff,)
+                )
+        except Exception as exc:  # noqa: BLE001
+            raise StoreError(UNAVAILABLE, cause=type(exc).__name__) from None

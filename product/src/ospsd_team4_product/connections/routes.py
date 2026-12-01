@@ -1,11 +1,13 @@
 """The connection endpoints (#111, step 4). Flows are in flow.py.
 
-- `POST /v1/connections/{provider}`: start a connect, signed in.
+- `POST /v1/connections/{provider}`: start a connect, signed in (counts
+  against the `write` rate limit, #117).
 - `GET /v1/connections/{provider}/callback`: the provider's redirect back, a
   browser page (an HTML message, never a redirect). It takes no session:
   the `state` decides whose connection it is.
 - `GET /v1/connections`: every provider's status. Never tokens.
 - `DELETE /v1/connections/{provider}`: disconnect, signed in. Idempotent.
+  Also a `write`.
 
 No route takes a connection ID or user ID: a user can only ever name their
 own connections (tests/connections asserts it).
@@ -19,7 +21,7 @@ from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
-from ospsd_team4_product.auth.dependencies import current_user
+from ospsd_team4_product.auth.dependencies import current_user, write_user
 from ospsd_team4_product.auth.models import CurrentUser
 from ospsd_team4_product.connections.connector import PROVIDERS, Provider
 from ospsd_team4_product.connections.flow import ConnectFailed, ConnectFlow
@@ -105,7 +107,7 @@ def list_connections(
 def start_connect(
     provider: str,
     request: Request,
-    user: Annotated[CurrentUser, Depends(current_user)],
+    user: Annotated[CurrentUser, Depends(write_user)],
 ) -> Response:
     """Begin connecting `provider`: returns the consent URL to open."""
     known = _provider(provider)
@@ -147,7 +149,7 @@ def connect_callback(
 def disconnect(
     provider: str,
     request: Request,
-    user: Annotated[CurrentUser, Depends(current_user)],
+    user: Annotated[CurrentUser, Depends(write_user)],
 ) -> Response:
     """Stop using `provider`: delete the connection, then revoke it."""
     known = _provider(provider)

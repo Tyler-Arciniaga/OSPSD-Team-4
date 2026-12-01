@@ -47,16 +47,22 @@ export GOOGLE_CALENDAR_CONNECTOR=ospsd_team4_product.fakes.connectors:FakeGoogle
 export DROPBOX_CONNECTOR=ospsd_team4_product.fakes.connectors:FakeDropboxConnector
 export TOKEN_ENCRYPTION_KEYS="$(uv run python -c 'from ospsd_team4_product.connections.crypto import new_key_entry; print(new_key_entry(1))')"
 export STATE_DB_URL=memory://
+# Sign-in (#107): Clerk dev-instance values; see ../README.md#configuration.
+export PUBLIC_BASE_URL=http://127.0.0.1:8000
+export CLERK_ISSUER=https://<slug>.clerk.accounts.dev
+export CLERK_CLIENT_ID=<client id> CLERK_CLIENT_SECRET=<client secret>
 uv run uvicorn ospsd_team4_product.main:app --port 8000
 ```
 
 **Since #111 the API needs a signed-in user with connected providers**
 (`POST /v1/focus-day` and `GET /v1/issue-status` return 401 without a
-session, 409 `reconnect_required` without a connection). The TUI does not
-sign in or connect providers yet (#109, #115), so until then it gets those
-errors from this API version.
+session, 409 `reconnect_required` without a connection). focus-day signs in
+(see [Signing in](#signing-in)), but it does not connect providers yet
+(#115), so until then it gets the 409 from this API version.
 
-Wait for `Application startup complete.`
+Wait for `Application startup complete.` The Clerk values belong to the API
+only; the TUI never sees them. With placeholder values the API starts, but
+signing in (step 3) fails at Clerk.
 
 ### 3. Launch `focus-day`
 
@@ -66,7 +72,9 @@ Back in the first terminal (`product/tui`):
 uv run focus-day
 ```
 
-The bottom panel says `Connected to http://localhost:8000.` If it says
+The first time, focus-day asks you to sign in: press **Sign in with
+Google** and finish in your browser (see [Signing in](#signing-in)). After
+that the bottom panel says `Connected to http://localhost:8000.` If it says
 `Cannot reach the service at …`, the API from step 2 is not running or
 listens on another port; the app stays open, so start the API and submit.
 
@@ -76,6 +84,9 @@ Launch options:
 | --- | --- | --- |
 | `--api-url URL` | `$FOCUS_DAY_API_URL`, else `http://localhost:8000` | Where the product API runs |
 | `--timeout SECONDS` | `60` | How long to wait for each request |
+| `--store-token-in-file` | off | Keep your sign-in in `~/.config/focus-day/credentials.json` instead of the system keychain ([details](#no-keychain-linux)) |
+| `--sign-out` | | End this device's sessions and delete its stored sign-ins (keychain and file), then exit without opening the screen |
+| `--sign-out-all` | | End every session of your account, on every device, then exit |
 
 A bad option (for example `--timeout soon`) prints the usage and exits with
 code 2 before the screen opens.
@@ -135,7 +146,9 @@ were booked, which one failed and which were skipped, and the panel says
 `Press r to finish booking.` Press `r`: the TUI sends the API the plan and
 the events it already booked (`replay`), so only the missing blocks are
 booked and nothing is booked twice. This also works after you close and
-reopen the app. With nothing to retry, `r` says `Nothing to retry.`
+reopen the app, as long as the same account is signed in: a saved run is
+never offered to another account. With nothing to retry, `r` says
+`Nothing to retry.`
 
 To try it, restart the API in step 2 with a calendar that fails on its
 second booking:
@@ -190,6 +203,107 @@ error says what to do next, for example
 `Check the spelling, or search by ID with id:<issue id>.` when nothing
 matches.
 
+### Signing in
+
+![The sign-in screen](docs/sign-in.svg)
+
+focus-day shows the sign-in screen when it has no stored sign-in, or when
+the stored one no longer works. Press **Sign in with Google** (or `Enter`):
+
+1. focus-day starts a one-time listener on `127.0.0.1` (on a free port) and
+   opens your browser at the API's `/auth/start` page. The address is also
+   shown on the screen, in case your browser does not open.
+2. Pick your Google account. The browser comes back to focus-day's
+   listener and shows `Signed in, you can close this tab`.
+3. focus-day shows the Focus day screen, with `Signed in as <your name>` on
+   the tab line.
+
+![Signed in](docs/signed-in.svg)
+
+You have 5 minutes to finish in the browser; `Esc` stops waiting. A
+cancelled sign-in shows `Sign-in cancelled.`, and nothing is stored.
+
+Under the hood this is an OAuth authorization-code flow with PKCE
+(`S256`) and a `state` check. focus-day holds no client secret and never
+talks to Clerk: it knows only the API's address.
+
+**Staying signed in.** An hour-long access token is refreshed
+automatically, a minute before it expires or after the API rejects it, so
+you sign in again only after 30 days without use (or 90 days in all). If
+the session has ended (for example, you signed out everywhere from another
+device), focus-day shows `Your session ended. Sign in again.` over the
+screen you were on: your form keeps its values, and the request you made
+goes through once you are signed in, if you sign in to the same account
+(with another account, focus-day does not send it; repeat it yourself if
+you mean to). Several focus-days running on one device share the stored
+sign-in, and a refresh by one is picked up by the others. When the API asks
+for a recent sign-in (403 `reauthentication_required`, for sensitive
+account actions, #110), focus-day asks you to sign in again the same way and
+then repeats the action once.
+
+#### Where your sign-in is kept
+
+| Where | When |
+| --- | --- |
+| The system keychain (macOS Keychain, Windows Credential Manager, the Secret Service on Linux), as one entry under service `focus-day` and your API's address | By default |
+| Memory only: you sign in each time focus-day starts | When there is no keychain; focus-day says so once at startup |
+| `~/.config/focus-day/credentials.json`, mode `0600` | Only with `--store-token-in-file` |
+
+focus-day reads and writes the keychain directly, so if the keychain stops
+to ask you something (macOS asking to allow access, a locked Secret Service
+asking for its password), focus-day does not respond until you answer.
+This is rare: usually only the first time after you install or upgrade
+focus-day.
+
+#### No keychain (Linux)
+
+On a Linux box without a Secret Service (a server, a container, WSL),
+focus-day says:
+
+> No system keychain found; you will need to sign in each time you start
+> focus-day. Use --store-token-in-file to keep it in a file readable only by
+> you.
+
+`focus-day --store-token-in-file` writes your sign-in to
+`~/.config/focus-day/credentials.json`, created readable and writable only
+by you (`0600`, in a `0700` folder), and shows a warning naming the file.
+Pass the flag every time: without it, focus-day does not look at the file.
+Anyone who can read the file can use focus-day as you, so focus-day refuses
+a file that other users can read, and exits with:
+
+```
+focus-day: /home/you/.config/focus-day/credentials.json can be read by other users, so focus-day did not use it. Delete it (rm /home/you/.config/focus-day/credentials.json) and sign in again.
+```
+
+#### Signing out
+
+| How | What it does |
+| --- | --- |
+| **Sign out** in the command palette (`Ctrl+P`), or `focus-day --sign-out` | Ends this device's sessions (`POST /auth/logout`) and deletes the stored sign-ins |
+| **Sign out everywhere** in the command palette, or `focus-day --sign-out-all` | Ends every session of your account on every device (`POST /auth/logout-all`), for example after losing a laptop |
+
+The stored sign-in is deleted even when the API cannot be reached; then
+focus-day says `Signed out on this device; the server could not be reached
+to revoke the session.` Sign out again once the API is back if you need the
+session revoked on the server.
+
+Both look in the system keychain **and** in
+`~/.config/focus-day/credentials.json`, with or without
+`--store-token-in-file`, so a sign-in kept by an earlier run in the other
+place is ended too. A credentials file that other users can read is not
+used to sign in, but signing out still revokes its session and deletes it.
+
+Signing out also clears what the previous account left on the screens: a
+plan waiting to be booked (`b`), a run to retry (`r`) and Status answers.
+The same happens when a session ends and a different account signs in;
+signing in again as the same account keeps them.
+
+```sh
+focus-day                         # no sign-in yet: Sign in with Google -> browser -> back
+focus-day --store-token-in-file   # on a Linux box with no keychain
+focus-day --sign-out              # or --sign-out-all after losing a device
+```
+
 ### Key bindings
 
 | Key | Action | When |
@@ -203,6 +317,9 @@ matches.
 | `Esc` | Stop waiting / leave a text field so single-key shortcuts work / from the match list back to the box | always |
 | `q` | Quit | outside a text field |
 | `Tab` / `Shift+Tab` | Next / previous field | always |
+| `Enter` | Sign in with Google | on the sign-in screen |
+| `Esc` | Stop waiting for the browser | while signing in |
+| `Ctrl+P` | Command palette: Sign out, Sign out everywhere | when signed in |
 
 `f`, `s`, `b`, `r`, `c` and `q` type into a text field when one is focused; press
 `Esc` first. The footer always lists the keys that work right now.
@@ -214,9 +331,10 @@ In `~/.focus-day/` (or `$FOCUS_DAY_STATE_DIR`):
 | File | Contents | When |
 | --- | --- | --- |
 | `preferences.json` | assignee, window, block minutes, time zone | after each successful booking; used as the form's defaults next time |
-| `last-focus-day.json` | the request, `plan` and `created` of a run that stopped partway | after a run fails at booking or the doc; deleted after any successful booking (a proposal keeps it) |
+| `last-focus-day.json` | the request, `plan` and `created` of a run that stopped partway, and the ID of the account that ran it | after a run fails at booking or the doc; offered only to that account; deleted after any successful booking (a proposal keeps it) |
 
-Both are conveniences on your machine; deleting them is safe.
+Both are conveniences on your machine; deleting them is safe. Your sign-in
+is kept separately (see [Where your sign-in is kept](#where-your-sign-in-is-kept)).
 
 ## Development
 
@@ -237,7 +355,15 @@ using response bodies from [DESIGN.md](../docs/DESIGN.md) and
 [ERRORS.md](../docs/ERRORS.md). `tests/test_terminal.py` also starts the app
 in a pseudo-terminal, which catches startup problems the headless harness
 cannot. `tests/test_import_boundary.py` keeps the TUI off the product's
-code, databases and provider packages.
+code, databases and provider packages, and fails if the TUI's source names
+a Clerk setting, `client_secret` or any `*_SECRET`.
+
+The sign-in tests (`tests/test_sign_in.py`, `tests/test_session.py`) use an
+in-memory keychain (`keyring.set_keyring`), a fake of the API's `/auth/*`
+endpoints and a fake browser (`tests/fake_auth.py`), and the real loopback
+listener on a local socket. They never touch your keychain or your home
+folder. `FOCUS_DAY_UPDATE_SCREENSHOTS=1 uv run pytest tests/test_sign_in.py`
+rewrites `docs/sign-in.svg` and `docs/signed-in.svg`.
 
 | Module | Role |
 | --- | --- |
@@ -248,7 +374,11 @@ code, databases and provider packages.
 | `status_view.py` | An issue-status answer as a card, badge, sentence and timeline; pure, no app or HTTP |
 | `tabs.py` | The tab line at the top of each screen |
 | `form.py` | Form input to the API request; form-level checks |
-| `client.py` | HTTP calls and response parsing |
+| `client.py` | HTTP calls and response parsing; the bearer token, refresh and sign-out |
+| `credentials.py` | Where the sign-in is kept: keychain, memory or the `0600` file |
+| `signin.py` | The browser sign-in: PKCE and the loopback listener |
+| `signin_screen.py` | The sign-in screen |
+| `signout.py` | Sign out wherever a sign-in is kept: the session in use, the keychain and the file |
 | `messages.py` | Steps and errors in user terms |
 | `timeline.py` | The day timeline |
 | `state.py` | `preferences.json` and `last-focus-day.json` |
