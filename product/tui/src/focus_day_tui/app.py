@@ -41,18 +41,26 @@ from textual.app import App, ComposeResult, SystemCommand
 from textual.binding import Binding, BindingType
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.markup import escape
-from textual.screen import Screen
+from textual.screen import ModalScreen, Screen
 from textual.widgets import Button, Footer, Input, Label, LoadingIndicator, Static
 
 from focus_day_tui import timeline
+from focus_day_tui.account_screen import AccountScreen
 from focus_day_tui.agent_screen import AgentScreen
+from focus_day_tui.choose_list_screen import ChooseListScreen
 from focus_day_tui.client import (
     ApiClient,
+    ApiError,
+    Connection,
     FocusDayResult,
     Plan,
     RequestFailure,
+    needs_trello_list,
     plan_or_none,
+    reconnect_provider,
 )
+from focus_day_tui.connect_flow import CONNECT_TIMEOUT, POLL_INTERVAL
+from focus_day_tui.connections_screen import ConnectionsScreen
 from focus_day_tui.credentials import CredentialStore
 from focus_day_tui.form import (
     BusyRow,
@@ -74,12 +82,13 @@ from focus_day_tui.messages import (
     failure_lines,
     step_lines,
 )
+from focus_day_tui.reconnect_banner import ReconnectBanner
 from focus_day_tui.signin import SIGN_IN_TIMEOUT, OpenBrowser
 from focus_day_tui.signin_screen import SignInScreen
 from focus_day_tui.signout import sign_out_device
 from focus_day_tui.state import LastRun, LocalStateStore, Preferences
 from focus_day_tui.status_screen import StatusScreen
-from focus_day_tui.tabs import tab_line
+from focus_day_tui.tabs import Tab, tab_line
 from focus_day_tui.zones import system_timezone
 
 DEFAULT_API_URL = "http://localhost:8000"
@@ -87,6 +96,16 @@ DEFAULT_AGENT_URL = "http://localhost:8003"
 DEFAULT_TIMEOUT = 60.0
 STATUS_SCREEN = "status"
 AGENT_SCREEN = "agent"
+CONNECTIONS_SCREEN = "connections"
+ACCOUNT_SCREEN = "account"
+# The installed screen of each tab but Focus day, the base screen.
+TAB_SCREENS: dict[Tab, str] = {
+    "status": STATUS_SCREEN,
+    "agent": AGENT_SCREEN,
+    "connections": CONNECTIONS_SCREEN,
+    "account": ACCOUNT_SCREEN,
+}
+TAB_ACTIONS = ("focus_day", "status", "agent", "connections", "account")
 
 WAITING_PROPOSE = "Planning your focus blocks…"
 WAITING_BOOK = "Booking your focus blocks…"
@@ -139,6 +158,7 @@ class BusyRowWidget(Vertical):
 
 
 class FocusDayScreen(Screen[None]):
+    TAB = "focus_day"
     BINDINGS: ClassVar[list[BindingType]] = [
         Binding("b", "book", "Book"),
         Binding("r", "retry", "Retry"),
@@ -172,6 +192,7 @@ class FocusDayScreen(Screen[None]):
         yield Static(tab_line("focus_day", app.display_name), id="tabs")
         with Horizontal(id="main"):
             with VerticalScroll(id="form"):
+                yield Static("", id="planning-as")
                 yield from self._field(
                     "Day", "day", app.today.isoformat(), placeholder="YYYY-MM-DD"
                 )
@@ -211,6 +232,7 @@ class FocusDayScreen(Screen[None]):
             with Horizontal(id="loading"):
                 yield LoadingIndicator()
                 yield Label("", id="loading-text")
+            yield ReconnectBanner()
             yield Static("", id="steps")
             yield Static("", id="messages")
             yield Static("", id="doc")
@@ -229,6 +251,7 @@ class FocusDayScreen(Screen[None]):
     def on_mount(self) -> None:
         self.last_run = self._own_last_run()
         self.query_one("#loading").display = False
+        self.show_planning_as()
         self.refresh_timeline()
         self.check_service()
 
@@ -254,9 +277,18 @@ class FocusDayScreen(Screen[None]):
         self.result_day = None
         for selector in ("#steps", "#unscheduled", "#doc"):
             self.query_one(selector, Static).update("")
+        self.query_one(ReconnectBanner).hide()
+        self.show_planning_as()
         self.refresh_timeline()
         self.refresh_bindings()
         self.check_service()
+
+    def show_planning_as(self) -> None:
+        """Whose focus day this is: the signed-in account's."""
+        name = self.focus_app.display_name
+        self.query_one("#planning-as", Static).update(
+            f"Planning as [b]{escape(name)}[/b]" if name else ""
+        )
 
     def _get(self, widget_id: str) -> str:
         return self.query_one(f"#{widget_id}", Input).value
@@ -405,6 +437,7 @@ class FocusDayScreen(Screen[None]):
         self, body: dict[str, Any], *, waiting: str, values: FormValues | None
     ) -> None:
         self.requested = True
+        self.query_one(ReconnectBanner).hide()
         self.show_waiting(waiting)
         try:
             outcome = await self.focus_app.client.focus_day(body)
@@ -429,6 +462,19 @@ class FocusDayScreen(Screen[None]):
                 failure, api_url=client.base_url, timeout=client.timeout
             )
         self.show_messages(lines, "error")
+        self.offer_next_step(failure.error)
+
+    def offer_next_step(self, error: ApiError | None) -> None:
+        """A 409 `reconnect_required` shows the reconnect banner; a 412 for a
+        Trello list nobody chose opens Choose list. The form is not touched."""
+        provider = reconnect_provider(error)
+        banner = self.query_one(ReconnectBanner)
+        if provider is not None:
+            banner.show(provider)
+        else:
+            banner.hide()
+        if needs_trello_list(error):
+            self.focus_app.choose_list()
 
     def _place_details(
         self, details: tuple[tuple[str, str], ...], values: FormValues | None
@@ -536,6 +582,7 @@ class FocusDayScreen(Screen[None]):
                         "so it cannot be retried from here."
                     )
             self.show_messages(lines, "error")
+            self.offer_next_step(result.error)
         self.refresh_bindings()
 
     # Actions
@@ -599,6 +646,8 @@ class FocusDayApp(App[None]):
         Binding("f", "focus_day", "Focus day"),
         Binding("s", "status", "Status"),
         Binding("a", "agent", "Agent"),
+        Binding("n", "connections", "Connections"),
+        Binding("u", "account", "Account"),
         Binding("escape", "leave_agent_field", show=False),
         Binding("q", "quit", "Quit"),
     ]
@@ -619,11 +668,14 @@ class FocusDayApp(App[None]):
         sign_in_timeout: float = SIGN_IN_TIMEOUT,
         clock: Callable[[], datetime] | None = None,
         sign_out_stores: Sequence[CredentialStore] = (),
+        connect_poll_interval: float = POLL_INTERVAL,
+        connect_timeout: float = CONNECT_TIMEOUT,
     ) -> None:
         """`credentials` defaults to memory only (sign in at every start);
         `notice` is shown once at start (credentials.open_store).
         `sign_out_stores` are the other places a sign-in may be kept, ended
-        too by Sign out (signout.other_stores)."""
+        too by Sign out (signout.other_stores). Connecting a provider polls
+        every `connect_poll_interval` seconds for up to `connect_timeout`."""
         super().__init__()
         self.agent_url = agent_url
         self.client = ApiClient(
@@ -644,6 +696,8 @@ class FocusDayApp(App[None]):
         self.notice = notice
         self.open_browser = open_browser
         self.sign_in_timeout = sign_in_timeout
+        self.connect_poll_interval = connect_poll_interval
+        self.connect_timeout = connect_timeout
         self._signing_in: asyncio.Future[None] | None = None
 
     def get_default_screen(self) -> Screen[Any]:
@@ -656,6 +710,8 @@ class FocusDayApp(App[None]):
     def on_mount(self) -> None:
         self.install_screen(StatusScreen(), name=STATUS_SCREEN)
         self.install_screen(AgentScreen(), name=AGENT_SCREEN)
+        self.install_screen(ConnectionsScreen(), name=CONNECTIONS_SCREEN)
+        self.install_screen(AccountScreen(), name=ACCOUNT_SCREEN)
         if self.notice:
             self.notify(self.notice, severity="warning", timeout=20)
         if self.client.credential is None:
@@ -693,12 +749,13 @@ class FocusDayApp(App[None]):
         await self.request_sign_in(message)
 
     def _open_screens(self) -> list[Screen[Any]]:
-        """Include mounted tabs even when another tab is visible."""
+        """The stacked screens, and the tab screens that are mounted but not
+        shown."""
         screens: list[Screen[Any]] = list(self.screen_stack)
-        for name in (STATUS_SCREEN, AGENT_SCREEN):
-            screen = self.get_screen(name)
-            if screen not in screens and screen.is_mounted:
-                screens.append(screen)
+        for name in TAB_SCREENS.values():
+            tab_screen = self.get_screen(name)
+            if tab_screen not in screens and tab_screen.is_mounted:
+                screens.append(tab_screen)
         return screens
 
     def account_changed(self) -> None:
@@ -710,22 +767,28 @@ class FocusDayApp(App[None]):
             return
         self.account = current
         for screen in self._open_screens():
-            if isinstance(screen, FocusDayScreen | StatusScreen | AgentScreen):
+            if isinstance(
+                screen,
+                FocusDayScreen
+                | StatusScreen
+                | AgentScreen
+                | ConnectionsScreen
+                | AccountScreen,
+            ):
                 screen.switch_account()
 
     def refresh_account(self) -> None:
-        """Show who is signed in on every open screen's tab line."""
+        """Show who is signed in on every open screen's tab line (and, on
+        Focus day, whose day it plans)."""
         for screen in self._open_screens():
-            if isinstance(screen, FocusDayScreen):
-                line = tab_line("focus_day", self.display_name)
-            elif isinstance(screen, StatusScreen):
-                line = tab_line("status", self.display_name)
-            elif isinstance(screen, AgentScreen):
-                line = tab_line("agent", self.display_name)
-            else:
+            tab = getattr(screen, "TAB", None)
+            if tab is None:
                 continue
+            line = tab_line(tab, self.display_name)
             for widget in screen.query("#tabs"):
                 cast(Static, widget).update(line)
+            if isinstance(screen, FocusDayScreen):
+                screen.show_planning_as()
 
     def get_system_commands(self, screen: Screen[Any]) -> Iterable[SystemCommand]:
         yield from super().get_system_commands(screen)
@@ -759,34 +822,45 @@ class FocusDayApp(App[None]):
             return isinstance(self.screen, AgentScreen) and isinstance(
                 self.focused, Input
             )
-        # Sign in first: no switching screens from the sign-in screen.
+        # Sign in first, and answer a dialog first: no switching screens
+        # from either.
         return not (
-            action in ("focus_day", "status", "agent")
-            and isinstance(self.screen, SignInScreen)
+            action in TAB_ACTIONS
+            and isinstance(self.screen, SignInScreen | ModalScreen)
         )
 
-    def action_focus_day(self) -> None:
-        if isinstance(self.screen, StatusScreen | AgentScreen):
+    def show_tab(self, tab: Tab) -> None:
+        """Switch to `tab`: back to the Focus day screen (which keeps its
+        form), then the tab's screen over it."""
+        if isinstance(self.screen, SignInScreen):
+            return
+        name = TAB_SCREENS.get(tab)
+        if name is not None and self.screen is self.get_screen(name):
+            return
+        while len(self.screen_stack) > 1 and not isinstance(
+            self.screen, FocusDayScreen
+        ):
             self.pop_screen()
-        self.call_after_refresh(self._focus_day)
+        if name is None:
+            self.call_after_refresh(self._focus_day)
+        else:
+            self.push_screen(name)
 
     def _focus_day(self) -> None:
         if isinstance(self.screen, FocusDayScreen):
             self.screen.query_one("#day", Input).focus()
 
+    def action_focus_day(self) -> None:
+        self.show_tab("focus_day")
+
     def action_status(self) -> None:
         if isinstance(self.screen, StatusScreen):
             self.screen.query_one("#query", Input).focus()
-        elif isinstance(self.screen, AgentScreen):
-            self.switch_screen(STATUS_SCREEN)
         else:
-            self.push_screen(STATUS_SCREEN)
+            self.show_tab("status")
 
     def action_agent(self) -> None:
-        if isinstance(self.screen, StatusScreen):
-            self.switch_screen(AGENT_SCREEN)
-        elif isinstance(self.screen, FocusDayScreen):
-            self.push_screen(AGENT_SCREEN)
+        self.show_tab("agent")
         self.call_after_refresh(self._focus_agent_question)
 
     def _focus_agent_question(self) -> None:
@@ -795,3 +869,30 @@ class FocusDayApp(App[None]):
 
     def action_leave_agent_field(self) -> None:
         self.screen.set_focus(None)
+
+    def action_connections(self) -> None:
+        self.show_tab("connections")
+
+    def action_account(self) -> None:
+        self.show_tab("account")
+
+    # Connecting a provider, and choosing the Trello list (#115)
+
+    def start_connect(self, provider: str) -> None:
+        """Connect (or reconnect) `provider` on the Connections screen."""
+        connections = cast(ConnectionsScreen, self.get_screen(CONNECTIONS_SCREEN))
+        if self.screen is connections:
+            connections.start_connect(provider)
+            return
+        connections.pending_connect = provider
+        self.show_tab("connections")
+
+    def choose_list(self) -> None:
+        """Open Choose list, unless it is already open."""
+        if not isinstance(self.screen, ChooseListScreen):
+            self.push_screen(ChooseListScreen(), self._list_chosen)
+
+    def _list_chosen(self, chosen: Connection | None) -> None:
+        connections = cast(ConnectionsScreen, self.get_screen(CONNECTIONS_SCREEN))
+        if chosen is not None and connections.is_mounted:
+            connections.refresh_connections()

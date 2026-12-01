@@ -121,7 +121,7 @@ def failed(
     *,
     retryable: bool = False,
     may_have_applied: bool = False,
-    details: list[dict[str, str]] | None = None,
+    details: object = None,
     plan: dict[str, Any] | None = None,
     created: dict[str, str] | None = None,
 ) -> dict[str, Any]:
@@ -214,7 +214,7 @@ def status_failed(
     message: str,
     *,
     retryable: bool = False,
-    details: list[dict[str, str]] | None = None,
+    details: object = None,
 ) -> dict[str, Any]:
     """An issue-status error body: `find_issue` or `read_plan` failing."""
     return {
