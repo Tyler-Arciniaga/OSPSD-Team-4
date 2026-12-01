@@ -19,6 +19,7 @@ from focus_day_tui.client import (
     SESSION_ENDED,
     SIGNED_OUT,
     SIGNED_OUT_EVERYWHERE,
+    AgentReply,
     ApiClient,
     RequestFailure,
     StatusAnswered,
@@ -81,7 +82,7 @@ async def test_agent_question_uses_agent_url_and_session_token(api: FakeApi) -> 
 
     answer = await client.ask_agent(question, agent_base_url="http://agent.test")
 
-    assert answer == "Alice is scheduled for 9 AM."
+    assert answer == AgentReply(answer="Alice is scheduled for 9 AM.")
     [request] = api.requests
     assert request.method == "POST"
     assert str(request.url) == "http://agent.test/v1/agent/messages"

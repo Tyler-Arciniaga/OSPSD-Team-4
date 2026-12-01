@@ -77,6 +77,19 @@ class Plan:
 
 
 @dataclass(frozen=True)
+class AgentProposal:
+    assignee: str
+    day: str
+    plan: Plan
+
+
+@dataclass(frozen=True)
+class AgentReply:
+    answer: str
+    proposal: AgentProposal | None = None
+
+
+@dataclass(frozen=True)
 class FocusDayResult:
     """A documented focus-day body: a proposal or a booking (200), or a step
     failure."""
@@ -725,8 +738,8 @@ class ApiClient:
         question: str,
         *,
         agent_base_url: str,
-    ) -> str | RequestFailure:
-        """Send a signed question to the configured agent and return its answer."""
+    ) -> AgentReply | RequestFailure:
+        """Send a signed question and parse the answer and optional preview."""
         url = f"{agent_base_url.rstrip('/')}/v1/agent/messages"
         sent = await self._send("POST", url, {"question": question})
         if isinstance(sent, RequestFailure):
@@ -736,9 +749,20 @@ class ApiClient:
         if status != 200:
             return RequestFailure("error", status, trace_id=trace_id)
 
-        if isinstance(body, dict):
-            answer = body.get("answer")
-            if isinstance(answer, str):
-                return answer
+        try:
+            data = _dict(body)
+            answer = _str(data.get("answer"))
+            if data.get("proposal") is None:
+                return AgentReply(answer)
 
-        return RequestFailure("unexpected", status, trace_id=trace_id)
+            proposal = _dict(data["proposal"])
+            return AgentReply(
+                answer,
+                AgentProposal(
+                    assignee=_str(proposal.get("assignee")),
+                    day=_str(proposal.get("day")),
+                    plan=parse_plan(proposal.get("plan")),
+                ),
+            )
+        except _Unexpected:
+            return RequestFailure("unexpected", status, trace_id=trace_id)

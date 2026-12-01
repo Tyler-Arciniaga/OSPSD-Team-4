@@ -4,7 +4,7 @@ import json
 import httpx
 import pytest
 
-from ospsd_team4_agent.service import run_agent, run_tool_call
+from ospsd_team4_agent.service import AgentResult, run_agent, run_tool_call
 
 
 def test_agent_sends_lookup_result_back_to_gemini() -> None:
@@ -44,7 +44,7 @@ def test_agent_sends_lookup_result_back_to_gemini() -> None:
         assert request.url.params["title"] == "login bug"
         return httpx.Response(200, json=lookup_result)
 
-    async def run() -> str:
+    async def run() -> AgentResult:
         async with (
             httpx.AsyncClient(transport=httpx.MockTransport(fake_gemini)) as gemini,
             httpx.AsyncClient(
@@ -60,7 +60,7 @@ def test_agent_sends_lookup_result_back_to_gemini() -> None:
                 api_key="test-key",
             )
 
-    assert asyncio.run(run()) == answer
+    assert asyncio.run(run()) == AgentResult(answer=answer)
     assert calls == ["gemini", "product", "gemini"]
 
 
@@ -104,7 +104,7 @@ def test_agent_recovers_from_invalid_lookup() -> None:
         assert dict(request.url.params) == {"issue_id": "demo-1"}
         return httpx.Response(200, json={"status": "no_approved_plan"})
 
-    async def run() -> str:
+    async def run() -> AgentResult:
         async with (
             httpx.AsyncClient(transport=httpx.MockTransport(fake_gemini)) as gemini,
             httpx.AsyncClient(
@@ -120,7 +120,7 @@ def test_agent_recovers_from_invalid_lookup() -> None:
                 api_key="test-key",
             )
 
-    assert asyncio.run(run()) == answer
+    assert asyncio.run(run()) == AgentResult(answer=answer)
     assert calls == ["gemini", "gemini", "product", "gemini"]
 
 
@@ -162,3 +162,65 @@ def test_preview_tool_routes(
             return await run_tool_call(client, call)
 
     assert asyncio.run(run()) == {"status": "proposed"}
+
+
+def test_agent_returns_exact_focus_day_proposal_for_review() -> None:
+    question = "Propose a focus day for Alice on December 1."
+    answer = "I found one focus block for Alice."
+    args = {"assignee": "alice", "day": "2026-12-01"}
+    plan = {
+        "blocks": [
+            {
+                "issue_id": "demo-1",
+                "title": "Draft the design doc",
+                "start": "2026-12-01T09:00:00-05:00",
+                "end": "2026-12-01T10:30:00-05:00",
+            }
+        ],
+        "unscheduled": [],
+    }
+    requests: list[httpx.Request] = []
+
+    def fake_gemini(request: httpx.Request) -> httpx.Response:
+        contents = json.loads(request.content)["contents"]
+        part: dict[str, object]
+        if len(contents) == 1:
+            part = {"functionCall": {"name": "propose_focus_day", "args": args}}
+        else:
+            feedback = contents[-1]["parts"][0]["functionResponse"]
+            assert feedback["response"]["plan"] == plan
+            part = {"text": answer}
+        content = {"role": "model", "parts": [part]}
+        return httpx.Response(200, json={"candidates": [{"content": content}]})
+
+    def fake_product(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        assert request.method == "POST"
+        assert request.url.path == "/v1/focus-day"
+        body = json.loads(request.content)
+        assert body["assignee"] == args["assignee"]
+        assert body["day"] == args["day"]
+        assert body["confirm"] is False
+        return httpx.Response(200, json={"status": "proposed", "plan": plan})
+
+    async def run() -> AgentResult:
+        async with (
+            httpx.AsyncClient(transport=httpx.MockTransport(fake_gemini)) as gemini,
+            httpx.AsyncClient(
+                base_url="http://product",
+                transport=httpx.MockTransport(fake_product),
+            ) as product,
+        ):
+            return await run_agent(
+                question,
+                gemini_client=gemini,
+                product_client=product,
+                model="test-model",
+                api_key="test-key",
+            )
+
+    result = asyncio.run(run())
+    assert len(requests) == 1
+    assert result.answer == answer
+    assert result.proposal is not None
+    assert result.proposal.model_dump(mode="json") == {**args, "plan": plan}

@@ -58,3 +58,56 @@ async def test_signed_in_user_can_ask_agent_and_return_to_focus_day(
         await settle(pilot)
         assert isinstance(app.screen, FocusDayScreen)
         assert app.screen.query_one("#assignee", Input).value == "alice"
+
+
+async def test_agent_screen_shows_exact_focus_day_preview(
+    make_app: Callable[..., FocusDayApp],
+    api: FakeApi,
+) -> None:
+    # The written answer omits the issue and times. These details must come
+    # from the structured proposal returned by the agent.
+    api.reply(
+        200,
+        {
+            "answer": "Here is your proposed focus day.",
+            "proposal": {
+                "assignee": "alice",
+                "day": "2026-12-01",
+                "plan": {
+                    "blocks": [
+                        {
+                            "issue_id": "demo-1",
+                            "title": "Draft the design doc",
+                            "start": "2026-12-01T09:00:00-05:00",
+                            "end": "2026-12-01T10:30:00-05:00",
+                        }
+                    ],
+                    "unscheduled": [],
+                },
+            },
+        },
+    )
+    app = make_app(agent_url="http://agent.test")
+
+    async with app.run_test(size=(120, 40)) as pilot:
+        await settle(pilot)
+        await pilot.press("escape", "a")
+        await settle(pilot)
+        assert isinstance(app.screen, AgentScreen)
+
+        field = app.screen.query_one("#agent-question", Input)
+        field.value = "Propose a focus day for Alice on December 1."
+        await pilot.press("enter")
+        await settle(pilot)
+
+        visible_text = "\n".join(
+            str(widget.render())
+            for widget in app.screen.query(Static)
+            if widget.display
+        )
+        assert "Here is your proposed focus day." in visible_text
+        assert "demo-1" in visible_text
+        assert "Draft the design doc" in visible_text
+        assert "09:00" in visible_text
+        assert "10:30" in visible_text
+        assert api.posts == []

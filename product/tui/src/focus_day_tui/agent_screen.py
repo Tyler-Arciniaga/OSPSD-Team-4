@@ -49,8 +49,27 @@ class AgentScreen(Screen[None]):
         if isinstance(result, RequestFailure):
             detail = f"HTTP {result.http_status}" if result.http_status else result.kind
             answer.update(f"Agent request failed ({detail}).")
-        else:
-            answer.update(result)
+            return
+
+        proposal = result.proposal
+        if proposal is None:
+            answer.update(result.answer)
+            return
+
+        lines = [
+            result.answer,
+            "",
+            f"Proposed focus day for {proposal.assignee} on {proposal.day}",
+        ]
+        for block in proposal.plan.blocks:
+            lines.append(
+                f"{block.start} – {block.end}  {block.title} ({block.issue_id})"
+            )
+        if not proposal.plan.blocks:
+            lines.append("No scheduled blocks.")
+        if proposal.plan.unscheduled:
+            lines.append("Unscheduled: " + ", ".join(proposal.plan.unscheduled))
+        answer.update("\n".join(lines))
 
     def switch_account(self) -> None:
         """Clear the previous user's question and answer when accounts change."""

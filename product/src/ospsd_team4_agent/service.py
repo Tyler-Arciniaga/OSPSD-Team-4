@@ -12,7 +12,7 @@ from ospsd_team4_agent.tools import (
     propose_focus_day,
     propose_progress,
 )
-from ospsd_team4_product.models import IssueStatusQuery
+from ospsd_team4_product.models import IssueStatusQuery, PlanModel
 
 
 class FocusDayArgs(BaseModel):
@@ -24,6 +24,19 @@ class FocusDayArgs(BaseModel):
 
 class ProgressArgs(FocusDayArgs):
     reports: list[ProgressReportInput] = Field(min_length=1)
+
+
+class FocusDayProposal(FocusDayArgs):
+    """The exact Focus Day plan returned for this assignee and day."""
+
+    plan: PlanModel
+
+
+class AgentResult(BaseModel):
+    """The agent's answer and any Focus Day proposal available for review."""
+
+    answer: str
+    proposal: FocusDayProposal | None = None
 
 
 async def run_tool_call(
@@ -94,12 +107,13 @@ async def run_agent(
     product_client: httpx.AsyncClient,
     model: str,
     api_key: str,
-) -> str:
-    """Answer one question, using the issue-status tool when needed."""
+) -> AgentResult:
+    """Answer one question and return the latest Focus Day preview for review."""
     conversation: list[dict[str, object]] = [
         {"role": "user", "parts": [{"text": question}]}
     ]
 
+    proposal: FocusDayProposal | None = None
     for _ in range(4):
         reply = await ask_gemini(
             gemini_client,
@@ -130,6 +144,15 @@ async def run_agent(
                     )
 
                 result = await run_tool_call(product_client, call)
+                if name == "propose_focus_day":
+                    proposal = None
+                    if result.get("status") == "proposed":
+                        args = FocusDayArgs.model_validate(call.get("args"))
+                        proposal = FocusDayProposal(
+                            assignee=args.assignee,
+                            day=args.day,
+                            plan=PlanModel.model_validate(result.get("plan")),
+                        )
                 response = {"name": name, "response": result}
                 if "id" in call:
                     response["id"] = call["id"]
@@ -140,7 +163,7 @@ async def run_agent(
         if tool_responses:
             conversation.append({"role": "user", "parts": tool_responses})
         elif answer_parts:
-            return "\n".join(answer_parts)
+            return AgentResult(answer="\n".join(answer_parts), proposal=proposal)
         else:
             raise ValueError("Gemini returned neither an answer nor a tool call.")
 
