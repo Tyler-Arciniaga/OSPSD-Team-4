@@ -52,8 +52,10 @@ the deployed service and run one focus day by hand.
 
 | Value | Kind | Where it is set |
 | --- | --- | --- |
-| `TRELLO_CONNECTOR`, `GOOGLE_CALENDAR_CONNECTOR`, `DROPBOX_CONNECTOR`, `DEFAULT_TIMEZONE` | Configuration | `product/infra/main.tf` |
+| `TRELLO_CONNECTOR`, `DROPBOX_CONNECTOR`, `DEFAULT_TIMEZONE` | Configuration | `product/infra/main.tf` |
+| `GOOGLE_CALENDAR_CONNECTOR` (#113) | Configuration | `product/infra/main.tf`: `ospsd_team4_product.connectors.google_calendar:from_env` in production, the fake connector on the disposable service |
 | `TOKEN_ENCRYPTION_KEYS` (#111) | Secret | Production: product Render environment group, by hand (product README, "Configuration", for how to generate one). Disposable: a throwaway key in `product/infra/main.tf` |
+| `GOOGLE_CALENDAR_CLIENT_ID`, `GOOGLE_CALENDAR_CLIENT_SECRET` (#113) | Secret | Product Render environment group, by hand, from the Web application OAuth client of [step 2](#2-google-calendar-oauth-client) (not the one Clerk uses). Not needed on the disposable service |
 | `TRELLO_API_KEY`, `DROPBOX_APP_KEY`, `DROPBOX_APP_SECRET` | Secret | Product Render environment group, by hand; for the real connectors (#112, #114) |
 | `TRELLO_TOKEN`, `TRELLO_LIST_ID`, `DROPBOX_REFRESH_TOKEN`, `CALENDAR_TOKEN_FILE`, `*_PROVIDER` | Removed (#111) | Nowhere: the service refuses to start if any is set |
 | `STATE_DB_URL` (production) | Secret | Product Render environment group, by hand: the state database's Internal Database URL ([State database](#state-database)) |
@@ -65,10 +67,10 @@ the deployed service and run one focus day by hand.
 | `RENDER_SERVICE_ID`, `SERVICE_URL` | Configuration | Variables of `product-production` and `product-disposable` |
 | `RENDER_API_KEY`, `TF_API_TOKEN`, `RENDER_OWNER_ID` | Secret / configuration | GitHub, as for HW2 |
 
-No credential is in the repository, the image or Terraform state. The token
-file is mounted at run time, never baked into the image (`.dockerignore`
-excludes every `*.json`, and the disposable check fails if a credential file
-is found in the image).
+No credential is in the repository, the image or Terraform state.
+(`.dockerignore` excludes every `*.json`, and the disposable check fails if
+a credential file is found in the image.) Users' Google tokens are stored
+only encrypted, in the state database.
 
 ## One-time setup (human only)
 
@@ -90,26 +92,38 @@ owner or a repository admin.
       `ospsd-team4-product-render` with the **CLI-driven workflow**.
 - [ ] **Settings, General, Execution Mode: Local** (as for HW2).
 
-### 2. Google Calendar test account (Team 5's calendar)
+### 2. Google Calendar OAuth client
 
-- [ ] Create a dedicated Google test account. Do not use a personal one.
-- [ ] In Google Cloud, create a project, enable the **Google Calendar API**,
-      configure the OAuth consent screen in **Testing** and add the test
-      account as a test user.
-- [ ] Create an OAuth client of type **Desktop app** and download its JSON.
-      Keep it outside the repository.
-- [ ] From `product/`, write the token file outside the repository:
+Each user connects their own Google Calendar (#113), so there is no shared
+token or token file. The service needs one OAuth client to ask for their
+consent.
 
-  ```sh
-  uv run python -m team5_calendar.authorize \
-    --client-secrets ~/.config/ospsd-team4/google-client.json \
-    --token-file ~/.config/ospsd-team4/google-calendar-token.json
-  ```
-
-- [ ] Testing-mode grants can expire (Google documents 7 days for refresh
-      tokens of apps in Testing). Re-authorize and replace the secret file
-      shortly before any demo or grading date. An expired token shows up as
-      `service_not_configured` on the `create_events` step.
+- [ ] In Google Cloud, create a project and enable the **Google Calendar
+      API**.
+- [ ] Configure the OAuth consent screen with exactly these scopes:
+      `openid`, `email` and `https://www.googleapis.com/auth/calendar.events`.
+      Add no other scope; never the full `calendar` scope.
+- [ ] Create an OAuth client of type **Web application**, separate from the
+      client Clerk uses for sign-in. Its authorized redirect URI is
+      `<PUBLIC_BASE_URL>/v1/connections/google_calendar/callback`, exactly
+      (for the default service, `https://ospsd-team4-product.onrender.com/v1/connections/google_calendar/callback`).
+- [ ] Set `GOOGLE_CALENDAR_CLIENT_ID` and `GOOGLE_CALENDAR_CLIENT_SECRET` in
+      the product Render environment group (the secrets env group), by hand.
+      Never commit them.
+- [ ] **Publish the consent screen: set its publishing status to "In
+      production" before launch.** While it is in **Testing**, Google expires
+      every refresh token after 7 days, so each user would have to
+      reconnect weekly. A user whose grant expired sees 409
+      `reconnect_required`.
+- [ ] While the consent screen is still in Testing, add every tester's
+      Google account as a **test user**; anyone else is refused at Google's
+      consent screen.
+- [ ] `openid` and `email` are non-sensitive scopes, but
+      `https://www.googleapis.com/auth/calendar.events` is a Google
+      **sensitive** scope. An app that is "In production" but not yet
+      verified by Google shows users an "unverified app" warning and has a
+      user cap until Google verifies it. That is acceptable for the course's
+      handful of testers.
 
 ### 3. Dropbox (Team 3's storage)
 
@@ -142,6 +156,9 @@ token without printing it: `jq -r .refresh_token ~/.config/ospsd-team4/dropbox_t
       `DROPBOX_APP_KEY`, `DROPBOX_APP_SECRET`. Never add `TRELLO_TOKEN`,
       `TRELLO_LIST_ID`, `DROPBOX_REFRESH_TOKEN` or `CALENDAR_TOKEN_FILE`:
       since #111 the service refuses to start with any of them set.
+- [ ] Add `GOOGLE_CALENDAR_CLIENT_ID` and `GOOGLE_CALENDAR_CLIENT_SECRET`
+      from the Web application OAuth client of
+      [step 2](#2-google-calendar-oauth-client).
 - [ ] Create the state database and add `STATE_DB_URL`
       ([State database](#state-database), steps 1 and 2).
 - [ ] Note the group's `evg-...` ID.
@@ -191,8 +208,10 @@ ID: the first release therefore stops after pushing the image.
 
 If step 5's deploy ends as `update_failed`, read the service log on Render:
 a `startup_config_invalid` line names the variable at fault (never its
-value), e.g. `TRELLO_TOKEN is set` or `Missing required configuration:
-TOKEN_ENCRYPTION_KEYS`.
+value), e.g. `TRELLO_TOKEN is set`, `Missing required configuration:
+TOKEN_ENCRYPTION_KEYS` or `Missing required configuration:
+GOOGLE_CALENDAR_CLIENT_ID` (add it from
+[step 2](#2-google-calendar-oauth-client)).
 
 **Upgrading a deployment from before #111.** The release with per-user
 connections refuses to start while the old variables are set. Before
@@ -201,6 +220,8 @@ delete `TRELLO_TOKEN`, `TRELLO_LIST_ID` and `DROPBOX_REFRESH_TOKEN` (the
 `google-calendar-token.json` secret file may be deleted too); then run
 **Terraform apply (product)**, which replaces the `*_PROVIDER` and
 `CALENDAR_TOKEN_FILE` service variables with the `*_CONNECTOR` ones.
+Since #113 production also needs `GOOGLE_CALENDAR_CLIENT_ID` and
+`GOOGLE_CALENDAR_CLIENT_SECRET` in the environment group.
 
 ## State database
 
@@ -287,4 +308,4 @@ or docs a faulty release created.
 - By hand: the environment group, the state database
   (`ospsd-team4-product-state`; deleting it deletes every saved plan), the
   GitHub environments and variable, the HCP workspace, the Google OAuth
-  client and token, the Dropbox app.
+  client, the Dropbox app.

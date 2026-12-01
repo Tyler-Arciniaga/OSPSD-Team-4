@@ -35,6 +35,10 @@ dependencies = [
     # Provider tokens are encrypted at rest with AES-256-GCM
     # (connections/crypto.py, #111).
     "cryptography>=46",
+    # The Google Calendar connector (connectors/google_calendar.py, #113)
+    # builds `google.oauth2.credentials.Credentials` for team5-calendar, so it
+    # is a direct dependency, not only team5-calendar's.
+    "google-auth>=2.59",
 ]
 
 [build-system]
@@ -46,7 +50,7 @@ build-backend = "uv_build"
 module-name = ["ospsd_team4_product", "ospsd_team4_agent"]
 [tool.uv.sources]
 team-4-issue-tracker-trello = { git = "https://github.com/Tyler-Arciniaga/OSPSD-Team-4.git", tag = "team-4-issue-tracker-trello-v1.0.0", subdirectory = "team-4-trello-impl" }
-team5-calendar = { git = "https://github.com/juno-junhyuk-lee/OSPSD-Team-5.git", tag = "team5-calendar-v0.1.0", subdirectory = "packages/team5-calendar" }
+team5-calendar = { git = "https://github.com/OSPSD-Team-5/OSPSD-Team-5.git", tag = "team5-calendar-v0.2.0", subdirectory = "packages/team5-calendar" }
 # Team 1 has not tagged its package yet: pinned to the reviewed commit on its
 # hw3-dropbox-package branch. Switch to a tag as soon as one exists.
 team1-dropbox-storage = { git = "https://github.com/Dayana20/sandbox.git", rev = "784be97fc111338c6746b9d7288bf84a333a9b16", subdirectory = "packages/team1_dropbox" }
@@ -72,6 +76,12 @@ extend-exclude = ["tui"]
 
 [tool.mypy]
 strict = true
+
+# google-auth is only partly typed. The Google Calendar connector (#113)
+# calls it, and nothing else does.
+[[tool.mypy.overrides]]
+module = "ospsd_team4_product.connectors.google_calendar"
+disallow_untyped_calls = false
 
 [tool.pyright]
 # Editors (pyright/basedpyright) resolve imports from the product venv, not the

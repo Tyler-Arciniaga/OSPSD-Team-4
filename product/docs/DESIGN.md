@@ -617,8 +617,14 @@ Error mappings and response bodies:
   - **`connector.py`:** one `Connector` per provider knows its OAuth flow
     (`authorize_url`, `exchange`, `identity`, `refresh`, `revoke`) and how
     to `build` its contract provider from one user's tokens. Real ones are
-    #112 to #114; `fakes/connectors.py` has in-memory OAuth servers whose
-    accounts each have their own tracker, calendar and storage.
+    #112 to #114, in `connectors/` (the only package that imports provider
+    SDKs); `fakes/connectors.py` has in-memory OAuth servers whose
+    accounts each have their own tracker, calendar and storage. `build`
+    also receives `ConnectionHooks` (#113): `save_tokens`, for tokens the
+    provider's library refreshed during a call, and `grant_rejected`, which
+    marks the connection `reconnect_required`. The Google Calendar connector
+    (`connectors/google_calendar.py`) wraps team5-calendar's service so that
+    both happen, even when the call itself fails.
   - **Tables** (migrations 3 and 4 in `schema.py`): `provider_connections`, one row per (user,
     provider), with a new `id` on every connect, `status`
     (`active` | `reconnect_required`), the account, scopes, settings and
@@ -1022,7 +1028,7 @@ failure of a read step during the proposal has the same body.
 | Calendar fails on the first block | 502 `provider_error` (or another mapped code), `failed`, step `create_events` | No events, no doc | Replay if `retryable` | Same path as the next row with an empty `created`; `status` is `failed` because no event exists |
 | Calendar fails on block k of n | 502 `provider_error`, `partial` | Blocks 1 to k-1 booked and in `created`; no doc | Replay: existing events are kept, only the missing ones are created, then the doc is written. If k is 1, `created` is empty and nothing was booked: confirm again instead | `test_calendar_failure_on_block_two_of_three`, `test_replay_after_a_calendar_failure_creates_only_the_missing_events`, `test_a_run_that_booked_nothing_is_confirmed_again_not_replayed` |
 | Uncertain create | 502 `provider_error`, `may_have_applied: true`, not retryable | Events before it in `created`; this one may exist with no known ID | Check the calendar first. Replaying anyway can create a duplicate | `test_uncertain_create_is_reported_and_not_retried` |
-| Calendar token missing, expired or revoked | 503 `service_not_configured`, step `create_events` | Nothing new | Operator re-authorizes and replaces the secret file (DEPLOYMENT.md, step 2); then replay, or confirm again if `created` is empty | `test_expired_calendar_token_is_a_configuration_failure` |
+| Calendar grant revoked or expired (Google rejects the user's refresh token, or team5-calendar reports `PROVIDER_UNAVAILABLE`, retryable=False) | 409 `reconnect_required` (`details.provider: google_calendar`) on the failing step (`create_events`, or `mark_blocks_done` for progress); `created` lists only the events that exist. The connection is marked `reconnect_required` and its tokens dropped | Events booked before the failure stay | The user reconnects (`POST /v1/connections/google_calendar`), then replays, or confirms again if `created` is empty. A temporary Google outage (`retryable=True`) is a retryable `provider_error` and leaves the connection `active` | `test_revoked_calendar_grant_needs_a_reconnect`, `test_ac7_ac9_a_revoked_grant_during_create_events_is_409_reconnect_required`, `test_ac6_a_revoked_refresh_token_needs_a_reconnect_and_calls_no_calendar`, `test_ac8_a_retryable_calendar_outage_keeps_the_connection` |
 | Doc write fails after all events exist | Storage's code (for example 502 `provider_error`, `retryable: true` (F4)), `partial`, step `write_standup_doc` | Every event booked and in `created`; no doc, or possibly the doc (`may_have_applied`), which is harmless because rewriting it gives the same bytes | Replay: every event is confirmed with `get`, none recreated, and only the doc is written | `test_doc_failure_after_events_is_partial`, `test_replay_after_a_doc_failure_only_writes_the_doc` |
 | Doc folder missing (the operator has not created it) | 503 `service_not_configured`, `partial`, step `write_standup_doc`, not retryable (F2) | Every event booked and in `created`; no doc | Operator creates the folder (DEPLOYMENT.md, step 3); then replay | `test_missing_doc_folder_is_a_configuration_failure` |
 | Doc write fails with no events (empty plan) | Storage's code, `failed` | Nothing | Replay or retry | `test_storage_failure_with_no_events_is_failed` |

@@ -15,6 +15,7 @@ from datetime import UTC, datetime, timedelta
 from ospsd_team4_product.connections.connector import (
     AccountIdentity,
     AuthorizationFailed,
+    ConnectionHooks,
     Provider,
     TokenSet,
 )
@@ -60,7 +61,12 @@ class StatelessConnector[R]:
     def revoke(self, tokens: TokenSet) -> bool:
         return True
 
-    def build(self, tokens: TokenSet, settings: Mapping[str, object]) -> R:
+    def build(
+        self,
+        tokens: TokenSet,
+        settings: Mapping[str, object],
+        hooks: ConnectionHooks | None = None,
+    ) -> R:
         account = tokens.access_token.removeprefix(PREFIX)
         if account not in self._accounts:
             self._accounts[account] = self._make()

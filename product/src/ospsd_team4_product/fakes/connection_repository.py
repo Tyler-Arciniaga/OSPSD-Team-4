@@ -68,11 +68,20 @@ class InMemoryConnectionRepository:
             self._rows[(record.user_id, record.provider)] = record
 
     def save_tokens(
-        self, user_id: uuid.UUID, provider: Provider, tokens: TokenSet, now: datetime
+        self,
+        user_id: uuid.UUID,
+        provider: Provider,
+        tokens: TokenSet,
+        now: datetime,
+        *,
+        connection_id: uuid.UUID | None = None,
     ) -> bool:
         with self._lock:
             row = self._rows.get((user_id, provider))
-            if row is None:
+            if row is None or (
+                connection_id is not None
+                and (row.id != connection_id or row.status != "active")
+            ):
                 return False
             self._rows[(user_id, provider)] = replace(
                 row,
@@ -84,14 +93,21 @@ class InMemoryConnectionRepository:
             return True
 
     def mark_reconnect_required(
-        self, user_id: uuid.UUID, provider: Provider, now: datetime
-    ) -> None:
+        self,
+        user_id: uuid.UUID,
+        provider: Provider,
+        now: datetime,
+        *,
+        connection_id: uuid.UUID | None = None,
+    ) -> bool:
         with self._lock:
             row = self._rows.get((user_id, provider))
-            if row is not None:
-                self._rows[(user_id, provider)] = replace(
-                    row, status="reconnect_required", tokens=None, updated_at=now
-                )
+            if row is None or (connection_id is not None and row.id != connection_id):
+                return False
+            self._rows[(user_id, provider)] = replace(
+                row, status="reconnect_required", tokens=None, updated_at=now
+            )
+            return True
 
     @contextmanager
     def lock_for_refresh(

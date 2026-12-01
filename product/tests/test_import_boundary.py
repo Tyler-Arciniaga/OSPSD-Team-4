@@ -1,11 +1,13 @@
 """Which modules may know about which packages.
 
-- No module imports a provider implementation or SDK. Implementations are
-  reached only through the *_PROVIDER import paths, which config.py resolves
-  with importlib and factories.py calls.
+- No module imports a provider implementation or SDK, except the real
+  connectors in connectors/ (#113), the only place they live. Nothing imports
+  connectors/: each connector is reached only through its *_CONNECTOR import
+  path, which config.py resolves with importlib.
 - Partner contract types (calendar, storage, and the tracker's interface and
-  models) are known only to the adapters, the factories, the fakes and the
-  connector protocol (connections/connector.py), whose `build` returns them. The
+  models) are known only to the adapters, the factories, the fakes, the
+  connectors and the connector protocol (connections/connector.py), whose
+  `build` returns them. The
   orchestrator, planner, doc and endpoint see StepError and plain values.
   The HW1 error model (`issue_tracker_contract.errors`) is shared by all.
 - The planner and doc renderer are pure: standard library only.
@@ -13,7 +15,7 @@
   The sign-in store (auth/store.py) and the connection repository
   (connections/store.py) are the only other modules that do.
 - httpx is a provider SDK everywhere except auth/clerk.py, where it is this
-  service's own client for Clerk (#107).
+  service's own client for Clerk (#107), and connectors/.
 """
 
 import ast
@@ -51,7 +53,13 @@ PARTNER_CONTRACTS = {
     "issue_tracker_contract.models",
 }
 # Modules (relative to the package) allowed to import partner contracts.
-CONTRACT_AWARE = ("adapters/", "fakes/", "factories.py", "connections/connector.py")
+CONTRACT_AWARE = (
+    "adapters/",
+    "fakes/",
+    "connectors/",
+    "factories.py",
+    "connections/connector.py",
+)
 PURE = {"planner.py", "doc.py"}
 STDLIB_FOR_PURE = {"re", "collections", "dataclasses", "datetime", "typing", "zoneinfo"}
 
@@ -85,10 +93,32 @@ CLERK_CLIENT = "auth/clerk.py"
 CLERK_SDKS = {"httpx"}
 
 
+# The real connectors (#113): the only modules that import provider SDKs and
+# implementations, and reached by nothing else.
+CONNECTORS = "connectors/"
+
+
+def in_connectors(path: Path) -> bool:
+    return relative(path).startswith(CONNECTORS)
+
+
 @pytest.mark.parametrize("path", modules(), ids=relative)
 def test_no_module_imports_an_implementation_or_sdk(path: Path) -> None:
+    if in_connectors(path):
+        return
     allowed = CLERK_SDKS if relative(path) == CLERK_CLIENT else set()
     assert imported_names(path) & (IMPLEMENTATIONS | SDKS) - allowed == set()
+
+
+@pytest.mark.parametrize("path", modules(), ids=relative)
+def test_nothing_imports_the_real_connectors(path: Path) -> None:
+    if in_connectors(path):
+        return
+    assert not {
+        name
+        for name in imported_names(path)
+        if name.startswith("ospsd_team4_product.connectors")
+    }, relative(path)
 
 
 @pytest.mark.parametrize("path", modules(), ids=relative)
@@ -125,6 +155,14 @@ def test_only_tests_and_configuration_select_the_fakes() -> None:
         if relative(path).startswith("fakes/"):
             continue
         assert "ospsd_team4_product.fakes" not in imported_names(path), relative(path)
+
+
+def test_the_real_connectors_import_only_what_they_need() -> None:
+    """connectors/ may use SDKs, implementations, jwt and partner contracts,
+    but never the fakes."""
+    for path in modules():
+        if in_connectors(path):
+            assert "ospsd_team4_product.fakes" not in imported_names(path)
 
 
 def test_importing_the_app_loads_no_implementation() -> None:

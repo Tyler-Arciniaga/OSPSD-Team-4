@@ -65,10 +65,15 @@ def _base_url(
     )
 
 
+def public_base_url(environ: Mapping[str, str] = os.environ) -> str:
+    """PUBLIC_BASE_URL, validated, without a trailing slash."""
+    return _base_url(PUBLIC_BASE_URL, environ, allow_local_http=True)
+
+
 def load_auth_config(environ: Mapping[str, str] = os.environ) -> AuthConfig:
     """Return the validated sign-in configuration, or raise ConfigError."""
     return AuthConfig(
-        public_base_url=_base_url(PUBLIC_BASE_URL, environ, allow_local_http=True),
+        public_base_url=public_base_url(environ),
         clerk_issuer=_base_url(CLERK_ISSUER, environ, allow_local_http=False),
         clerk_client_id=_required(CLERK_CLIENT_ID, environ),
         clerk_client_secret=_required(CLERK_CLIENT_SECRET, environ),

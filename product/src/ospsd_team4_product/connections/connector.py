@@ -12,7 +12,7 @@ This is the only module in `connections/` that knows the partner contract
 types (tests/test_import_boundary.py).
 """
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Literal, NamedTuple, Protocol, cast, get_args
@@ -97,6 +97,23 @@ class AuthorizationFailed(Exception):
         self.error = error
 
 
+@dataclass(frozen=True)
+class ConnectionHooks:
+    """Lets a provider built for one request report what happened to its
+    grant during a call (#113), because only the provider's own library sees
+    it: a refresh it did mid-call, or a grant the provider rejected.
+
+    `save_tokens` saves tokens the library replaced
+    (`ConnectionService.save_if_changed`). `grant_rejected` marks the
+    connection `reconnect_required` (`ConnectionService.mark_reconnect_required`).
+    Both are bound to the user and provider the provider was built for, and
+    either may be ignored by a provider that never sees such events.
+    """
+
+    save_tokens: Callable[[TokenSet], object]
+    grant_rejected: Callable[[], object]
+
+
 class Connector[P](Protocol):
     """One provider's OAuth flow and provider construction (#111, step 3).
 
@@ -142,8 +159,18 @@ class Connector[P](Protocol):
         """Revoke the grant at the provider; False if that failed."""
         ...
 
-    def build(self, tokens: TokenSet, settings: Mapping[str, object]) -> P:
-        """The contract provider acting as this account. No network call."""
+    def build(
+        self,
+        tokens: TokenSet,
+        settings: Mapping[str, object],
+        hooks: ConnectionHooks | None = None,
+    ) -> P:
+        """The contract provider acting as this account. No network call.
+
+        `hooks` (#113) is passed by `ConnectionService.providers_for`; a
+        connector whose provider can refresh a grant on its own, or learn
+        that it was revoked, during a call uses it to report that. Every
+        connector accepts it and may ignore it."""
         ...
 
 
@@ -242,6 +269,9 @@ def load_connectors(import_paths: Mapping[Provider, str]) -> ConnectorSet:
 
     The paths come from `connector_paths_from_env` (TRELLO_CONNECTOR,
     GOOGLE_CALENDAR_CONNECTOR, DROPBOX_CONNECTOR).
+
+    A ConfigError from the factory itself (a connector's `from_env` naming a
+    missing variable) is passed on unchanged.
     """
     # Keyed by variable name, so every error names the variable (never a value).
     paths = {
@@ -253,6 +283,9 @@ def load_connectors(import_paths: Mapping[Provider, str]) -> ConnectorSet:
         factory = resolve_import_path(variable, paths)
         try:
             connector = factory()
+        except ConfigError:
+            # The connector's own message names its variable, never a value.
+            raise
         except Exception:  # noqa: BLE001  (any failure means unusable configuration)
             raise ConfigError(
                 f"{variable} names a connector that could not be built"

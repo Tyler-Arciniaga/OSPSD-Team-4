@@ -23,6 +23,7 @@ from typing import Literal, Protocol
 
 from ospsd_team4_product.connections.connector import (
     PROVIDERS,
+    ConnectionHooks,
     Connector,
     ConnectorSet,
     Provider,
@@ -75,11 +76,32 @@ class ConnectionService(Protocol):
         ...
 
     def save_if_changed(
-        self, user_id: uuid.UUID, provider: Provider, tokens: TokenSet
+        self,
+        user_id: uuid.UUID,
+        provider: Provider,
+        tokens: TokenSet,
+        *,
+        connection_id: uuid.UUID | None = None,
     ) -> bool:
         """Save tokens a provider library replaced during a call (#113).
         Returns whether anything was saved; a connection removed meanwhile is
-        not recreated."""
+        not recreated. With `connection_id`, only that connection is
+        written: if the user disconnected and connected again since, the new
+        connection (another `id`) is left alone."""
+        ...
+
+    def mark_reconnect_required(
+        self,
+        user_id: uuid.UUID,
+        provider: Provider,
+        *,
+        connection_id: uuid.UUID | None = None,
+    ) -> bool:
+        """The provider rejected the grant during a call (#113): set the
+        connection `reconnect_required` and drop its tokens. Returns False,
+        changing nothing, if there is no active connection (it was removed
+        or already marked), or, with `connection_id`, if the current one has
+        another `id`."""
         ...
 
     def record(self, user_id: uuid.UUID, provider: Provider) -> ConnectionRecord | None:
@@ -149,14 +171,32 @@ class RepositoryConnectionService:
             else None,
         )
 
+    def _hooks(
+        self, user_id: uuid.UUID, provider: Provider, connection_id: uuid.UUID
+    ) -> ConnectionHooks:
+        """Hooks that act only on the connection the provider was built from:
+        a disconnect and reconnect (maybe another account) while a request
+        runs must not let its old grant write to, or mark, the new one."""
+        return ConnectionHooks(
+            save_tokens=lambda tokens: self.save_if_changed(
+                user_id, provider, tokens, connection_id=connection_id
+            ),
+            grant_rejected=lambda: self.mark_reconnect_required(
+                user_id, provider, connection_id=connection_id
+            ),
+        )
+
     def _build(
         self, user_id: uuid.UUID, provider: Provider
-    ) -> tuple[TokenSet, Mapping[str, object]]:
+    ) -> tuple[TokenSet, Mapping[str, object], ConnectionHooks]:
+        # The id first: if the connection is replaced while the tokens are
+        # read, the hooks then act on nothing rather than on the new one.
+        first = self._repository.get(user_id, provider)
         tokens = self.tokens(user_id, provider)
         record = self._repository.get(user_id, provider)
-        if record is None:  # disconnected since tokens() read it
+        if first is None or record is None:  # disconnected since tokens() read it
             raise ReconnectRequired(provider, "not_connected")
-        return tokens, record.settings
+        return tokens, record.settings, self._hooks(user_id, provider, first.id)
 
     def record(self, user_id: uuid.UUID, provider: Provider) -> ConnectionRecord | None:
         return self._repository.get(user_id, provider)
@@ -239,12 +279,47 @@ class RepositoryConnectionService:
         )
 
     def save_if_changed(
-        self, user_id: uuid.UUID, provider: Provider, tokens: TokenSet
+        self,
+        user_id: uuid.UUID,
+        provider: Provider,
+        tokens: TokenSet,
+        *,
+        connection_id: uuid.UUID | None = None,
     ) -> bool:
         record = self._repository.get(user_id, provider)
-        if record is None or record.status != "active" or record.tokens == tokens:
+        if (
+            record is None
+            or record.status != "active"
+            or record.tokens == tokens
+            or (connection_id is not None and record.id != connection_id)
+        ):
             return False
-        return self._repository.save_tokens(user_id, provider, tokens, self._now())
+        # The repository checks the id again in the write itself.
+        return self._repository.save_tokens(
+            user_id, provider, tokens, self._now(), connection_id=connection_id
+        )
+
+    def mark_reconnect_required(
+        self,
+        user_id: uuid.UUID,
+        provider: Provider,
+        *,
+        connection_id: uuid.UUID | None = None,
+    ) -> bool:
+        record = self._repository.get(user_id, provider)
+        if record is None or record.status != "active":
+            return False
+        if not self._repository.mark_reconnect_required(
+            user_id, provider, self._now(), connection_id=connection_id
+        ):
+            return False
+        # Security event: never log tokens, only who and which provider.
+        logger.warning(
+            "security event: %s grant rejected during a call; user %s must reconnect",
+            provider,
+            user_id,
+        )
+        return True
 
     def record_connection(
         self,

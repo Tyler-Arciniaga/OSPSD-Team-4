@@ -48,7 +48,9 @@ a log line naming the variable, never its value (see
 | Variable | Required | Meaning |
 | --- | --- | --- |
 | `TRELLO_CONNECTOR` | yes | `module:attr` of a no-argument callable returning the Trello connector (`connections/connector.py` `Connector`) |
-| `GOOGLE_CALENDAR_CONNECTOR` | yes | The same, for Google Calendar |
+| `GOOGLE_CALENDAR_CONNECTOR` | yes | The same, for Google Calendar. The real one is `ospsd_team4_product.connectors.google_calendar:from_env` (#113) |
+| `GOOGLE_CALENDAR_CLIENT_ID` | with the real Google Calendar connector | The client ID of the **Web application** OAuth client users connect their own Google Calendar through. Separate from Clerk's client. Not read when a fake connector is selected ([DEPLOYMENT.md, Google Calendar OAuth client](docs/DEPLOYMENT.md#2-google-calendar-oauth-client)) |
+| `GOOGLE_CALENDAR_CLIENT_SECRET` | with the real Google Calendar connector | Its client secret. A secret: never logged or printed. The client's redirect URI is `<PUBLIC_BASE_URL>/v1/connections/google_calendar/callback` |
 | `DROPBOX_CONNECTOR` | yes | The same, for Dropbox |
 | `TOKEN_ENCRYPTION_KEYS` | yes | Keys that encrypt users' provider tokens at rest: `<version>:<base64 of 32 bytes>`, comma-separated, the first one current, e.g. `2:<new>,1:<old>` during a rotation. A secret: never logged or printed. Generate one with `uv run python -c "from ospsd_team4_product.connections.crypto import new_key_entry; print(new_key_entry(1))"`. Losing it means every user must reconnect ([DESIGN.md, Token encryption](docs/DESIGN.md#token-encryption)) |
 | `STATE_DB_URL` | yes | The state database every instance shares: a `postgresql://user:password@host:port/database` URL, or `memory://` for the in-memory store (one process only, for tests and the disposable service). Holds a password: treat it as a secret ([DESIGN.md, State store](docs/DESIGN.md#state-store)) |
@@ -76,7 +78,7 @@ connections](docs/DESIGN.md#provider-connections)). Connector values:
 | | Real connector | Fake (tests, disposable service) |
 | --- | --- | --- |
 | Trello | #112 | `ospsd_team4_product.fakes.connectors:FakeTrelloConnector` |
-| Google Calendar | #113 | `ospsd_team4_product.fakes.connectors:FakeGoogleCalendarConnector` |
+| Google Calendar | `ospsd_team4_product.connectors.google_calendar:from_env` (#113) | `ospsd_team4_product.fakes.connectors:FakeGoogleCalendarConnector` |
 | Dropbox | #114 | `ospsd_team4_product.fakes.connectors:FakeDropboxConnector` |
 
 Each fake connector has an in-memory OAuth server whose accounts each have

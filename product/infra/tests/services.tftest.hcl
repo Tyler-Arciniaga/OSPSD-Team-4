@@ -34,6 +34,10 @@ run "production_starts_on_the_bootstrap_digest_with_the_connectors" {
     error_message = "Production must set every *_CONNECTOR variable, or it refuses to start."
   }
   assert {
+    condition     = render_web_service.product.env_vars["GOOGLE_CALENDAR_CONNECTOR"].value == "ospsd_team4_product.connectors.google_calendar:from_env"
+    error_message = "Production must use the per-user Google Calendar connector."
+  }
+  assert {
     condition = alltrue([
       for name in var.refused_variables :
       !contains(keys(render_web_service.product.env_vars), name) && !contains(output.required_secrets.env_vars, name)
@@ -43,6 +47,13 @@ run "production_starts_on_the_bootstrap_digest_with_the_connectors" {
   assert {
     condition     = contains(output.required_secrets.env_vars, "TOKEN_ENCRYPTION_KEYS") && !contains(keys(render_web_service.product.env_vars), "TOKEN_ENCRYPTION_KEYS")
     error_message = "Production's TOKEN_ENCRYPTION_KEYS must come from the env group, set by hand, never from Terraform."
+  }
+  assert {
+    condition = alltrue([
+      for name in ["GOOGLE_CALENDAR_CLIENT_ID", "GOOGLE_CALENDAR_CLIENT_SECRET"] :
+      contains(output.required_secrets.env_vars, name) && !contains(keys(render_web_service.product.env_vars), name)
+    ])
+    error_message = "The Google Calendar OAuth client must come from the env group, set by hand, never from Terraform."
   }
   assert {
     condition     = render_env_group_link.secrets.service_ids == toset([render_web_service.product.id])
@@ -105,6 +116,13 @@ run "disposable_service_runs_the_fakes_without_secrets" {
       startswith(render_web_service.disposable[0].env_vars[name].value, "ospsd_team4_product.fakes.connectors:")
     ])
     error_message = "The disposable service must select the fake connectors."
+  }
+  assert {
+    condition = alltrue([
+      for name in ["GOOGLE_CALENDAR_CLIENT_ID", "GOOGLE_CALENDAR_CLIENT_SECRET"] :
+      !contains(keys(render_web_service.disposable[0].env_vars), name)
+    ])
+    error_message = "The disposable service needs no Google client."
   }
   assert {
     condition = alltrue([

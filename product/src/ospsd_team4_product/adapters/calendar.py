@@ -12,7 +12,7 @@ from calendar_contract import ErrorCode as CalendarCode
 from issue_tracker_contract.errors import ErrorCode
 from pydantic import ValidationError
 
-from ospsd_team4_product.errors import Step, StepError
+from ospsd_team4_product.errors import ProductErrorCode, Step, StepError
 from ospsd_team4_product.planner import Block
 
 logger = logging.getLogger(__name__)
@@ -36,7 +36,7 @@ _UNCERTAIN_CREATE = (
     "The calendar did not confirm whether the event was created. "
     "Check the calendar before retrying"
 )
-_NOT_AUTHORIZED = "The calendar's authorization is missing or expired"
+RECONNECT_MESSAGE = "Connect google_calendar again, then retry."
 
 
 def event_title(issue_title: str) -> str:
@@ -48,12 +48,16 @@ def event_title(issue_title: str) -> str:
 
 
 def _translate_error(exc: CalendarError, *, write: bool) -> StepError:
+    """The same mapping serves `create_events`, replay and `mark_blocks_done`."""
     if exc.code == CalendarCode.PROVIDER_UNAVAILABLE and not exc.retryable:
+        # The user's own Google grant was revoked or is invalid (#113): they
+        # connect again and replay. The connection is marked by the connector.
         return StepError(
             STEP,
-            ErrorCode.SERVICE_NOT_CONFIGURED,
-            _NOT_AUTHORIZED,
-            cause="calendar_authorization_unavailable",
+            ProductErrorCode.RECONNECT_REQUIRED,
+            RECONNECT_MESSAGE,
+            details={"provider": "google_calendar", "reason": "revoked"},
+            cause="calendar_grant_rejected",
         )
     if exc.code == CalendarCode.PROVIDER_ERROR and write and not exc.retryable:
         return StepError(
@@ -165,6 +169,7 @@ class CalendarAdapter:
                 ),
                 retryable=error.retryable,
                 may_have_applied=error.may_have_applied,
+                details=error.details,
                 cause=error.cause,
             ) from None
 
