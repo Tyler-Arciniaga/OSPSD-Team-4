@@ -72,7 +72,11 @@ def test_connect_stores_an_active_connection_and_reports_it(alice: Api) -> None:
     assert set(trello) == STATUS_FIELDS
     assert trello["status"] == "connected"
     assert trello["account_label"] == "alice-trello@trello.fake.test"
-    assert trello["scopes"] == ["offline_access", "read:board:trello"]
+    assert trello["scopes"] == [
+        "offline_access",
+        "read:board:trello",
+        "write:board:trello",
+    ]
     assert trello["connected_at"] is not None
     assert connections["dropbox"] == {
         "provider": "dropbox",
@@ -240,15 +244,24 @@ def test_no_route_names_a_connection_or_user() -> None:
         "/v1/connections",
         "/v1/connections/{provider}",
         "/v1/connections/{provider}/callback",
+        # #112: the Trello list the caller chooses, by the list's own ID.
+        "/v1/connections/trello/lists",
+        "/v1/connections/trello/settings",
     }
     methods = 0
-    for operations in paths.values():
-        for operation in operations.values():
+    for path, operations in paths.items():
+        for method, operation in operations.items():
             methods += 1
             names = {param["name"] for param in operation.get("parameters", [])}
             assert names <= {"provider", "state", "code", "error"}
-            assert "requestBody" not in operation
-    assert methods == 4
+            if (path, method) == ("/v1/connections/trello/settings", "put"):
+                # The one body (#112): the chosen list's own ID, nothing else.
+                schema = app.openapi()["components"]["schemas"]["SettingsBody"]
+                assert set(schema["properties"]) == {"list_id"}
+                assert schema["additionalProperties"] is False
+            else:
+                assert "requestBody" not in operation
+    assert methods == 6
 
 
 def test_disconnecting_leaves_the_other_users_connection(both: Api) -> None:

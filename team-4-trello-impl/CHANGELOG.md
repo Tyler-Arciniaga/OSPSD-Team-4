@@ -5,6 +5,26 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 versions follow [semantic versioning](https://semver.org/). Each version is
 released as the annotated tag `team-4-issue-tracker-trello-vX.Y.Z`.
 
+## [1.2.0] - 2026-12-01
+
+Released as the tag `team-4-issue-tracker-trello-v1.2.0` once the live check
+confirmed that `https://trello.com/1` accepts an OAuth 2.0 bearer token
+([#112](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/112),
+`product/docs/evidence/trello-oauth.md`).
+
+### Added
+
+- Optional keyword-only constructor argument `access_token`:
+  `TrelloIssueProvider(*, api_key=None, token=None, list_id=None, access_token=None)`.
+  With it, every request sends `Authorization: Bearer <access_token>` to
+  `BEARER_API_BASE` (`https://trello.com/1`) and carries no key or token in
+  the URL.
+
+### Changed
+
+- Passing `access_token` together with `api_key` or `token` raises
+  `ValueError`. Key and token mode is unchanged.
+
 ## [1.1.0] - Unreleased
 
 ### Added

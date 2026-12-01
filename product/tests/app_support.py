@@ -29,8 +29,8 @@ from ospsd_team4_product.fakes.connectors import (
     FakeConnector,
     FakeConnectors,
     FakeGoogleCalendarConnector,
-    FakeTrelloConnector,
     fake_connectors,
+    fake_list_id,
 )
 from tests.connections.support import complete_oauth
 from tests.helpers import FAKE_AUTH_ENV
@@ -54,13 +54,16 @@ _current: FakeConnectors | None = None
 # A test's own Dropbox connector (the real one over a fake Dropbox, #114),
 # used instead of the fake one while set.
 _dropbox: Any = None
+# The same for Trello (the real connector over a fake Trello, #112).
+_trello: Any = None
 
 
 def reset() -> FakeConnectors:
     """Fresh fake connectors for the next test (conftest.py)."""
-    global _current, _dropbox
+    global _current, _dropbox, _trello
     _current = fake_connectors()
     _dropbox = None
+    _trello = None
     return _current
 
 
@@ -71,12 +74,19 @@ def use_dropbox(replacement: Any) -> None:
     _dropbox = replacement
 
 
+def use_trello(replacement: Any) -> None:
+    """Make TRELLO_CONNECTOR (`trello_connector`) name `replacement` for the
+    rest of this test. Set it before the app starts."""
+    global _trello
+    _trello = replacement
+
+
 def current() -> FakeConnectors:
     return _current if _current is not None else reset()
 
 
-def trello_connector() -> FakeTrelloConnector:
-    return current().trello
+def trello_connector() -> Any:
+    return _trello if _trello is not None else current().trello
 
 
 def google_calendar_connector() -> FakeGoogleCalendarConnector:
@@ -140,7 +150,9 @@ def connect(
     flow itself is covered in tests/connections/test_endpoints.py)."""
     service: RepositoryConnectionService = app.state.connections
     tokens = complete_oauth(connector(provider), account_id)
-    return service.record_connection(user_id, provider, tokens)
+    # A Trello connection needs a chosen list before any operation (#112).
+    settings = {"list_id": fake_list_id(account_id)} if provider == "trello" else None
+    return service.record_connection(user_id, provider, tokens, settings)
 
 
 def connect_all(app: Any, user_id: uuid.UUID, name: str) -> None:

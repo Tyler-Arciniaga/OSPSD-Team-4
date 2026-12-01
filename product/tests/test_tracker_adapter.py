@@ -5,7 +5,8 @@ from issue_tracker_contract.errors import ErrorCode, ServiceError
 from issue_tracker_contract.models import MAX_LIST_LIMIT, Issue
 
 from ospsd_team4_product.adapters.tracker import IssueList, TrackerAdapter
-from ospsd_team4_product.errors import StepError
+from ospsd_team4_product.connections.connector import ReconnectRequired
+from ospsd_team4_product.errors import ProductErrorCode, Step, StepError
 from ospsd_team4_product.fakes import InMemoryIssueProvider
 from ospsd_team4_product.planner import PlanIssue
 
@@ -75,3 +76,50 @@ def test_unexpected_exception_is_a_provider_error_without_its_message() -> None:
 
     assert raised.value.code == ErrorCode.PROVIDER_ERROR
     assert "token" not in raised.value.message
+
+
+# A tracker whose token the provider rejected (#112)
+
+
+def rejected() -> ReconnectRequired:
+    return ReconnectRequired("trello", "revoked")
+
+
+@pytest.mark.parametrize("step", ["list_issues", "find_issue"])
+def test_a_rejected_token_while_listing_is_a_409(step: Step) -> None:
+    provider = InMemoryIssueProvider(always_fail=rejected())
+
+    with pytest.raises(StepError) as raised:
+        TrackerAdapter(provider).list_issues(step=step)
+
+    assert raised.value.step == step
+    assert raised.value.code == ProductErrorCode.RECONNECT_REQUIRED
+    assert raised.value.status == 409
+    assert raised.value.details == {"provider": "trello", "reason": "revoked"}
+    assert raised.value.retryable is False
+    assert raised.value.may_have_applied is False
+
+
+def test_a_rejected_token_while_deleting_is_a_409_at_delete_issues() -> None:
+    provider = InMemoryIssueProvider(always_fail=rejected())
+
+    with pytest.raises(StepError) as raised:
+        TrackerAdapter(provider).delete_issue("x")
+
+    assert raised.value.step == "delete_issues"
+    assert raised.value.code == ProductErrorCode.RECONNECT_REQUIRED
+    assert raised.value.may_have_applied is False
+
+
+def test_x1_access_denied_is_not_a_reconnect() -> None:
+    """X1"""
+    provider = InMemoryIssueProvider(
+        always_fail=ServiceError(
+            ErrorCode.ACCESS_DENIED, "No", cause="provider_status=403"
+        )
+    )
+
+    with pytest.raises(StepError) as raised:
+        TrackerAdapter(provider).list_issues()
+
+    assert raised.value.code == ErrorCode.ACCESS_DENIED

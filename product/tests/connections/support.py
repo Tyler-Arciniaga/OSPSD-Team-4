@@ -4,6 +4,7 @@ conftest.py)."""
 
 import secrets
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -17,6 +18,7 @@ from ospsd_team4_product.fakes.connectors import (
     FakeConnector,
     FakeConnectors,
     fake_connectors,
+    fake_list_id,
     s256,
 )
 
@@ -59,15 +61,25 @@ class World:
     service: RepositoryConnectionService
 
     def connect(
-        self, user_id: uuid.UUID, provider: Provider, account_id: str
+        self,
+        user_id: uuid.UUID,
+        provider: Provider,
+        account_id: str,
+        settings: Mapping[str, object] | None = None,
     ) -> ConnectionRecord:
         connector: FakeConnector[object] = getattr(self.fakes, provider)
         tokens = complete_oauth(connector, account_id)
-        return self.service.record_connection(user_id, provider, tokens)
+        return self.service.record_connection(user_id, provider, tokens, settings)
 
     def connect_all(self, user_id: uuid.UUID, name: str) -> None:
+        """Every provider; Trello with its list chosen, as an operation
+        needs (#112)."""
         for provider in ("trello", "google_calendar", "dropbox"):
-            self.connect(user_id, provider, f"{name}-{provider}")
+            account_id = f"{name}-{provider}"
+            chosen = {"list_id": fake_list_id(account_id)}
+            self.connect(
+                user_id, provider, account_id, chosen if provider == "trello" else None
+            )
 
 
 def make_world() -> World:
