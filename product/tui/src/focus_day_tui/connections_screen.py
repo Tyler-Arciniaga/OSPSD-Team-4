@@ -117,6 +117,7 @@ class ConnectionsScreen(Screen[None]):
         connections and any connect still waiting."""
         self.workers.cancel_group(self, "connect")
         self.workers.cancel_group(self, "load")
+        self.workers.cancel_group(self, "disconnect")
         self.connecting = None
         self.pending_connect = None
         self.connections = {}

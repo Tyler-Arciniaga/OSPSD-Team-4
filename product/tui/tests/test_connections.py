@@ -407,3 +407,18 @@ async def test_no_token_or_authorize_state_is_logged_while_connecting(
     for secret in (STATE, "state=", "fd_at_stored", "fd_rt_stored"):
         assert secret not in logs
         assert secret not in notifications
+
+
+async def test_switching_account_drops_a_disconnect_still_on_its_way(
+    make_app: MakeApp, api: FakeApi
+) -> None:
+    FakeConnections().install(api).connected("dropbox")
+    app = make_app()
+    async with app.run_test(size=SIZE) as pilot:
+        await open_connections(pilot)
+        screen = connections(app)
+        screen.run_disconnect("dropbox")
+        screen.switch_account()
+        await settle(pilot)
+
+        assert "disconnected" not in shown(app, "#connections-message")
