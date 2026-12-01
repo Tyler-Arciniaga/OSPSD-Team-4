@@ -64,7 +64,7 @@ class StatusScreen(Screen[None]):
     # Layout
 
     def compose(self) -> ComposeResult:
-        yield Static(tab_line("status"), id="tabs")
+        yield Static(tab_line("status", self.focus_app.display_name), id="tabs")
         with Vertical(id="ask"):
             with Horizontal(classes="line"):
                 yield Label("Ask about an issue", id="query-label")
@@ -101,6 +101,15 @@ class StatusScreen(Screen[None]):
         self.clear_answer()
         self.show_messages([HINT])
         self._fit_layout(self.app.size.width)
+
+    def switch_account(self) -> None:
+        """Another account, or none, is signed in: drop the previous one's
+        answer, and any question still on its way."""
+        self.request_number += 1
+        self.workers.cancel_group(self, "status")
+        self.show_waiting(None)
+        self.clear_answer()
+        self.show_messages([HINT])
 
     def on_screen_resume(self) -> None:
         if self.loading_text is None:

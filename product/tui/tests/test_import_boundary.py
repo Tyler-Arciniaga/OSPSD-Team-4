@@ -1,11 +1,16 @@
 """The TUI reaches the product only over HTTP (issue #88, Boundary).
 
 No TUI module may import the product service, a database driver, or any
-provider or contract package. Its runtime dependencies are textual and httpx
-only.
+provider or contract package. Its runtime dependencies are textual, httpx
+and keyring (the OS keychain, #108) only.
+
+It holds no secret either (#108): the TUI is a public client that knows only
+the API's base URL, so its source names no Clerk setting, no client secret
+and no `*_SECRET` variable.
 """
 
 import ast
+import re
 import sys
 import tomllib
 from pathlib import Path
@@ -26,7 +31,8 @@ FORBIDDEN = {
     "cloud_storage_api",
     "issue_tracker_contract",
 }
-RUNTIME_DEPENDENCIES = {"textual", "httpx"}
+RUNTIME_DEPENDENCIES = {"textual", "httpx", "keyring"}
+SECRET_NAMES = re.compile(r"CLERK_|client_secret|\w*_SECRET\b", re.IGNORECASE)
 
 
 def modules() -> list[Path]:
@@ -56,7 +62,7 @@ def test_modules_import_only_the_stdlib_and_declared_dependencies(
     assert imported_roots(path) - allowed == set()
 
 
-def test_runtime_dependencies_are_textual_and_httpx_only() -> None:
+def test_runtime_dependencies_are_textual_httpx_and_keyring_only() -> None:
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
     names = {
         requirement.split(">")[0].split("=")[0].split("[")[0].strip()
@@ -69,3 +75,22 @@ def test_the_checker_catches_a_forbidden_import(tmp_path: Path) -> None:
     module = tmp_path / "bad.py"
     module.write_text("import sqlite3\nfrom ospsd_team4_product.main import app\n")
     assert imported_roots(module) & FORBIDDEN == {"sqlite3", "ospsd_team4_product"}
+
+
+def secret_names(path: Path) -> list[str]:
+    return SECRET_NAMES.findall(path.read_text())
+
+
+@pytest.mark.parametrize("path", modules(), ids=lambda p: p.name)
+def test_no_module_names_a_clerk_setting_or_a_secret(path: Path) -> None:
+    assert secret_names(path) == []
+
+
+def test_the_checker_catches_a_secret_name(tmp_path: Path) -> None:
+    module = tmp_path / "bad.py"
+    module.write_text(
+        'ISSUER = os.environ["CLERK_ISSUER"]\n'
+        'body = {"client_secret": value}\n'
+        "token = os.environ.get('FOCUS_DAY_SECRET')\n"
+    )
+    assert secret_names(module) == ["CLERK_", "client_secret", "FOCUS_DAY_SECRET"]
