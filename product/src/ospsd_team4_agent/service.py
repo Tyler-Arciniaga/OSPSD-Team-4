@@ -19,7 +19,6 @@ from ospsd_team4_product.models import IssueStatusQuery, PlanModel
 class FocusDayArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    assignee: str = Field(min_length=1)
     day: date
 
 
@@ -28,7 +27,7 @@ class ProgressArgs(FocusDayArgs):
 
 
 class FocusDayProposal(FocusDayArgs):
-    """The exact Focus Day plan returned for this assignee and day."""
+    """The exact Focus Day plan returned for the signed-in user and requested day."""
 
     plan: PlanModel
     approval_id: UUID | None = None
@@ -58,13 +57,12 @@ async def run_tool_call(
 
         if name == "propose_focus_day":
             plan = FocusDayArgs.model_validate(args)
-            return await propose_focus_day(client, assignee=plan.assignee, day=plan.day)
+            return await propose_focus_day(client, day=plan.day)
 
         if name == "propose_progress":
             progress = ProgressArgs.model_validate(args)
             return await propose_progress(
                 client,
-                assignee=progress.assignee,
                 day=progress.day,
                 reports=progress.reports,
             )
@@ -152,7 +150,6 @@ async def run_agent(
                         args = FocusDayArgs.model_validate(call.get("args"))
                         proposal = FocusDayProposal.model_validate(
                             {
-                                "assignee": args.assignee,
                                 "day": args.day,
                                 "plan": result.get("plan"),
                                 "approval_id": result.get("approval_id"),

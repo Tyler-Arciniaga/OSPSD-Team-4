@@ -38,15 +38,14 @@ FOCUS_DAY_TOOL = {
     "name": "propose_focus_day",
     "description": (
         "Preview a focus schedule when the user asks to plan their day. "
-        "Ask for the assignee or date if unknown. This only previews the plan."
+        "Plan only for the signed-in user. Ask for the date if unknown. This only previews the plan."
     ),
     "parameters": {
         "type": "object",
         "properties": {
-            "assignee": {"type": "string", "description": "The assignee's name."},
             "day": {"type": "string", "description": "The date in YYYY-MM-DD format."},
         },
-        "required": ["assignee", "day"],
+        "required": ["day"],
     },
 }
 
@@ -55,12 +54,11 @@ PROGRESS_TOOL = {
     "description": (
         "Preview updates when the user reports progress on one or more issues. "
         "Convert percent done to percent remaining: 75% done means 25 remaining, "
-        "and finished means 0. Ask for missing issue IDs, assignee, or date."
+        "and finished means 0. Report only for the signed-in user. Ask for missing issue IDs or dates."
     ),
     "parameters": {
         "type": "object",
         "properties": {
-            "assignee": {"type": "string", "description": "The assignee's name."},
             "day": {"type": "string", "description": "The date in YYYY-MM-DD format."},
             "reports": {
                 "type": "array",
@@ -78,7 +76,7 @@ PROGRESS_TOOL = {
                 },
             },
         },
-        "required": ["assignee", "day", "reports"],
+        "required": ["day", "reports"],
     },
 }
 

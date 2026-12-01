@@ -140,7 +140,7 @@ def test_preview_tool_routes(
     expected_path: str,
     extra_args: dict[str, object],
 ) -> None:
-    args = {"assignee": "alice", "day": "2026-12-01", **extra_args}
+    args = {"day": "2026-12-01", **extra_args}
     call: dict[str, object] = {"name": tool_name, "args": args}
 
     def fake_product_api(request: httpx.Request) -> httpx.Response:
@@ -172,9 +172,9 @@ def test_preview_tool_routes(
 def test_agent_returns_exact_focus_day_proposal_for_review(
     approval_id: str | None,
 ) -> None:
-    question = "Propose a focus day for Alice on December 1."
-    answer = "I found one focus block for Alice."
-    args = {"assignee": "alice", "day": "2026-12-01"}
+    question = "Propose a focus day for me on December 1."
+    answer = "I found one focus block for you."
+    args = {"day": "2026-12-01"}
     plan = {
         "blocks": [
             {
@@ -205,7 +205,7 @@ def test_agent_returns_exact_focus_day_proposal_for_review(
         assert request.method == "POST"
         assert request.url.path == "/v1/focus-day"
         body = json.loads(request.content)
-        assert body["assignee"] == args["assignee"]
+        assert "assignee" not in body
         assert body["day"] == args["day"]
         assert body["confirm"] is False
 

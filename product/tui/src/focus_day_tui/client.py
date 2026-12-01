@@ -80,7 +80,6 @@ class Plan:
 @dataclass(frozen=True)
 class AgentProposal:
     approval_id: UUID | None
-    assignee: str
     day: str
     plan: Plan
 
@@ -763,7 +762,6 @@ class ApiClient:
                 answer,
                 AgentProposal(
                     approval_id=UUID(_str(raw_id)) if raw_id is not None else None,
-                    assignee=_str(proposal.get("assignee")),
                     day=_str(proposal.get("day")),
                     plan=parse_plan(proposal.get("plan")),
                 ),
@@ -780,7 +778,6 @@ class ApiClient:
 
         url = f"{agent_base_url.rstrip('/')}/v1/agent/approvals/{proposal.approval_id}/confirm"
         body = {
-            "assignee": proposal.assignee,
             "day": proposal.day,
             "approved_plan": proposal.plan.raw,
         }

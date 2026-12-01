@@ -22,7 +22,7 @@ async def test_signed_in_user_can_ask_agent_and_return_to_focus_day(
         await settle(pilot)
 
         # Leave something in the form so we can check it survives switching tabs.
-        app.screen.query_one("#assignee", Input).value = "alice"
+        app.screen.query_one("#day", Input).value = "2026-12-01"
         await pilot.press("escape", "a")
         await settle(pilot)
         assert isinstance(app.screen, AgentScreen)
@@ -57,7 +57,7 @@ async def test_signed_in_user_can_ask_agent_and_return_to_focus_day(
         await pilot.press("escape", "f")
         await settle(pilot)
         assert isinstance(app.screen, FocusDayScreen)
-        assert app.screen.query_one("#assignee", Input).value == "alice"
+        assert app.screen.query_one("#day", Input).value == "2026-12-01"
 
 
 async def test_agent_screen_shows_exact_focus_day_preview(
@@ -71,7 +71,6 @@ async def test_agent_screen_shows_exact_focus_day_preview(
         {
             "answer": "Here is your proposed focus day.",
             "proposal": {
-                "assignee": "alice",
                 "day": "2026-12-01",
                 "plan": {
                     "blocks": [
@@ -96,7 +95,7 @@ async def test_agent_screen_shows_exact_focus_day_preview(
         assert isinstance(app.screen, AgentScreen)
 
         field = app.screen.query_one("#agent-question", Input)
-        field.value = "Propose a focus day for Alice on December 1."
+        field.value = "Propose a focus day for me on December 1."
         await pilot.press("enter")
         await settle(pilot)
 
@@ -138,7 +137,6 @@ async def test_approve_submits_the_exact_focus_day_proposal_once(
             "answer": "Here is your proposed focus day.",
             "proposal": {
                 "approval_id": approval_id,
-                "assignee": "alice",
                 "day": "2026-12-01",
                 "plan": plan,
             },
@@ -153,7 +151,7 @@ async def test_approve_submits_the_exact_focus_day_proposal_once(
         await settle(pilot)
 
         field = app.screen.query_one("#agent-question", Input)
-        field.value = "Propose a focus day for Alice on December 1."
+        field.value = "Propose a focus day for me on December 1."
         await pilot.press("enter")
         await settle(pilot)
 
@@ -174,7 +172,6 @@ async def test_approve_submits_the_exact_focus_day_proposal_once(
             == f"Bearer {signed_in().access_token}"
         )
         assert json.loads(confirmation.content) == {
-            "assignee": "alice",
             "day": "2026-12-01",
             "approved_plan": plan,
         }

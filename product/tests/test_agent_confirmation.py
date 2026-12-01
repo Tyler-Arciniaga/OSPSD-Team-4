@@ -21,7 +21,6 @@ def test_confirm_forwards_exact_proposal_once(
 ) -> None:
     approval_id = "1a59c168-9814-4391-83c3-6405793bb245"
     body = {
-        "assignee": "alice",
         "day": "2026-12-01",
         "approved_plan": {"blocks": [], "unscheduled": []},
     }

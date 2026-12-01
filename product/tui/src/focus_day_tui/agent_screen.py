@@ -65,7 +65,7 @@ class AgentScreen(Screen[None]):
         lines = [
             result.answer,
             "",
-            f"Proposed focus day for {proposal.assignee} on {proposal.day}",
+            f"Proposed focus day for {proposal.day}",
         ]
         for block in proposal.plan.blocks:
             lines.append(

@@ -58,11 +58,10 @@ async def _post_preview(
 async def propose_focus_day(
     client: httpx.AsyncClient,
     *,
-    assignee: str,
     day: date,
 ) -> dict[str, object]:
-    """Preview a focus-day plan for the assignee."""
-    request = FocusDayRequest(assignee=assignee, day=day.isoformat())
+    """Preview a focus-day plan for the signed-in user."""
+    request = FocusDayRequest(day=day.isoformat())
     return await _post_preview(
         client,
         "/v1/focus-day",
@@ -73,11 +72,10 @@ async def propose_focus_day(
 async def propose_progress(
     client: httpx.AsyncClient,
     *,
-    assignee: str,
     day: date,
     reports: list[ProgressReportInput],
 ) -> dict[str, object]:
-    """Preview progress updates for issues in the assignee's approved plan."""
+    """Preview progress updates for issues in the signed-in user's approved plan."""
     if not reports:
         raise ValueError("Provide at least one progress report.")
 
@@ -85,7 +83,6 @@ async def propose_progress(
         client,
         "/v1/progress",
         {
-            "assignee": assignee,
             "day": day.isoformat(),
             "reports": [report.model_dump() for report in reports],
         },
