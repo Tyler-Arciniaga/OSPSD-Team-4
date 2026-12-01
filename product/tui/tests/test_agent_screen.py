@@ -22,7 +22,7 @@ async def test_signed_in_user_can_ask_agent_and_return_to_focus_day(
         await settle(pilot)
 
         # Leave something in the form so we can check it survives switching tabs.
-        app.screen.query_one("#assignee", Input).value = "alice"
+        app.screen.query_one("#window-start", Input).value = "10:15"
         await pilot.press("escape", "a")
         await settle(pilot)
         assert isinstance(app.screen, AgentScreen)
@@ -57,4 +57,4 @@ async def test_signed_in_user_can_ask_agent_and_return_to_focus_day(
         await pilot.press("escape", "f")
         await settle(pilot)
         assert isinstance(app.screen, FocusDayScreen)
-        assert app.screen.query_one("#assignee", Input).value == "alice"
+        assert app.screen.query_one("#window-start", Input).value == "10:15"
