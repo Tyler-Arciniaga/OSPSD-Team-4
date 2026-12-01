@@ -22,6 +22,7 @@ from ospsd_team4_product.auth.account import AccountService, display_name_proble
 from ospsd_team4_product.auth.dependencies import bearer_token, current_user
 from ospsd_team4_product.auth.models import Account, CurrentUser
 from ospsd_team4_product.auth.service import AuthService, SignInError, Tokens
+from ospsd_team4_product.connections.routes import ConnectionBody, connection_bodies
 from ospsd_team4_product.pages import html_page
 from ospsd_team4_product.store import StoreError
 
@@ -207,8 +208,8 @@ class AccountBody(BaseModel):
     id: str
     display_name: str
     created_at: datetime
-    # The same entries as `GET /v1/connections` (#111); empty until then.
-    connections: list[dict[str, object]]
+    # The same entries as `GET /v1/connections` (#111).
+    connections: list[ConnectionBody]
 
 
 class RenameRequest(BaseModel):
@@ -244,12 +245,12 @@ def _account(request: Request) -> AccountService:
     return service
 
 
-def _account_body(account: Account) -> Response:
+def _account_body(request: Request, account: Account) -> Response:
     body = AccountBody(
         id=str(account.id),
         display_name=account.display_name,
         created_at=account.created_at,
-        connections=[],
+        connections=connection_bodies(request.app.state.connect_flow, account.id),
     )
     return Response(
         body.model_dump_json(), media_type="application/json", headers=NO_STORE
@@ -261,7 +262,7 @@ def me(
     request: Request, user: Annotated[CurrentUser, Depends(current_user)]
 ) -> Response:
     """The signed-in user's account."""
-    return _account_body(_account(request).get(user))
+    return _account_body(request, _account(request).get(user))
 
 
 @router.patch("/v1/me", response_model=AccountBody)
@@ -271,9 +272,10 @@ def rename(
     user: Annotated[CurrentUser, Depends(current_user)],
 ) -> Response:
     """Change the display name. Needs a sign-in in the last 15 minutes."""
-    return _account_body(
-        _account(request).rename(user, body.display_name, request.app.state.clock())
+    account = _account(request).rename(
+        user, body.display_name, request.app.state.clock()
     )
+    return _account_body(request, account)
 
 
 @router.delete("/v1/me", status_code=204)

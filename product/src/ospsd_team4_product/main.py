@@ -55,7 +55,11 @@ from ospsd_team4_product import access_log, pages
 from ospsd_team4_product.adapters.calendar import CalendarAdapter
 from ospsd_team4_product.adapters.storage import StorageAdapter
 from ospsd_team4_product.adapters.tracker import TrackerAdapter
-from ospsd_team4_product.auth.account import AccountService, ReauthenticationRequired
+from ospsd_team4_product.auth.account import (
+    AccountService,
+    FlowConnections,
+    ReauthenticationRequired,
+)
 from ospsd_team4_product.auth.clerk import ClerkClient, new_http_client
 from ospsd_team4_product.auth.config import load_auth_config
 from ospsd_team4_product.auth.dependencies import (
@@ -222,9 +226,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     clerk = ClerkClient(auth_config, clerk_http)
     # Its `clerk.http` may be replaced after startup, like the clock.
     app.state.auth = AuthService(store=auth_store, clerk=clerk)
-    # TODO(#111): ConnectFlow is not wired in as `connections` yet, so it is
-    # NoConnections: deletion removes connection rows without a revoke.
-    app.state.account = AccountService(store=auth_store, clerk=clerk)
     # Read on every request, so it can be replaced after startup.
     app.state.clock = utc_now
     app.state.rate_limiter = RateLimiter(build_rate_counter(config, store), limits)
@@ -240,6 +241,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         connectors=connectors,
         session_active=auth_store.session_active,
         now=lambda: app.state.clock(),
+    )
+    # Deleting an account disconnects (and revokes) each connection (#110).
+    app.state.account = AccountService(
+        store=auth_store,
+        clerk=clerk,
+        connections=FlowConnections(app.state.connect_flow),
     )
     try:
         yield

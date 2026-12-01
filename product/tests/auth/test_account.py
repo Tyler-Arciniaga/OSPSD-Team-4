@@ -139,7 +139,12 @@ def test_me_returns_the_account(auth: Auth, a: Person) -> None:
     assert set(body) == {"id", "display_name", "created_at", "connections"}
     assert body["id"] == str(a.id)
     assert body["display_name"] == "Test User"
-    assert body["connections"] == []  # until #111's GET /v1/connections
+    assert (
+        body["connections"]
+        == auth.client.get("/v1/connections", headers=_bearer(a.token)).json()[
+            "connections"
+        ]
+    )
     assert response.headers["cache-control"] == "no-store"
 
 

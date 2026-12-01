@@ -955,8 +955,6 @@ true}`; #106, decision 12), in this order:
    the provider, best effort. A failed revoke is logged
    (`account_delete_revoke_failed`) and the deletion continues; the user can
    also remove the app's access in the provider's own account settings.
-   TODO(#111): the connect flow is not wired into account deletion yet, so
-   today step 2 deletes the connection rows and nothing is revoked.
 2. In one database transaction, every row of the user in every table of
    `schema.USER_DATA_TABLES` (today pending connects, connections, the
    plans the user booked with their blocks, login codes and sessions; then

@@ -36,6 +36,8 @@ from ospsd_team4_product.auth.clerk import ClerkClient, ClerkError
 from ospsd_team4_product.auth.models import Account, CurrentUser
 from ospsd_team4_product.auth.service import Unauthenticated
 from ospsd_team4_product.auth.store import AuthStore
+from ospsd_team4_product.connections.connector import PROVIDERS
+from ospsd_team4_product.connections.flow import ConnectFlow
 
 logger = logging.getLogger("ospsd_team4_product.auth")
 
@@ -57,9 +59,9 @@ class ReauthenticationRequired(Exception):
 class AccountConnections(Protocol):
     """The user's provider connections, as account deletion needs them.
 
-    #111's connection framework implements this (its `disconnect` deletes
-    the row, then revokes at the provider). Until it is wired in, the
-    service has no connections (`NoConnections`).
+    `FlowConnections` implements this over #111's `ConnectFlow` (its
+    `disconnect` deletes the row, then revokes at the provider).
+    `NoConnections` is the default for a service built without one.
     """
 
     def providers(self, user_id: uuid.UUID) -> Sequence[str]:
@@ -76,13 +78,33 @@ class AccountConnections(Protocol):
 
 
 class NoConnections:
-    """No connection framework yet (#111): nobody has a connection."""
+    """Nobody has a connection."""
 
     def providers(self, user_id: uuid.UUID) -> Sequence[str]:
         return ()
 
     def disconnect(self, user_id: uuid.UUID, provider: str) -> bool:
         return False
+
+
+class FlowConnections:
+    """`AccountConnections` over #111's `ConnectFlow`."""
+
+    def __init__(self, flow: ConnectFlow) -> None:
+        self._flow = flow
+
+    def providers(self, user_id: uuid.UUID) -> Sequence[str]:
+        return [
+            provider
+            for provider in PROVIDERS
+            if self._flow.service.record(user_id, provider) is not None
+        ]
+
+    def disconnect(self, user_id: uuid.UUID, provider: str) -> bool:
+        result = self._flow.disconnect(
+            user_id, next(p for p in PROVIDERS if p == provider)
+        )
+        return result is not None and result.revoked_at_provider
 
 
 def display_name_problem(value: str) -> str | None:
