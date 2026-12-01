@@ -30,7 +30,8 @@ def test_full_flow_returns_tokens_and_me_returns_the_same_user(auth: Auth) -> No
 
     me = auth.me(body["access_token"])
     assert me.status_code == 200
-    assert me.json() == body["user"]
+    # #110 adds `created_at` and `connections` (tests/auth/test_account.py).
+    assert me.json() | body["user"] == me.json()
 
 
 def test_signing_in_twice_with_the_same_sub_is_one_user_two_sessions(

@@ -1,4 +1,5 @@
-"""The sign-in endpoints and `GET /v1/me` (#106 "Endpoints", #107).
+"""The sign-in endpoints (#106 "Endpoints", #107) and the account
+endpoints, `GET`, `PATCH` and `DELETE /v1/me` (#110, auth/account.py).
 
 `/auth/start` and `/auth/callback` are browser pages: a 302 redirect, or a
 minimal HTML page for a problem (never a redirect to an unchecked address),
@@ -9,16 +10,19 @@ the 500 `internal_error` response (dependencies.py).
 
 import json
 import logging
+from datetime import datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, Strict, field_validator
 
 from ospsd_team4_product import ratelimit
+from ospsd_team4_product.auth.account import AccountService, display_name_problem
 from ospsd_team4_product.auth.dependencies import bearer_token, current_user
-from ospsd_team4_product.auth.models import CurrentUser
+from ospsd_team4_product.auth.models import Account, CurrentUser
 from ospsd_team4_product.auth.service import AuthService, SignInError, Tokens
+from ospsd_team4_product.connections.routes import ConnectionBody, connection_bodies
 from ospsd_team4_product.pages import html_page
 from ospsd_team4_product.store import StoreError
 
@@ -196,7 +200,91 @@ def auth_logout_all(request: Request) -> Response:
     return Response(status_code=204)
 
 
-@router.get("/v1/me", response_model=UserBody)
-def me(user: Annotated[CurrentUser, Depends(current_user)]) -> UserBody:
-    """The signed-in user. #110 extends this."""
-    return UserBody(id=str(user.id), display_name=user.display_name)
+# Account (#110). Every route acts on the caller's own account only: none
+# takes a user ID (tests/auth/test_account.py checks the whole app).
+
+
+class AccountBody(BaseModel):
+    id: str
+    display_name: str
+    created_at: datetime
+    # The same entries as `GET /v1/connections` (#111).
+    connections: list[ConnectionBody]
+
+
+class RenameRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    display_name: str = Field(max_length=MAX_FIELD)
+
+    @field_validator("display_name")
+    @classmethod
+    def _valid(cls, value: str) -> str:
+        problem = display_name_problem(value)
+        if problem is not None:
+            raise ValueError(problem)
+        return value.strip()
+
+
+class DeleteAccountRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # Exactly `true`: a guard against deleting by accident.
+    confirm: Annotated[bool, Strict()]
+
+    @field_validator("confirm")
+    @classmethod
+    def _confirmed(cls, value: bool) -> bool:
+        if value is not True:
+            raise ValueError("must be true to delete the account")
+        return value
+
+
+def _account(request: Request) -> AccountService:
+    service: AccountService = request.app.state.account
+    return service
+
+
+def _account_body(request: Request, account: Account) -> Response:
+    body = AccountBody(
+        id=str(account.id),
+        display_name=account.display_name,
+        created_at=account.created_at,
+        connections=connection_bodies(request.app.state.connect_flow, account.id),
+    )
+    return Response(
+        body.model_dump_json(), media_type="application/json", headers=NO_STORE
+    )
+
+
+@router.get("/v1/me", response_model=AccountBody)
+def me(
+    request: Request, user: Annotated[CurrentUser, Depends(current_user)]
+) -> Response:
+    """The signed-in user's account."""
+    return _account_body(request, _account(request).get(user))
+
+
+@router.patch("/v1/me", response_model=AccountBody)
+def rename(
+    body: RenameRequest,
+    request: Request,
+    user: Annotated[CurrentUser, Depends(current_user)],
+) -> Response:
+    """Change the display name. Needs a sign-in in the last 15 minutes."""
+    account = _account(request).rename(
+        user, body.display_name, request.app.state.clock()
+    )
+    return _account_body(request, account)
+
+
+@router.delete("/v1/me", status_code=204)
+def delete_account(
+    body: DeleteAccountRequest,
+    request: Request,
+    user: Annotated[CurrentUser, Depends(current_user)],
+) -> Response:
+    """Delete the account and everything stored for it. Needs `{"confirm":
+    true}` and a sign-in in the last 15 minutes."""
+    _account(request).delete(user, request.app.state.clock())
+    return Response(status_code=204, headers=NO_STORE)

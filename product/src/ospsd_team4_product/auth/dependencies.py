@@ -28,6 +28,7 @@ from ospsd_team4_product.store import StoreError
 logger = logging.getLogger("ospsd_team4_product.auth")
 
 UNAUTHENTICATED_MESSAGE = "Sign in again."
+REAUTHENTICATION_MESSAGE = "Sign in again to confirm this change, then retry."
 STORE_UNAVAILABLE_MESSAGE = "The service is temporarily unavailable. Try again later."
 
 
@@ -71,6 +72,21 @@ def unauthenticated_response(request: Request, exc: Exception) -> JSONResponse:
             "error": {"code": "unauthenticated", "message": UNAUTHENTICATED_MESSAGE}
         },
         headers={"WWW-Authenticate": "Bearer", "Cache-Control": "no-store"},
+    )
+
+
+def reauthentication_response(request: Request, exc: Exception) -> JSONResponse:
+    """403 `reauthentication_required`: a sensitive action (#110) on a session
+    signed in more than 15 minutes ago. Logged by auth/account.py."""
+    return JSONResponse(
+        status_code=403,
+        content={
+            "error": {
+                "code": "reauthentication_required",
+                "message": REAUTHENTICATION_MESSAGE,
+            }
+        },
+        headers={"Cache-Control": "no-store"},
     )
 
 

@@ -928,6 +928,72 @@ or provider text. Events emitted today: `sign_in`, `sign_in_failed`,
 `account_delete_clerk_failed` (#110). The product has no OpenTelemetry
 exporter, so records go through standard logging (stdout).
 
+## Account lifecycle and data removal
+
+The account endpoints (`GET`, `PATCH`, `DELETE /v1/me`, #110) act only on
+the caller's own account: no route takes a user ID, and the request bodies
+reject unknown fields (`tests/auth/test_account.py`).
+
+**Proof of control and recent authentication.** Changing the display name
+and deleting the account need a valid session *and* a sign-in with Clerk
+(Google) in the last 15 minutes: the session's `authenticated_at`, set when
+the user signed in and kept by every refresh. A stolen refresh token can
+therefore keep a session alive, but cannot rename or delete the account.
+An older sign-in gets 403 `reauthentication_required`; the terminal signs in
+again and retries.
+
+**Display name.** 1 to 40 characters after trimming, no control characters
+(Unicode `C*`), not unique. It is read from `users` whenever it is shown, so
+a change is visible at once everywhere it appears (#109 shows it as the
+issue-status `owner`). Logs carry the user ID, never the name.
+
+**What deleting an account removes** (`DELETE /v1/me` with `{"confirm":
+true}`; #106, decision 12), in this order:
+
+1. Each provider connection (Trello, Google Calendar, Dropbox): the row is
+   deleted first, so no new work can use it, then the token is revoked at
+   the provider, best effort. A failed revoke is logged
+   (`account_delete_revoke_failed`) and the deletion continues; the user can
+   also remove the app's access in the provider's own account settings.
+2. In one database transaction, every row of the user in every table of
+   `schema.USER_DATA_TABLES` (today pending connects, connections, the
+   plans the user booked with their blocks, login codes and sessions; then
+   remaining work, progress log and pending approvals as #109 and #116 key
+   them by user), then the `users` row.
+   Every session goes with it, so all the user's devices are signed out. A
+   Postgres test checks that every table referencing `users` is in the list.
+3. The Clerk user. If Clerk cannot be reached, the local deletion still
+   stands, and `account_delete_clerk_failed` names the Clerk user ID so an
+   operator can delete it by hand.
+
+Clerk is deleted last on purpose: had it gone first and the local deletion
+then failed, the user could no longer sign in to retry. Deleting releases
+all the user's claims: once #109 keys plans by user, their issues no longer
+show them as owner in issue-status (`no_approved_plan`). Until then, only
+plans booked since #111 (`approved_plans.user_id`) are removed; older plans
+have no user and stay. There is no soft delete and nothing is kept for later.
+
+**What stays.** Calendar events and standup docs the service created are in
+the user's *own* Google Calendar and Dropbox App Folder, not in this
+service, so they stay there; the user removes them with those apps. Server
+logs keep the user's ID (never their name, email or tokens) for their usual
+retention. Pending sign-ins (`auth_requests`) hold no user and expire after
+10 minutes.
+
+**Recovery paths.**
+
+- **Sign-in recovery** (a forgotten password, a locked Google account) is
+  delegated to Google's own account recovery: this service and Clerk hold no
+  password.
+- **Lost device:** sign in on another device and use "Sign out everywhere"
+  (`POST /auth/logout-all`), which revokes every session, including the lost
+  device's.
+- **Every device lost:** sign in again on a new device (a new sign-in needs
+  only the Google account), then "Sign out everywhere".
+- **Deleted account:** signing in again with the same Google account creates
+  a brand-new, empty account with a new ID. Nothing from the deleted account
+  comes back.
+
 ## 4.3 Failure modes
 
 Every failure response has the body described in

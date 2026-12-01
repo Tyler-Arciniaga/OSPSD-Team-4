@@ -14,6 +14,7 @@ PUBLIC_BASE_URL = "PUBLIC_BASE_URL"
 CLERK_ISSUER = "CLERK_ISSUER"
 CLERK_CLIENT_ID = "CLERK_CLIENT_ID"
 CLERK_CLIENT_SECRET = "CLERK_CLIENT_SECRET"
+CLERK_SECRET_KEY = "CLERK_SECRET_KEY"
 
 # Hosts where PUBLIC_BASE_URL may be plain http (local development only).
 LOCAL_HOSTS = ("localhost", "127.0.0.1")
@@ -27,6 +28,9 @@ class AuthConfig:
     clerk_issuer: str
     clerk_client_id: str
     clerk_client_secret: str = field(repr=False)
+    # The instance's Backend API secret key (`sk_...`), used only to delete
+    # the Clerk user when an account is deleted (#110).
+    clerk_secret_key: str = field(repr=False)
 
     @property
     def callback_url(self) -> str:
@@ -68,4 +72,5 @@ def load_auth_config(environ: Mapping[str, str] = os.environ) -> AuthConfig:
         clerk_issuer=_base_url(CLERK_ISSUER, environ, allow_local_http=False),
         clerk_client_id=_required(CLERK_CLIENT_ID, environ),
         clerk_client_secret=_required(CLERK_CLIENT_SECRET, environ),
+        clerk_secret_key=_required(CLERK_SECRET_KEY, environ),
     )

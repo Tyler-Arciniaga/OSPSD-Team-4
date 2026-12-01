@@ -203,6 +203,25 @@ CREATE TABLE rate_limits (
 CREATE INDEX rate_limits_window_start ON rate_limits (window_start);
 """
 
+# Every table that holds a user's rows, by a `user_id` column that references
+# `users`, in the order deleting an account empties them (#110): children
+# before the tables they reference. `users` itself is deleted last, in the
+# same transaction (auth/store.py `delete_user`).
+#
+# A migration that adds such a table adds it here too: #109's re-keyed state
+# tables (`plan_blocks`, `remaining_work`, `progress_log`) and #116's
+# `pending_approvals`. `connect_requests` references `sessions`, so it goes
+# first; deleting `approved_plans` cascades to its `plan_blocks`.
+# tests/auth/test_account.py fails if a table referencing `users` is missing.
+# `auth_requests` holds no user: it is a sign-in still in progress.
+USER_DATA_TABLES: tuple[LiteralString, ...] = (
+    "connect_requests",
+    "provider_connections",
+    "approved_plans",
+    "login_codes",
+    "sessions",
+)
+
 # Migration N is MIGRATIONS[N - 1]. Append only.
 MIGRATIONS: tuple[LiteralString, ...] = (
     _STATE_TABLES,

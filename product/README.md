@@ -60,6 +60,7 @@ a log line naming the variable, never its value (see
 | `CLERK_ISSUER` | yes | The Clerk instance's Frontend API URL, e.g. `https://<slug>.clerk.accounts.dev` (`https://` only). Must equal the ID token's `iss` ([evidence/clerk-setup.md](docs/evidence/clerk-setup.md)) |
 | `CLERK_CLIENT_ID` | yes | The Clerk OAuth application's client ID (the ID token's `aud`) |
 | `CLERK_CLIENT_SECRET` | yes | The Clerk OAuth application's client secret. A secret: never logged or printed |
+| `CLERK_SECRET_KEY` | yes | The same Clerk instance's Backend API secret key (`sk_...`), used only to delete the Clerk user when an account is deleted (`DELETE /v1/me`). A secret: never logged or printed |
 | `ENVIRONMENT` | no, default `production` | `production` or `development`. Only `development` serves `/docs`, `/redoc` and `/openapi.json` |
 | `RATE_LIMIT_AUTH_PER_MINUTE` | no, default `20` | Per client IP: `/auth/start`, `/auth/callback`, `/auth/token`, `/auth/refresh` with an unknown token |
 | `RATE_LIMIT_REFRESH_PER_MINUTE` | no, default `10` | Per session: `/auth/refresh` |
@@ -112,6 +113,7 @@ export STATE_DB_URL=memory://
 export PUBLIC_BASE_URL=http://127.0.0.1:8000
 export CLERK_ISSUER=https://example.clerk.accounts.dev
 export CLERK_CLIENT_ID=placeholder CLERK_CLIENT_SECRET=placeholder
+export CLERK_SECRET_KEY=placeholder
 uv run uvicorn ospsd_team4_product.main:app --port 8000
 ```
 
@@ -284,16 +286,26 @@ which the service now refuses.
 | `POST /auth/token` | `{code, code_verifier, redirect_uri}` → `{access_token, access_expires_in, refresh_token, refresh_expires_in, user: {id, display_name}}`. Access tokens (`fd_at_…`) last 1 hour |
 | `POST /auth/refresh` | `{refresh_token}` → new tokens, same shape. The refresh token (`fd_rt_…`) rotates on every use; reusing an old one revokes the session. Sessions end after 30 days without a refresh, 90 days at most |
 | `POST /auth/logout`, `POST /auth/logout-all` | `Authorization: Bearer <access token>`. Revoke this session, or every session of the user. 204. Signing out this session is idempotent (for 7 days after the session ends; a sign-in then deletes ended sessions); signing out everywhere needs a valid (unexpired, unrevoked) session, so a revoked token cannot sign the user out elsewhere |
-| `GET /v1/me` | `Authorization: Bearer <access token>` → `{id, display_name}` |
+| `GET /v1/me` | `Authorization: Bearer <access token>` → `{id, display_name, created_at, connections}`. `connections` has the same entries as `GET /v1/connections` |
+| `PATCH /v1/me` | `{display_name}`: 1 to 40 characters after trimming, no control characters → the account, as for `GET`. Needs a sign-in in the last 15 minutes, otherwise 403 `reauthentication_required` (refreshing does not count) |
+| `DELETE /v1/me` | `{"confirm": true}` → 204. Deletes the account and everything stored for it, and the Clerk user. Needs a sign-in in the last 15 minutes ([DESIGN.md, Account lifecycle and data removal](docs/DESIGN.md#account-lifecycle-and-data-removal)) |
 | `POST /v1/connections/{provider}` | Signed in. Start connecting `trello`, `google_calendar` or `dropbox` → `{authorize_url, expires_at}` (10 minutes). Unknown provider: 404 |
 | `GET /v1/connections/{provider}/callback` | Browser: the provider's redirect back (`code`, `state`). Stores the connection under the user who started it and shows "Connected as <account>"; any problem shows a 400 page and stores nothing ([ERRORS.md](docs/ERRORS.md#connection-errors)) |
 | `GET /v1/connections` | Signed in. For each provider: `{provider, status: connected \| reconnect_required \| not_connected, account_label, scopes, connected_at, settings}`. Never tokens |
 | `DELETE /v1/connections/{provider}` | Signed in. Disconnect: deletes the connection (and, for `trello` or `google_calendar`, the user's saved plans), then revokes it at the provider → 200 `{revoked_at_provider}` (plus `revoke_url` if revoking failed); 204 if there was no connection |
 
 Sign-in errors and the 401 `unauthenticated` response are in
-[ERRORS.md](docs/ERRORS.md#sign-in-errors). `/v1/focus-day`,
+[ERRORS.md](docs/ERRORS.md#sign-in-errors), the account errors in
+[ERRORS.md](docs/ERRORS.md#account-errors). `/v1/focus-day`,
 `/v1/progress`, `/v1/issue-status` and the connection endpoints (except the
 browser callback) require a session.
+
+```sh
+curl -s -X PATCH $API/v1/me -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d '{"display_name": "Tyler A."}'
+curl -s -X DELETE $API/v1/me -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d '{"confirm": true}'
+```
 
 After the focus-day request above, with the fakes:
 

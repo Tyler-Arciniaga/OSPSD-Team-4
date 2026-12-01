@@ -29,6 +29,15 @@ class User:
 
 
 @dataclass(frozen=True)
+class Account:
+    """A user's own account record, as `GET /v1/me` shows it (#110)."""
+
+    id: uuid.UUID
+    display_name: str
+    created_at: datetime
+
+
+@dataclass(frozen=True)
 class AuthRequest:
     """A pending sign-in: this service's values for Clerk, and the TUI's."""
 

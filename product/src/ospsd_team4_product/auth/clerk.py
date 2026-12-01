@@ -9,6 +9,9 @@ ID tokens are verified with PyJWT only: RS256, a key from the JWKS chosen by
 `kid` (refetched once for an unknown `kid`), `iss`, `aud`, `exp` and `iat`
 with 60 seconds of leeway. The caller checks `nonce` and `email_verified`.
 
+`delete_user` is the one Backend API call (`https://api.clerk.com`, with
+CLERK_SECRET_KEY): deleting an account deletes its Clerk user too (#110).
+
 Every failure raises ClerkError with a short reason for logs. Neither the
 reason nor anything logged includes a code, token or secret.
 """
@@ -16,7 +19,7 @@ reason nor anything logged includes a code, token or secret.
 import threading
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 import httpx
 import jwt
@@ -27,6 +30,8 @@ TIMEOUT_SECONDS = 10.0
 LEEWAY_SECONDS = 60
 SCOPE = "openid email profile"
 ALGORITHM = "RS256"
+# Clerk's Backend API host, the same for every instance (the key selects it).
+BACKEND_API_URL = "https://api.clerk.com"
 
 
 class ClerkError(Exception):
@@ -160,3 +165,23 @@ class ClerkClient:
             name=name if isinstance(name, str) else None,
             nonce=nonce,
         )
+
+    def delete_user(self, clerk_user_id: str) -> None:
+        """Delete the Clerk user (Backend API `DELETE /v1/users/{user_id}`).
+
+        A user Clerk no longer has (404) counts as deleted. Any other failure
+        raises ClerkError with a log-safe reason.
+        """
+        try:
+            response = self.http.delete(
+                f"{BACKEND_API_URL}/v1/users/{quote(clerk_user_id, safe='')}",
+                headers={
+                    "Authorization": f"Bearer {self._config.clerk_secret_key}",
+                    "Accept": "application/json",
+                },
+                timeout=TIMEOUT_SECONDS,
+            )
+        except httpx.HTTPError as exc:
+            raise ClerkError(f"delete_user_failed:{type(exc).__name__}") from None
+        if response.status_code not in (200, 404):
+            raise ClerkError(f"delete_user_status_{response.status_code}")

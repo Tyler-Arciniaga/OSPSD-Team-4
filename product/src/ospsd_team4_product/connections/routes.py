@@ -14,6 +14,7 @@ own connections (tests/connections asserts it).
 """
 
 import html
+import uuid
 from datetime import datetime
 from typing import Annotated
 
@@ -80,17 +81,14 @@ def _page(message: str, status_code: int) -> HTMLResponse:
     return HTMLResponse(body, status_code=status_code, headers=NO_STORE)
 
 
-@router.get("/v1/connections", response_model=ConnectionsBody)
-def list_connections(
-    request: Request, user: Annotated[CurrentUser, Depends(current_user)]
-) -> ConnectionsBody:
-    """Each provider's status, account label, scopes and settings."""
-    service = _flow(request).service
-    statuses = service.status(user.id)
-    connections = []
+def connection_bodies(flow: ConnectFlow, user_id: uuid.UUID) -> list[ConnectionBody]:
+    """Every provider's entry, as `GET /v1/connections` and `GET /v1/me` show."""
+    service = flow.service
+    statuses = service.status(user_id)
+    bodies = []
     for provider in PROVIDERS:
-        record = service.record(user.id, provider)
-        connections.append(
+        record = service.record(user_id, provider)
+        bodies.append(
             ConnectionBody(
                 provider=provider,
                 status=statuses[provider],
@@ -100,7 +98,15 @@ def list_connections(
                 settings=dict(record.settings) if record else {},
             )
         )
-    return ConnectionsBody(connections=connections)
+    return bodies
+
+
+@router.get("/v1/connections", response_model=ConnectionsBody)
+def list_connections(
+    request: Request, user: Annotated[CurrentUser, Depends(current_user)]
+) -> ConnectionsBody:
+    """Each provider's status, account label, scopes and settings."""
+    return ConnectionsBody(connections=connection_bodies(_flow(request), user.id))
 
 
 @router.post("/v1/connections/{provider}", response_model=StartedBody)

@@ -19,8 +19,9 @@ missing, expired or revoked fails the first step with 409
 the user's `api` rate limit (`current_user`); focus-day and progress change
 data, so they also count against `write` (`write_user`).
 
-Sign-in (`/auth/*`) and `GET /v1/me` are in auth/routes.py, and the
-connection endpoints (`/v1/connections`) in connections/routes.py.
+Sign-in (`/auth/*`) and the account (`GET`, `PATCH`, `DELETE /v1/me`) are
+in auth/routes.py, and the connection endpoints (`/v1/connections`) in
+connections/routes.py.
 
 Hardening (#117): request-size limits and security headers (hardening.py),
 rate limits shared through the state database (ratelimit.py), the security
@@ -54,10 +55,16 @@ from ospsd_team4_product import access_log, pages
 from ospsd_team4_product.adapters.calendar import CalendarAdapter
 from ospsd_team4_product.adapters.storage import StorageAdapter
 from ospsd_team4_product.adapters.tracker import TrackerAdapter
+from ospsd_team4_product.auth.account import (
+    AccountService,
+    FlowConnections,
+    ReauthenticationRequired,
+)
 from ospsd_team4_product.auth.clerk import ClerkClient, new_http_client
 from ospsd_team4_product.auth.config import load_auth_config
 from ospsd_team4_product.auth.dependencies import (
     current_user,
+    reauthentication_response,
     store_unavailable_response,
     unauthenticated_response,
     write_user,
@@ -161,6 +168,7 @@ PROGRESS_NEEDS: frozenset[Provider] = frozenset({"trello", "google_calendar"})
 RECONNECT_MESSAGE = "Connect {provider} again, then retry."
 REFRESH_UNAVAILABLE = "{provider} is unavailable. Try again later."
 CONNECTIONS_UNAVAILABLE = "Your connections could not be read. Try again later."
+ME_PATH = "/v1/me"
 
 
 class LivenessResponse(BaseModel):
@@ -215,11 +223,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.store = store
     clerk_http = new_http_client()
     auth_store = build_auth_store(config, store)
+    clerk = ClerkClient(auth_config, clerk_http)
     # Its `clerk.http` may be replaced after startup, like the clock.
-    app.state.auth = AuthService(
-        store=auth_store,
-        clerk=ClerkClient(auth_config, clerk_http),
-    )
+    app.state.auth = AuthService(store=auth_store, clerk=clerk)
     # Read on every request, so it can be replaced after startup.
     app.state.clock = utc_now
     app.state.rate_limiter = RateLimiter(build_rate_counter(config, store), limits)
@@ -235,6 +241,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         connectors=connectors,
         session_active=auth_store.session_active,
         now=lambda: app.state.clock(),
+    )
+    # Deleting an account disconnects (and revokes) each connection (#110).
+    app.state.account = AccountService(
+        store=auth_store,
+        clerk=clerk,
+        connections=FlowConnections(app.state.connect_flow),
     )
     try:
         yield
@@ -260,6 +272,7 @@ app.add_middleware(RequestContextMiddleware)
 app.include_router(auth_router)
 app.include_router(connections_router)
 app.add_exception_handler(Unauthenticated, unauthenticated_response)
+app.add_exception_handler(ReauthenticationRequired, reauthentication_response)
 # The operations turn their own store failures into step errors; this
 # catches the rest (sign-in, current_user) so an outage is not logged as a bug.
 app.add_exception_handler(StoreError, store_unavailable_response)
@@ -578,6 +591,10 @@ def handle_validation_error(
 
     if request.url.path.startswith(AUTH_PATH_PREFIX):
         return _plain_error(422, ErrorCode.INVALID_INPUT, "Request body is not valid")
+    if request.url.path == ME_PATH:
+        return _plain_error(
+            422, ErrorCode.INVALID_INPUT, "Request body is not valid", details
+        )
 
     outcome = rejected_request(details)
     _log_failure(outcome)
@@ -586,8 +603,13 @@ def handle_validation_error(
     )
 
 
-def _plain_error(status: int, code: ErrorCode, message: str) -> JSONResponse:
-    body = ErrorResponse(error=ErrorBody(code=code, message=message))
+def _plain_error(
+    status: int,
+    code: ErrorCode,
+    message: str,
+    details: list[ErrorDetail] | None = None,
+) -> JSONResponse:
+    body = ErrorResponse(error=ErrorBody(code=code, message=message, details=details))
     return JSONResponse(
         status_code=status, content=body.model_dump(mode="json", exclude_none=True)
     )
