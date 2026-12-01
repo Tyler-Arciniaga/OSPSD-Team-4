@@ -24,7 +24,6 @@ The error mapping is documented in product/docs/ERRORS.md ("check_doc
 """
 
 import logging
-from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Final
 
@@ -157,23 +156,14 @@ def translate(exc: Exception, step: Step = STEP) -> StepError:
 
 
 class StorageAdapter:
-    """`on_reconnect_required` is called with a ReconnectRequired the storage
-    raised during a call (the provider rejected the user's token, #114),
-    before the 409 `reconnect_required` failure is raised, so the caller can
-    mark the connection. A failure of its own must not replace the 409:
-    handle it inside the callback."""
+    """A ReconnectRequired the storage raises (the provider rejected the
+    user's token, #114) is a 409 `reconnect_required`. Marking the
+    connection is the connector's job (`ConnectionHooks.grant_rejected`)."""
 
-    def __init__(
-        self,
-        storage: DocumentStorage,
-        on_reconnect_required: Callable[[ReconnectRequired], None] | None = None,
-    ) -> None:
+    def __init__(self, storage: DocumentStorage) -> None:
         self._storage = storage
-        self._on_reconnect_required = on_reconnect_required
 
     def _reconnect_failure(self, exc: ReconnectRequired, step: Step) -> StepError:
-        if self._on_reconnect_required is not None:
-            self._on_reconnect_required(exc)
         return reconnect_step_error(exc, step)
 
     def check_doc_absent(self, path: str) -> None:

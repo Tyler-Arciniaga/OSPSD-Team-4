@@ -418,8 +418,8 @@ def test_no_doc_folder_is_needed_and_none_is_created(
 def test_each_connector_builds_its_own_storage_package(world: FakeDropbox) -> None:
     tokens = stored(world)
 
-    team3 = type(world.connector.build(tokens, {})._storage).__module__  # type: ignore[attr-defined]
-    team1 = type(world.team1_connector.build(tokens, {})._storage).__module__  # type: ignore[attr-defined]
+    team3 = type(world.connector.build(tokens, {})._storage._storage).__module__  # type: ignore[attr-defined]
+    team1 = type(world.team1_connector.build(tokens, {})._storage._storage).__module__  # type: ignore[attr-defined]
 
     assert team3 == "dropbox_client_impl.document_storage"
     assert team1 == "team1_dropbox.adapter"

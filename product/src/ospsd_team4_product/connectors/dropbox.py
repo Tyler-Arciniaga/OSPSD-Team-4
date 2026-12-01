@@ -57,6 +57,7 @@ from ospsd_team4_product.connections.connector import (
     ProviderTemporarilyUnavailable,
     ReconnectReason,
     ReconnectRequired,
+    ReportsRejectedGrant,
     TokenSet,
 )
 from ospsd_team4_product.connections.service import REFRESH_MARGIN
@@ -300,11 +301,11 @@ class DropboxConnector:
         settings: Mapping[str, object],
         hooks: ConnectionHooks | None = None,
     ) -> DocumentStorage:
-        # `hooks` is ignored: the SDK client cannot refresh on its own, and a
-        # rejected token reaches StorageAdapter as ReconnectRequired, which
-        # marks the connection through its `on_reconnect_required` callback.
+        # The SDK client cannot refresh on its own, so `hooks.save_tokens` is
+        # never needed. A rejected token becomes ReconnectRequired, which
+        # marks the connection this client was built from (`grant_rejected`).
         dbx = self._dbx(tokens.access_token, tokens.access_expires_at)
-        return _ReconnectOnAuthError(self._wrap(dbx))
+        return ReportsRejectedGrant(_ReconnectOnAuthError(self._wrap(dbx)), hooks)
 
     def _wrap(self, dbx: dropbox.Dropbox) -> DocumentStorage:
         """The package that turns the SDK client into the storage contract."""

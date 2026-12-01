@@ -630,8 +630,9 @@ Error mappings and response bodies:
     (`connectors/google_calendar.py`) wraps team5-calendar's service so that
     both happen, even when the call itself fails. The Dropbox connector
     (`connectors/dropbox.py`, #114) builds an SDK client that cannot refresh
-    on its own; an auth error during a storage call reaches `StorageAdapter`,
-    which marks the connection through its `on_reconnect_required` callback.
+    on its own; an auth error during a storage call becomes `ReconnectRequired`
+    and calls `grant_rejected`, which marks only the connection the client was
+    built from (`ReportsRejectedGrant`). `StorageAdapter` then answers 409.
   - **Tables** (migrations 3 and 4 in `schema.py`): `provider_connections`, one row per (user,
     provider), with a new `id` on every connect, `status`
     (`active` | `reconnect_required`), the account, scopes, settings and

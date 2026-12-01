@@ -249,12 +249,9 @@ def test_check_failures_are_reads_that_applied_nothing(
     ("operation", "step"),
     [("get_metadata", "check_doc"), ("replace", "write_standup_doc")],
 )
-def test_reconnect_required_is_a_409_and_is_reported_to_the_caller(
-    operation: str, step: str
-) -> None:
+def test_reconnect_required_is_a_409(operation: str, step: str) -> None:
     storage = InMemoryDocumentStorage()
-    seen: list[ReconnectRequired] = []
-    adapter = StorageAdapter(storage, on_reconnect_required=seen.append)
+    adapter = StorageAdapter(storage)
     storage.failures.fail(operation, ReconnectRequired("dropbox", "revoked"))
 
     with pytest.raises(StepError) as raised:
@@ -269,7 +266,6 @@ def test_reconnect_required_is_a_409_and_is_reported_to_the_caller(
     assert error.details == {"provider": "dropbox", "reason": "revoked"}
     assert error.cause == "reconnect_required_revoked"
     assert error.retryable is False and error.may_have_applied is False
-    assert [(e.provider, e.reason) for e in seen] == [("dropbox", "revoked")]
 
 
 def test_reconnect_required_from_create_is_also_a_409() -> None:

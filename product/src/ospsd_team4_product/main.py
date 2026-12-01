@@ -403,27 +403,6 @@ def _providers(
         ) from None
 
 
-def _mark_reconnect_required(
-    request: Request, user_id: uuid.UUID, exc: ReconnectRequired
-) -> None:
-    """A provider rejected the user's token during an operation: mark the
-    connection, so the next request fails fast with 409. A failure to mark
-    it is logged and never replaces the 409 the caller is about to get."""
-    connections: ConnectionService = request.app.state.connections
-    try:
-        connections.mark_reconnect_required(user_id, exc.provider)
-    except StoreError as store_error:
-        logger.error(
-            json.dumps(
-                {
-                    "event": "mark_reconnect_required_failed",
-                    "provider": exc.provider,
-                    "cause": store_error.cause or "store_error",
-                }
-            )
-        )
-
-
 @app.post(
     "/v1/focus-day",
     response_model=FocusDayProposal | FocusDayResponse,
@@ -448,12 +427,7 @@ def focus_day(
         operation = FocusDay(
             tracker=tracker,
             calendar=CalendarAdapter(providers.calendar),
-            storage=StorageAdapter(
-                providers.storage,
-                on_reconnect_required=lambda exc: _mark_reconnect_required(
-                    request, user.id, exc
-                ),
-            ),
+            storage=StorageAdapter(providers.storage),
             store=state.store,
             config=state.config,
             user_id=user.id,

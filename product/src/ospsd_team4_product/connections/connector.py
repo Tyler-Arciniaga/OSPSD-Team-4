@@ -12,13 +12,14 @@ This is the only module in `connections/` that knows the partner contract
 types (tests/test_import_boundary.py).
 """
 
+import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Literal, NamedTuple, Protocol, cast, get_args
 
 from calendar_contract import CalendarService
-from cloud_storage_api import DocumentStorage
+from cloud_storage_api import DocumentStorage, FileInfo
 from issue_tracker_contract.interface import IssueProvider
 
 from ospsd_team4_product.config import ConfigError, resolve_import_path
@@ -128,6 +129,58 @@ class ConnectionHooks:
 
     save_tokens: Callable[[TokenSet], object]
     grant_rejected: Callable[[], object]
+
+
+logger = logging.getLogger(__name__)
+
+
+class ReportsRejectedGrant(DocumentStorage):
+    """Wraps a `DocumentStorage`: a ReconnectRequired from any call (the
+    provider rejected the user's token) first goes to `hooks.grant_rejected`,
+    which marks the connection this storage was built from (so a reconnect
+    during the request is never marked), then is raised unchanged. A failure
+    of the hook is logged and never replaces the ReconnectRequired."""
+
+    def __init__(self, storage: DocumentStorage, hooks: ConnectionHooks | None) -> None:
+        self._storage = storage
+        self._hooks = hooks
+
+    def _call[T](self, call: Callable[[], T]) -> T:
+        try:
+            return call()
+        except ReconnectRequired:
+            if self._hooks is not None:
+                try:
+                    self._hooks.grant_rejected()
+                except Exception as exc:  # noqa: BLE001  (never replaces the 409)
+                    logger.error(
+                        "could not mark the connection: %s", type(exc).__name__
+                    )
+            raise
+
+    def create(self, path: str, content: bytes) -> FileInfo:
+        return self._call(lambda: self._storage.create(path, content))
+
+    def replace(self, path: str, content: bytes) -> FileInfo:
+        return self._call(lambda: self._storage.replace(path, content))
+
+    def download(self, path: str) -> bytes:
+        return self._call(lambda: self._storage.download(path))
+
+    def get_metadata(self, path: str) -> FileInfo:
+        return self._call(lambda: self._storage.get_metadata(path))
+
+    def list_files(self, path: str) -> list[FileInfo]:
+        return self._call(lambda: self._storage.list_files(path))
+
+    def move(self, from_path: str, to_path: str) -> FileInfo:
+        return self._call(lambda: self._storage.move(from_path, to_path))
+
+    def delete(self, path: str) -> None:
+        self._call(lambda: self._storage.delete(path))
+
+    def check_health(self) -> None:
+        self._call(self._storage.check_health)
 
 
 class Connector[P](Protocol):
