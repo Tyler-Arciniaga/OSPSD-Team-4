@@ -74,6 +74,7 @@ from ospsd_team4_product.auth.routes import router as auth_router
 from ospsd_team4_product.auth.service import AuthService, Unauthenticated
 from ospsd_team4_product.config import (
     ConfigError,
+    check_no_shared_credentials,
     docs_enabled,
     load_config,
     load_environment,
@@ -85,6 +86,7 @@ from ospsd_team4_product.connections.connector import (
     ReconnectRequired,
     connector_paths_from_env,
     load_connectors,
+    reconnect_step_error,
 )
 from ospsd_team4_product.connections.crypto import load_cipher
 from ospsd_team4_product.connections.flow import ConnectFlow
@@ -93,7 +95,7 @@ from ospsd_team4_product.connections.service import (
     ConnectionService,
     RepositoryConnectionService,
 )
-from ospsd_team4_product.errors import ProductErrorCode, Step, StepError
+from ospsd_team4_product.errors import Step, StepError
 from ospsd_team4_product.factories import (
     build_auth_store,
     build_connection_repository,
@@ -165,7 +167,6 @@ FOCUS_DAY_NEEDS: frozenset[Provider] = frozenset(
 ISSUE_STATUS_NEEDS: frozenset[Provider] = frozenset({"trello"})
 PROGRESS_NEEDS: frozenset[Provider] = frozenset({"trello", "google_calendar"})
 
-RECONNECT_MESSAGE = "Connect {provider} again, then retry."
 REFRESH_UNAVAILABLE = "{provider} is unavailable. Try again later."
 CONNECTIONS_UNAVAILABLE = "Your connections could not be read. Try again later."
 ME_PATH = "/v1/me"
@@ -211,6 +212,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         config = load_config()
         auth_config = load_auth_config()
         connectors = load_connectors(connector_paths_from_env(os.environ))
+        # Importing a connector can change the environment: Team 3's Dropbox
+        # package loads a `.env` file when it is imported. Check again, so a
+        # `.env` that brings back a removed variable stops startup.
+        check_no_shared_credentials(os.environ)
         cipher = load_cipher()
         limits = load_rate_limits()
         store = build_store(config)
@@ -367,13 +372,7 @@ def _connection_error(
     """A needed connection is unusable: 409 `reconnect_required`, or a
     retryable `provider_error` if refreshing it failed transiently."""
     if isinstance(exc, ReconnectRequired):
-        return StepError(
-            step,
-            ProductErrorCode.RECONNECT_REQUIRED,
-            RECONNECT_MESSAGE.format(provider=exc.provider),
-            details=exc.details,
-            cause=f"reconnect_required_{exc.reason}",
-        )
+        return reconnect_step_error(exc, step)
     return StepError(
         step,
         ErrorCode.PROVIDER_ERROR,

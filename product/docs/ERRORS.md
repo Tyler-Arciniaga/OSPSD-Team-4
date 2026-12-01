@@ -72,6 +72,20 @@ below, and calls no provider and no other user's account:
 | `expired` | The access token expired and the provider gave no refresh token |
 | `revoked` | The provider refused the refresh token (`invalid_grant`, or a 401 on refresh). The connection is marked `reconnect_required`, its tokens are deleted, and a security event is logged (provider and user ID, never a token). Also: the stored tokens no longer decrypt (their key was lost or removed from `TOKEN_ENCRYPTION_KEYS`); the row is left as it is and `connection_undecryptable` is logged |
 
+A provider can also reject a token **during** an operation, after the
+connection checked out. Dropbox is the first: an auth error from Dropbox
+(an expired or revoked access token) during `check_doc` or
+`write_standup_doc` fails that step with the same 409 body
+(`details.provider: dropbox`, `reason` `expired` when Dropbox says the
+access token expired, otherwise `revoked`), `retryable: false` and
+`may_have_applied: false`. The connection is also marked
+`reconnect_required` and its tokens deleted (as for a rejected refresh
+token, with the same security event), so the next request fails fast at its
+first step. Events already booked stay in `created`, and the run is
+`partial` as for any later step; after reconnecting, replay it. Any other
+Dropbox permission error keeps today's `access_denied` mapping and does not
+mark the connection.
+
 The fix is `POST /v1/connections/{provider}` and retrying. If refreshing
 failed transiently (an outage, a timeout, or another request for the same
 connection refreshing it for longer than the lock wait), the operation
@@ -373,21 +387,18 @@ plan that could not be booked. It calls `get_metadata` on the doc path:
 | ------------------------------- | -------------------------------------------------------- |
 | `NotFoundError`                 | No doc: the run continues                                |
 | returns file info               | precondition_failed (412), not retryable, nothing applied |
+| `ReconnectRequired` (the provider rejected the user's token) | reconnect_required (409), not retryable, nothing applied; the connection is marked ([above](#reconnect_required)) |
 | any other error                 | the storage mapping below, with `may_have_applied` always false (it is a read) |
 
 The 412 message is "A standup doc already exists for this assignee and day;
 replay the earlier response instead". To plan that day again from scratch,
 remove the earlier events and the doc by hand first.
 
-`get_metadata` cannot tell a missing doc from a missing doc folder, so a
-missing `/standups` passes this check and is reported by
-`write_standup_doc` (503, below) once the events exist.
-
 What the check does not catch:
 
 - A run that failed before writing its doc (for example the calendar failed
-  on block 2 of 3, or the doc folder is missing) leaves no doc, so sending
-  it again without `replay` books its events a second time. Replay instead.
+  on block 2 of 3) leaves no doc, so sending it again without `replay`
+  books its events a second time. Replay instead.
 - Two runs for the same assignee and day that start at the same time both
   pass the check before either writes the doc.
 
@@ -465,12 +476,17 @@ Source: `src/ospsd_team4_product/adapters/storage.py`. The shared contract
 3. `NotFoundError`: `create`.
 4. `ConflictError` from that `create` (someone created it in between):
    `replace` once more.
-5. `NotFoundError` from that `create`: the doc folder (`/standups`) does not
-   exist. The contract does not promise that `create` makes missing parent
-   folders, so an operator creates the folder once at setup
-   ([DEPLOYMENT.md](DEPLOYMENT.md#3-dropbox-team-3s-storage)), and its
-   absence is `service_not_configured` (503), not retryable, nothing applied.
-   Once the folder exists, a replay writes the doc.
+5. `NotFoundError` from that `create`: `not_found`, like any other
+   failure below. The doc is at `/standup-<YYYY-MM-DD>.md`, at the root of
+   the user's own storage (the Dropbox App Folder), which always exists, so
+   no operator creates a folder and there is no "folder missing" failure
+   (`storage_doc_folder_missing` was removed in #114).
+
+If the storage raises `ReconnectRequired` (the provider rejected the user's
+token), the step fails with 409 `reconnect_required` instead, not
+retryable, `may_have_applied: false`, and the connection is marked
+([`reconnect_required`](#reconnect_required)). Events already booked are in
+`created` (`partial`).
 
 Anything else fails the step with this mapping. The same plan always gives
 the same bytes, so repeating the whole write is safe.
@@ -479,8 +495,7 @@ the same bytes, so repeating the whole write is safe.
 | ------------------------------- | ------------------- | --------- | ---------------- |
 | `InvalidRequestError`           | invalid_input       | no        | no               |
 | `PermissionDeniedError`         | access_denied       | no        | no               |
-| `NotFoundError` from `create`   | service_not_configured | no     | no               |
-| `NotFoundError` (otherwise)     | not_found           | no        | no               |
+| `NotFoundError`                 | not_found           | no        | no               |
 | `ConflictError`                 | precondition_failed | no        | no               |
 | `FileTooLargeError`             | invalid_input       | no        | no               |
 | `InvalidOperationError`         | invalid_input       | no        | no               |
@@ -722,8 +737,9 @@ exits before serving requests. Messages name the variable, never its value.
 | `<VAR> must name a callable`                                      | the attribute is not a factory                               |
 | `<VAR> names a connector that could not be built`                | the connector's factory raised something other than a `ConfigError` |
 | `Missing required configuration: GOOGLE_CALENDAR_CLIENT_ID` or `GOOGLE_CALENDAR_CLIENT_SECRET` | `GOOGLE_CALENDAR_CONNECTOR` names the real connector (`ospsd_team4_product.connectors.google_calendar:from_env`) and the variable is unset or blank. A `PUBLIC_BASE_URL` problem is reported as for sign-in |
+| `Missing required configuration: DROPBOX_APP_KEY`, `DROPBOX_APP_SECRET` or `PUBLIC_BASE_URL` | `DROPBOX_CONNECTOR` names a real Dropbox connector and the variable is unset or blank. Its factory's message is shown as it is |
 | `<VAR> does not name a <provider> connector`                      | the factory returned something without the `Connector` operations, or a connector for another provider |
-| `<VAR> is set, but providers are connected per user (POST /v1/connections/{provider}); remove it` | `TRELLO_TOKEN`, `TRELLO_LIST_ID`, `CALENDAR_TOKEN_FILE` or `DROPBOX_REFRESH_TOKEN` is set: no request may fall back to one developer's account |
+| `<VAR> is set, but providers are connected per user (POST /v1/connections/{provider}); remove it` | `TRELLO_TOKEN`, `TRELLO_LIST_ID`, `CALENDAR_TOKEN_FILE` or `DROPBOX_REFRESH_TOKEN` is set: no request may fall back to one developer's account. Checked again after the connectors load, because Team 3's Dropbox package loads a `.env` file when it is imported |
 | `<VAR> is no longer used; set the *_CONNECTOR variables instead and remove it` | `TRACKER_PROVIDER`, `CALENDAR_PROVIDER` or `STORAGE_PROVIDER` is set |
 | `Missing required configuration: TOKEN_ENCRYPTION_KEYS`           | unset or blank                                               |
 | `TOKEN_ENCRYPTION_KEYS entries must have the form <version>:<base64 key>, with a positive whole-number version` | an entry has no version or a bad one |

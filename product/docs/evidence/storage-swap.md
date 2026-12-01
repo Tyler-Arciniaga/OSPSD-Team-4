@@ -1,6 +1,16 @@
 # Storage swap: Team 1's Dropbox implementation (real providers, local)
 
 Status: PASSED on 2026-11-17 (run locally on Tyler's laptop).
+
+> **Single-account evidence, from before #114.** This run used one Dropbox
+> account's credentials from the environment (`STORAGE_PROVIDER`,
+> `DROPBOX_REFRESH_TOKEN`), which the service no longer reads, and the doc
+> paths below (`/standups/...`) are the old ones. Team 1's package now runs
+> per user through `Team1DropboxConnector`
+> ([DESIGN.md, Provider connections](../DESIGN.md#provider-connections)),
+> covered by `tests/connections/test_dropbox_connector.py` against a stub
+> Dropbox client; it has not been re-run against a live Dropbox. Kept as
+> history.
 The storage vertical was switched from Team 3's Dropbox package to Team 1's
 by changing one configuration value, `STORAGE_PROVIDER`. The same
 `POST /v1/focus-day` scenario as [focus-day-live.md](focus-day-live.md) then

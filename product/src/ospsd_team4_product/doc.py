@@ -20,8 +20,6 @@ from ospsd_team4_product.planner import Plan, PlanInputError
 # "." or "..", which have a special meaning in paths.
 _ASSIGNEE = re.compile(r"[a-z0-9._-]{1,64}")
 
-DOC_ROOT = "/standups"
-
 
 def validate_assignee(assignee: str) -> str:
     if not _ASSIGNEE.fullmatch(assignee) or assignee in {".", ".."}:
@@ -33,13 +31,14 @@ def validate_assignee(assignee: str) -> str:
     return assignee
 
 
-def doc_path(day: date, assignee: str) -> str:
-    """`/standups/<YYYY-MM-DD>-<assignee>.md`.
+def doc_path(day: date) -> str:
+    """`/standup-<YYYY-MM-DD>.md`, at the root of the user's own storage.
 
-    Flat, in one folder an operator creates once at setup: the storage
-    contract does not promise that `create` makes missing parent folders.
+    The root always exists and the storage contract cannot create folders,
+    so no operator setup is needed. The doc is not named after the
+    assignee: it lives in the caller's own Dropbox App Folder (#114).
     """
-    return f"{DOC_ROOT}/{day.isoformat()}-{validate_assignee(assignee)}.md"
+    return f"/standup-{day.isoformat()}.md"
 
 
 def _one_line(text: str) -> str:

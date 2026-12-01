@@ -30,6 +30,7 @@ PACKAGE = Path(__file__).parents[1] / "src" / "ospsd_team4_product"
 IMPLEMENTATIONS = {
     "team5_calendar",
     "dropbox_client_impl",
+    "team1_dropbox",
     "cloud_storage_client_api",
     "team_4_issue_tracker_trello",
 }
@@ -119,6 +120,21 @@ def test_nothing_imports_the_real_connectors(path: Path) -> None:
         for name in imported_names(path)
         if name.startswith("ospsd_team4_product.connectors")
     }, relative(path)
+
+
+def test_the_connectors_are_the_only_modules_that_import_the_dropbox_packages() -> None:
+    importers = {
+        relative(path)
+        for path in modules()
+        if imported_names(path)
+        & {"dropbox", "dropbox_client_impl", "team1_dropbox", "httpx"}
+    }
+
+    assert importers == {
+        CLERK_CLIENT,
+        "connectors/dropbox.py",
+        "connectors/google_calendar.py",
+    }
 
 
 @pytest.mark.parametrize("path", modules(), ids=relative)

@@ -28,6 +28,7 @@ import secrets
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from typing import cast
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from ospsd_team4_product.connections.connector import (
@@ -38,6 +39,7 @@ from ospsd_team4_product.connections.connector import (
     Provider,
     ProviderTemporarilyUnavailable,
     ReconnectRequired,
+    ReportsRejectedGrant,
     TokenSet,
 )
 from ospsd_team4_product.fakes._failures import FailureSchedule
@@ -391,6 +393,18 @@ class FakeDropboxConnector(FakeConnector[InMemoryDocumentStorage]):
         self, server: FakeOAuthServer[InMemoryDocumentStorage] | None = None
     ) -> None:
         super().__init__(server or dropbox_server(), DROPBOX_SCOPES)
+
+    def build(
+        self,
+        tokens: TokenSet,
+        settings: Mapping[str, object],
+        hooks: ConnectionHooks | None = None,
+    ) -> InMemoryDocumentStorage:
+        # Like the real connector: a rejected token marks the connection.
+        return cast(
+            "InMemoryDocumentStorage",
+            ReportsRejectedGrant(super().build(tokens, settings, hooks), hooks),
+        )
 
 
 class FakeGoogleCalendarOutageConnector(FakeGoogleCalendarConnector):

@@ -28,7 +28,6 @@ from ospsd_team4_product.connections.service import RepositoryConnectionService
 from ospsd_team4_product.fakes.connectors import (
     FakeConnector,
     FakeConnectors,
-    FakeDropboxConnector,
     FakeGoogleCalendarConnector,
     FakeTrelloConnector,
     fake_connectors,
@@ -52,13 +51,24 @@ FAKES = {
 } | FAKE_AUTH_ENV
 
 _current: FakeConnectors | None = None
+# A test's own Dropbox connector (the real one over a fake Dropbox, #114),
+# used instead of the fake one while set.
+_dropbox: Any = None
 
 
 def reset() -> FakeConnectors:
     """Fresh fake connectors for the next test (conftest.py)."""
-    global _current
+    global _current, _dropbox
     _current = fake_connectors()
+    _dropbox = None
     return _current
+
+
+def use_dropbox(replacement: Any) -> None:
+    """Make DROPBOX_CONNECTOR (`dropbox_connector`) name `replacement` for the
+    rest of this test. Set it before the app starts."""
+    global _dropbox
+    _dropbox = replacement
 
 
 def current() -> FakeConnectors:
@@ -73,8 +83,8 @@ def google_calendar_connector() -> FakeGoogleCalendarConnector:
     return current().google_calendar
 
 
-def dropbox_connector() -> FakeDropboxConnector:
-    return current().dropbox
+def dropbox_connector() -> Any:
+    return _dropbox if _dropbox is not None else current().dropbox
 
 
 def connector(provider: Provider) -> FakeConnector[Any]:

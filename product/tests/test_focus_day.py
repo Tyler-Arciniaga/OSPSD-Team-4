@@ -49,7 +49,7 @@ REQUEST: dict[str, Any] = {
     "default_minutes": 90,
     "replay": None,
 }
-DOC_PATH = "/standups/2026-11-18-tyler.md"
+DOC_PATH = "/standup-2026-11-18.md"
 SECRET = "token=sk-live-SECRET"
 
 
@@ -658,11 +658,27 @@ def test_a_doc_written_by_anyone_stops_the_run(service: Service) -> None:
     assert service.storage.files[DOC_PATH] == b"old"
 
 
-def test_another_assignee_or_day_is_not_affected(service: Service) -> None:
+def test_another_day_is_not_affected(service: Service) -> None:
     assert service.book(REQUEST).status_code == 200
 
-    assert service.book(REQUEST | {"assignee": "chan"}).status_code == 200
-    assert service.book(REQUEST | {"day": "2026-11-19", "busy": []}).status_code == 200
+    other_day = service.book(REQUEST | {"day": "2026-11-19", "busy": []})
+
+    assert other_day.status_code == 200
+    assert other_day.json()["doc"]["path"] == "/standup-2026-11-19.md"
+    assert set(service.storage.files) == {DOC_PATH, "/standup-2026-11-19.md"}
+
+
+def test_the_doc_is_per_user_and_day_not_per_assignee(service: Service) -> None:
+    """The doc is in the caller's own storage and no longer named after the
+    assignee (#114), so the same user's second assignee name for the same day
+    meets the first one's doc (until #109 removes `assignee`)."""
+    first = service.book(REQUEST)
+    assert first.status_code == 200
+
+    response = service.confirm(REQUEST | {"assignee": "chan"}, first.json()["plan"])
+
+    assert response.status_code == 412
+    assert response.json()["failed_step"] == "check_doc"
 
 
 def test_doc_check_failure_books_nothing(service: Service) -> None:
@@ -855,29 +871,18 @@ def test_uncertain_doc_write_is_retryable(service: Service) -> None:
     assert SECRET not in response.text
 
 
-def test_missing_doc_folder_is_a_configuration_failure(service: Service) -> None:
-    service.storage.folders.clear()
+def test_no_doc_folder_is_needed(service: Service) -> None:
+    """The doc is created at the root of the user's own storage (#114), so
+    there is no operator step and no "folder missing" failure: a storage with
+    no folders at all takes it."""
+    assert service.storage.folders == set()
 
     response = service.book(REQUEST)
 
-    assert response.status_code == 503
-    body = response.json()
-    assert body["status"] == "partial"
-    assert body["failed_step"] == "write_standup_doc"
-    assert body["error"]["code"] == "service_not_configured"
-    assert body["error"]["retryable"] is False
-    assert body["error"]["may_have_applied"] is False
-    assert len(body["created"]) == 3
-    assert service.storage.files == {}
-
-    # The operator creates the folder; a replay then only writes the doc.
-    service.storage.folders.add("/standups")
-    replayed = service.post(replay_of(body)).json()
-
-    assert replayed["status"] == "ok"
-    assert replayed["created"] == body["created"]
-    assert replayed["doc"]["path"] == DOC_PATH
-    assert service.calendar.failures.calls("create") == 3
+    assert response.status_code == 200
+    assert response.json()["doc"]["path"] == DOC_PATH
+    assert set(service.storage.files) == {DOC_PATH}
+    assert service.storage.folders == set()
 
 
 def test_storage_failure_with_no_events_is_failed(service: Service) -> None:

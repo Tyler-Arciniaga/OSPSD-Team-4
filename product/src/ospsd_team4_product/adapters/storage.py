@@ -8,10 +8,9 @@ written as:
 3. `NotFoundError`: `create`.
 4. `ConflictError` from that `create` (someone created it in between):
    `replace` once more.
-5. `NotFoundError` from that `create`: the doc folder does not exist. The
-   contract does not promise that `create` makes missing parent folders, so
-   the folder is created once at setup, and its absence is reported as
-   `service_not_configured` (an operator has to create it).
+5. `NotFoundError` from that `create`: reported like any other failure
+   (`not_found`). The doc is at the root of the user's own storage (#114),
+   which always exists, so there is no folder to be missing.
 
 Anything else fails the step. The same plan always gives the same bytes, so
 repeating the whole write is safe: a provider failure whose outcome is
@@ -43,6 +42,10 @@ from cloud_storage_api import (
 )
 from issue_tracker_contract.errors import ErrorCode
 
+from ospsd_team4_product.connections.connector import (
+    ReconnectRequired,
+    reconnect_step_error,
+)
 from ospsd_team4_product.errors import Step, StepError
 
 logger = logging.getLogger(__name__)
@@ -111,15 +114,6 @@ _MAPPING: tuple[tuple[type[StorageError], ErrorCode, str, bool, bool], ...] = (
 )
 
 
-def folder_missing() -> StepError:
-    return StepError(
-        STEP,
-        ErrorCode.SERVICE_NOT_CONFIGURED,
-        "The standup doc folder does not exist; an operator must create it",
-        cause="storage_doc_folder_missing",
-    )
-
-
 @dataclass(frozen=True)
 class StoredDoc:
     path: str
@@ -162,8 +156,15 @@ def translate(exc: Exception, step: Step = STEP) -> StepError:
 
 
 class StorageAdapter:
+    """A ReconnectRequired the storage raises (the provider rejected the
+    user's token, #114) is a 409 `reconnect_required`. Marking the
+    connection is the connector's job (`ConnectionHooks.grant_rejected`)."""
+
     def __init__(self, storage: DocumentStorage) -> None:
         self._storage = storage
+
+    def _reconnect_failure(self, exc: ReconnectRequired, step: Step) -> StepError:
+        return reconnect_step_error(exc, step)
 
     def check_doc_absent(self, path: str) -> None:
         """Raise StepError (412 on `check_doc`) if a file exists at `path`."""
@@ -171,6 +172,8 @@ class StorageAdapter:
             self._storage.get_metadata(path)
         except NotFoundError:
             return
+        except ReconnectRequired as exc:
+            raise self._reconnect_failure(exc, CHECK_DOC_STEP) from None
         except Exception as exc:  # noqa: BLE001  (every failure is translated)
             raise translate(exc, CHECK_DOC_STEP) from None
         raise doc_exists_already()
@@ -179,8 +182,8 @@ class StorageAdapter:
         """Create or replace the file at `path` (an already validated path)."""
         try:
             info = self._upsert(path, content)
-        except StepError:
-            raise
+        except ReconnectRequired as exc:
+            raise self._reconnect_failure(exc, STEP) from None
         except Exception as exc:  # noqa: BLE001  (every failure is translated)
             raise translate(exc) from None
         return StoredDoc(path=info.path, id=info.id)
@@ -199,5 +202,3 @@ class StorageAdapter:
             return self._storage.create(path, content)
         except ConflictError:
             return replace()
-        except NotFoundError:
-            raise folder_missing() from None

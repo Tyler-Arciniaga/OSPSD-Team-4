@@ -56,7 +56,8 @@ the deployed service and run one focus day by hand.
 | `GOOGLE_CALENDAR_CONNECTOR` (#113) | Configuration | `product/infra/main.tf`: `ospsd_team4_product.connectors.google_calendar:from_env` in production, the fake connector on the disposable service |
 | `TOKEN_ENCRYPTION_KEYS` (#111) | Secret | Production: product Render environment group, by hand (product README, "Configuration", for how to generate one). Disposable: a throwaway key in `product/infra/main.tf` |
 | `GOOGLE_CALENDAR_CLIENT_ID`, `GOOGLE_CALENDAR_CLIENT_SECRET` (#113) | Secret | Product Render environment group, by hand, from the Web application OAuth client of [step 2](#2-google-calendar-oauth-client) (not the one Clerk uses). Not needed on the disposable service |
-| `TRELLO_API_KEY`, `DROPBOX_APP_KEY`, `DROPBOX_APP_SECRET` | Secret | Product Render environment group, by hand; for the real connectors (#112, #114) |
+| `DROPBOX_APP_KEY`, `DROPBOX_APP_SECRET` (#114) | Secret | Product Render environment group, by hand. The Dropbox OAuth app's identity ([step 3](#3-dropbox-the-oauth-app)), not one user's |
+| `TRELLO_API_KEY` | Secret | Product Render environment group, by hand; for the real connector (#112) |
 | `TRELLO_TOKEN`, `TRELLO_LIST_ID`, `DROPBOX_REFRESH_TOKEN`, `CALENDAR_TOKEN_FILE`, `*_PROVIDER` | Removed (#111) | Nowhere: the service refuses to start if any is set |
 | `STATE_DB_URL` (production) | Secret | Product Render environment group, by hand: the state database's Internal Database URL ([State database](#state-database)) |
 | `STATE_DB_URL` (disposable) | Configuration | `product/infra/main.tf`: `memory://`, the in-memory store |
@@ -125,22 +126,39 @@ consent.
       user cap until Google verifies it. That is acceptable for the course's
       handful of testers.
 
-### 3. Dropbox (Team 3's storage)
+### 3. Dropbox (the OAuth app)
 
-Already done for the live round trip
-(`product/docs/evidence/dropbox-roundtrip.md`): the app key and secret, and
-the refresh token in `~/.config/ospsd-team4/dropbox_token.json`. Copy the
-token without printing it: `jq -r .refresh_token ~/.config/ospsd-team4/dropbox_token.json | pbcopy`.
+Each user connects their own Dropbox, so this is the OAuth app they connect
+through, not one account's login.
 
-- [ ] Create the doc folder `standups` at the root of the Dropbox app, the
-      root the service's paths are relative to (for an app-folder app,
-      `Apps/<app name>/standups`), in the Dropbox web UI. Every doc is
-      written flat into it, as `/standups/<YYYY-MM-DD>-<assignee>.md`. The
-      storage contract does not promise that `create` makes missing
-      folders, so the service does not rely on it: if the folder is
-      missing, `write_standup_doc` fails with 503 `service_not_configured`
-      after the events are booked. Create the folder, then replay the
-      request.
+- [ ] In the [Dropbox App Console](https://www.dropbox.com/developers/apps),
+      create a **Scoped access** app with **App folder** access. Docs go to
+      `Apps/<app name>/` in each user's own Dropbox, so the service can
+      never read the rest of it.
+- [ ] **Permissions**: tick only `files.content.read` and
+      `files.content.write`, and submit. (`account_info.read`, the default
+      permission every app has, is used only to show which account is
+      connected.)
+- [ ] **Redirect URIs**: add `<PUBLIC_BASE_URL>/v1/connections/dropbox/callback`
+      exactly, for example
+      `https://ospsd-team4-product.onrender.com/v1/connections/dropbox/callback`.
+- [ ] Put the **App key** and **App secret** in the environment group as
+      `DROPBOX_APP_KEY` and `DROPBOX_APP_SECRET` (step 5). Remove
+      `DROPBOX_REFRESH_TOKEN` from it if it is there: startup refuses it.
+- [ ] Set `DROPBOX_CONNECTOR=ospsd_team4_product.connectors.dropbox:DropboxConnector`
+      (or `...:Team1DropboxConnector` for Team 1's package).
+
+No folder is created: each doc is written to `/standup-<YYYY-MM-DD>.md` at
+the root of the user's own App Folder, which always exists. (The earlier
+"create `/standups`" step is gone.) A user who removes the app in Dropbox,
+or whose token Dropbox rejects, gets 409 `reconnect_required` and connects
+again.
+
+**`.env` files.** Team 3's package loads a `.env` file when it is imported.
+The image excludes every `.env` (`.dockerignore`), and startup checks for the
+removed variables (including `DROPBOX_REFRESH_TOKEN`) again after the
+connectors are loaded, so a `.env` that sets one stops the service rather
+than being used. Do not copy a `.env` into a deployment.
 
 ### 4. Trello
 
@@ -153,9 +171,10 @@ token without printing it: `jq -r .refresh_token ~/.config/ospsd-team4/dropbox_t
 - [ ] **Dashboard, Environment Groups, New**: `ospsd-team4-product-secrets`.
 - [ ] Add `TOKEN_ENCRYPTION_KEYS` (product README, "Configuration", for how
       to generate one) and the app credentials `TRELLO_API_KEY`,
-      `DROPBOX_APP_KEY`, `DROPBOX_APP_SECRET`. Never add `TRELLO_TOKEN`,
-      `TRELLO_LIST_ID`, `DROPBOX_REFRESH_TOKEN` or `CALENDAR_TOKEN_FILE`:
-      since #111 the service refuses to start with any of them set.
+      `DROPBOX_APP_KEY` and `DROPBOX_APP_SECRET` (the Dropbox OAuth app,
+      step 3). Never add `TRELLO_TOKEN`, `TRELLO_LIST_ID`,
+      `DROPBOX_REFRESH_TOKEN` or `CALENDAR_TOKEN_FILE`: since #111 the
+      service refuses to start with any of them set.
 - [ ] Add `GOOGLE_CALENDAR_CLIENT_ID` and `GOOGLE_CALENDAR_CLIENT_SECRET`
       from the Web application OAuth client of
       [step 2](#2-google-calendar-oauth-client).
