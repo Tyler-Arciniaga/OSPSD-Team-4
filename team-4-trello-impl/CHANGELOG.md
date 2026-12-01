@@ -5,11 +5,12 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 versions follow [semantic versioning](https://semver.org/). Each version is
 released as the annotated tag `team-4-issue-tracker-trello-vX.Y.Z`.
 
-## [1.2.0] - Unreleased
+## [1.2.0] - 2026-12-01
 
-The tag `team-4-issue-tracker-trello-v1.2.0` is published after the bearer host
-is confirmed against the live service
-([#112](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/112)).
+Released as the tag `team-4-issue-tracker-trello-v1.2.0` once the live check
+confirmed that `https://trello.com/1` accepts an OAuth 2.0 bearer token
+([#112](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/112),
+`product/docs/evidence/trello-oauth.md`).
 
 ### Added
 

@@ -14,7 +14,7 @@ library. Its only dependency is the contract, which brings pydantic.
 | --- | --- |
 | Distribution | `team-4-issue-tracker-trello` |
 | Import name | `team_4_issue_tracker_trello` |
-| Current version | 1.2.0 (tag `team-4-issue-tracker-trello-v1.2.0` is not published yet; the last tag is `team-4-issue-tracker-trello-v1.1.0`) |
+| Current version | 1.2.0 (tag `team-4-issue-tracker-trello-v1.2.0`) |
 | Implements | `issue-tracker-contract` 1.1.0 (installed automatically) |
 | Python | 3.11.5 or newer |
 
