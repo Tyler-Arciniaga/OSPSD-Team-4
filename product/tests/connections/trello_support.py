@@ -5,7 +5,8 @@ real `TrelloIssueProvider` reaches the same fake. No network.
 
 The OAuth server issues single-use authorization codes bound to an S256
 challenge, one-hour access tokens and rotating, single-use refresh tokens: a
-used refresh token is refused with `invalid_grant`. Trello checks the bearer
+used refresh token is refused with 403 `unauthorized_client`, as the live
+check found (docs/evidence/trello-oauth.md, (h)). Trello checks the bearer
 token, keeps boards, lists and cards, and shows an account only the boards it
 is a member of. Tests make calls fail with `fail_api` (a status for one kind
 of call) and `token_failure`, and read what happened from `calls`,
@@ -277,10 +278,11 @@ class FakeTrello:
         self.refresh_tokens_seen.append(token)
         grant = next((g for g in self.grants if g.refresh_token == token), None)
         if grant is None:
-            # A used (rotated) token, or one never issued. Reusing one is
-            # treated as a possible breach by the real service.
+            # A used (rotated) token, or one never issued: the live service
+            # answers 403 `unauthorized_client` (once its reuse window passed).
             return httpx.Response(
-                400, json={"error": "invalid_grant", "error_description": MARKER}
+                403,
+                json={"error": "unauthorized_client", "error_description": MARKER},
             )
         self.used_refresh_tokens.add(token)
         grant.refresh_token = secrets.token_urlsafe(24)

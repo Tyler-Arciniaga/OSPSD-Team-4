@@ -229,8 +229,8 @@ class TrelloConnector:
             raise ReconnectRequired("trello", "expired")
         body = self._token_request(
             {"grant_type": "refresh_token", "refresh_token": tokens.refresh_token},
-            # Trello documents no error code for a used or expired refresh
-            # token: any 400 or 401 is read as the grant being gone.
+            # Live (spike (h)): a used refresh token is refused with 403
+            # `unauthorized_client`. Any 400, 401 or 403 means the grant is gone.
             rejected=lambda error: ReconnectRequired("trello", "revoked"),
         )
         # The refresh token is single use: always keep the new one. (Only if
@@ -338,8 +338,8 @@ class TrelloConnector:
     def _token_request(
         self, fields: dict[str, str], *, rejected: Any
     ) -> dict[str, Any]:
-        """POST JSON to the token endpoint; the parsed 200 body. A 400 or 401
-        raises `rejected(error)` (the OAuth error code only, never a
+        """POST JSON to the token endpoint; the parsed 200 body. A 400, 401 or
+        403 raises `rejected(error)` (the OAuth error code only, never a
         description); a timeout, a transport error, any other status or a
         body that cannot be used raises ProviderTemporarilyUnavailable."""
         data = fields | {
@@ -361,6 +361,9 @@ class TrelloConnector:
         elif response.status_code in (
             httpx.codes.BAD_REQUEST,
             httpx.codes.UNAUTHORIZED,
+            # Spike (h): a used refresh token is refused with 403
+            # `unauthorized_client` once its reuse window has passed.
+            httpx.codes.FORBIDDEN,
         ):
             error = body.get("error")
             exc: Exception = rejected(

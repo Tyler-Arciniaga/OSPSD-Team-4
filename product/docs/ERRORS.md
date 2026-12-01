@@ -85,7 +85,7 @@ below, and calls no provider and no other user's account:
 | ------ | ---- |
 | `not_connected` | The user never connected it, or disconnected it |
 | `expired` | The access token expired and the provider gave no refresh token |
-| `revoked` | The provider refused the refresh token (`invalid_grant`, or a 401 on refresh). The connection is marked `reconnect_required`, its tokens are deleted, and a security event is logged (provider and user ID, never a token). Also: the stored tokens no longer decrypt (their key was lost or removed from `TOKEN_ENCRYPTION_KEYS`); the row is left as it is and `connection_undecryptable` is logged |
+| `revoked` | The provider refused the refresh token (`invalid_grant`, or a 401 on refresh; for Trello also a 403 `unauthorized_client`, its answer to a used refresh token). The connection is marked `reconnect_required`, its tokens are deleted, and a security event is logged (provider and user ID, never a token). Also: the stored tokens no longer decrypt (their key was lost or removed from `TOKEN_ENCRYPTION_KEYS`); the row is left as it is and `connection_undecryptable` is logged |
 
 A provider can also reject a token **during** an operation, after the
 connection checked out. Dropbox is the first: an auth error from Dropbox

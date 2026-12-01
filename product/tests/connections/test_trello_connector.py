@@ -301,7 +301,8 @@ def test_c3_an_unavailable_identity_is_a_503_page(
 
 
 @pytest.mark.parametrize(
-    ("status", "error"), [(400, "invalid_grant"), (401, "invalid_client")]
+    ("status", "error"),
+    [(400, "invalid_grant"), (401, "invalid_client"), (403, "unauthorized_client")],
 )
 def test_a_refused_code_stores_nothing_and_names_no_provider_text(
     world: FakeTrello, api: Api, tr: Tr, status: int, error: str
@@ -490,13 +491,17 @@ def test_c4_the_refresh_keeps_the_rotated_token_even_when_the_scope_is_unreporte
     assert world.token_requests[-1]["refresh_token"] == tokens.refresh_token
 
 
-def test_c5_invalid_grant_on_refresh_marks_the_connection_for_reconnect(
-    world: FakeTrello, api: Api, tr: Tr
+@pytest.mark.parametrize(
+    ("status", "oauth_error"), [(400, "invalid_grant"), (403, "unauthorized_client")]
+)
+def test_c5_a_refused_refresh_marks_the_connection_for_reconnect(
+    world: FakeTrello, api: Api, tr: Tr, status: int, oauth_error: str
 ) -> None:
-    """C5"""
+    """C5. 403 `unauthorized_client` is what the live service answers for a
+    used refresh token (spike (h))."""
     tr.user("alice", choose="list-a1")
     tr.advance("alice", hours=1)
-    world.token_failure = (400, "invalid_grant")
+    world.token_failure = (status, oauth_error)
 
     response = api.focus_day("alice")
 
@@ -512,8 +517,8 @@ def test_c5_invalid_grant_on_refresh_marks_the_connection_for_reconnect(
 
 
 def test_c5_a_reused_refresh_token_means_reconnect(world: FakeTrello) -> None:
-    """C5: the old token of a rotation is refused with invalid_grant, which is
-    ReconnectRequired("revoked")."""
+    """C5: the old token of a rotation is refused (live: 403
+    `unauthorized_client`), which is ReconnectRequired("revoked")."""
     tokens = exchange(world)
     world.connector.refresh(tokens)
 
