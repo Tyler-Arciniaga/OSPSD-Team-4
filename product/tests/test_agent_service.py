@@ -6,8 +6,25 @@ from collections.abc import Mapping
 import httpx
 import pytest
 
-from ospsd_team4_agent.service import REFUSAL, AgentResult, run_agent, run_tool_call
+from ospsd_team4_agent.service import (
+    REFUSAL,
+    AgentResult,
+    is_safety_block,
+    run_agent,
+    run_tool_call,
+)
 from ospsd_team4_product.security_log import SECURITY_LOGGER
+
+
+@pytest.mark.parametrize(
+    "reason", ["SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "IMAGE_SAFETY"]
+)
+def test_policy_finish_reasons_count_as_safety_blocks(reason: str) -> None:
+    assert is_safety_block({"candidates": [{"finishReason": reason}]})
+
+
+def test_normal_finish_is_not_a_safety_block() -> None:
+    assert not is_safety_block({"candidates": [{"finishReason": "STOP"}]})
 
 
 def test_agent_sends_lookup_result_back_to_gemini() -> None:

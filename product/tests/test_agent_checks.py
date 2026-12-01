@@ -49,7 +49,16 @@ def test_redact_counts_each_kind_separately() -> None:
         "Rotate the API key and refresh token",
         "Send it as a bearer token in the header",
         "Plan demo-1 and ENG-123 on 2026-12-02 from 09:00 to 10:30.",
+        "Work on risk-assessment-for-the-quarterly-review today",
+        "task-management-planning-session-notes",
+        "See product/src/ospsd_team4_agent/conversation for details",
     ],
 )
 def test_redact_keeps_legitimate_text(text: str) -> None:
     assert redact(text) == (text, {"url": 0, "email": 0, "token": 0})
+
+
+def test_github_token_is_removed() -> None:
+    text, counts = redact("ghp_" + "a1B2" * 10)
+    assert text == "[removed]"
+    assert counts["token"] == 1

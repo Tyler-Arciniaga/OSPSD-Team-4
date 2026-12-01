@@ -12,10 +12,12 @@ _URL = re.compile(
 )
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 
-# A base64-like run must mix letters and digits, so words and hyphenated
-# titles without digits stay. UUIDs (36) and Trello IDs (24) are too short.
+# A base64-like run must mix upper case, lower case and digits, so words,
+# hyphenated titles and lower-case file paths stay. UUIDs (36) and Trello IDs
+# (24) are too short.
 _BASE64 = (
-    r"(?<![A-Za-z0-9+/_=-])(?=[A-Za-z0-9+/_-]*[A-Za-z])(?=[A-Za-z0-9+/_-]*\d)"
+    r"(?<![A-Za-z0-9+/_=-])(?=[A-Za-z0-9+/_-]*[a-z])(?=[A-Za-z0-9+/_-]*[A-Z])"
+    r"(?=[A-Za-z0-9+/_-]*\d)"
     r"[A-Za-z0-9+/_-]{40,}={0,2}"
 )
 _TOKENS = [
@@ -24,7 +26,10 @@ _TOKENS = [
         r"\bBearer\s+(?=[A-Za-z0-9._~+/=-]*\d)[A-Za-z0-9._~+/=-]{8,}", re.IGNORECASE
     ),
     re.compile(r"eyJ[\w-]+\.[\w-]+\.[\w-]*"),
-    re.compile(r"sk-[A-Za-z0-9_-]{16,}"),
+    re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}"),
+    re.compile(
+        r"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_\w{30,}|xox[abprs]-[\w-]{10,})"
+    ),
     re.compile(r"AIza[0-9A-Za-z_-]{30,}"),
     re.compile(_BASE64),
     re.compile(r"(?<![0-9A-Za-z])[0-9a-fA-F]{32,}(?![0-9A-Za-z])"),

@@ -59,6 +59,8 @@ REFUSAL = (
     "I can't help with that. I can check an issue's status, "
     "plan your focus day, or record progress."
 )
+# Candidate finish reasons where Gemini withheld the answer for policy reasons.
+BLOCKED_FINISH = {"SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "IMAGE_SAFETY"}
 AGENT_ACTION = "POST /v1/agent/messages"
 
 
@@ -116,7 +118,7 @@ def is_safety_block(reply: dict[str, object]) -> bool:
     candidates = reply.get("candidates")
     if isinstance(candidates, list) and candidates:
         first = candidates[0]
-        return isinstance(first, dict) and first.get("finishReason") == "SAFETY"
+        return isinstance(first, dict) and first.get("finishReason") in BLOCKED_FINISH
     return False
 
 
