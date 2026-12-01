@@ -5,8 +5,10 @@ liveness checks nothing, readiness reports that startup configuration was
 validated and which commit is running.
 
 `POST /v1/focus-day` runs the focus-day operation (orchestrator.py): without
-`confirm` it proposes a plan, with `confirm: true` it books the approved
-one. `GET /v1/issue-status` runs the issue-status one (issue_status.py) and
+`confirm` it proposes a plan and returns its `approval_id`, with `confirm:
+true` and that id it books the approved one. Approvals belong to the user and
+session that proposed them, and replays to the connections they ran with
+(approvals.py, #116). `GET /v1/issue-status` runs the issue-status one (issue_status.py) and
 `POST /v1/progress` the progress report (progress.py). Their error bodies,
 including those for a malformed request, are described in
 product/docs/ERRORS.md.
@@ -40,6 +42,7 @@ import re
 import uuid
 from collections.abc import AsyncIterator, Collection, Mapping
 from contextlib import ExitStack, asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
@@ -59,6 +62,7 @@ from ospsd_team4_product import access_log, pages
 from ospsd_team4_product.adapters.calendar import CalendarAdapter
 from ospsd_team4_product.adapters.storage import StorageAdapter
 from ospsd_team4_product.adapters.tracker import TrackerAdapter
+from ospsd_team4_product.approvals import Approvals
 from ospsd_team4_product.auth.account import (
     AccountService,
     FlowConnections,
@@ -84,6 +88,7 @@ from ospsd_team4_product.config import (
     load_environment,
 )
 from ospsd_team4_product.connections.connector import (
+    PROVIDERS,
     Provider,
     ProviderSet,
     ProviderTemporarilyUnavailable,
@@ -127,13 +132,19 @@ from ospsd_team4_product.models import (
 from ospsd_team4_product.orchestrator import (
     FocusDay,
     Outcome,
+    check_approval_fields,
     failed_before_start,
+    invalid_request,
     rejected_request,
 )
+from ospsd_team4_product.planner import PlanInputError
 from ospsd_team4_product.progress import (
     Progress,
     ProgressOutcome,
     progress_failure,
+)
+from ospsd_team4_product.progress import (
+    check_approval_fields as check_progress_approval_fields,
 )
 from ospsd_team4_product.ratelimit import (
     RateLimited,
@@ -426,6 +437,38 @@ def _providers(
         ) from None
 
 
+def _approvals(
+    request: Request, user: CurrentUser, needs: Collection[Provider]
+) -> Approvals:
+    """The caller's approvals for an operation needing `needs`, bound to their
+    session and to the connections they have now (read, not refreshed: no
+    provider is called). Raises StepError."""
+    connections: ConnectionService = request.app.state.connections
+    try:
+        ids: dict[str, str] = {
+            provider: str(record.id)
+            for provider in PROVIDERS
+            if provider in needs
+            and (record := connections.record(user.id, provider)) is not None
+        }
+    except StoreError as exc:
+        raise StepError(
+            "validate",
+            ErrorCode.INTERNAL_ERROR,
+            CONNECTIONS_UNAVAILABLE,
+            retryable=True,
+            cause=exc.cause or "store_error",
+        ) from None
+    state = request.app.state
+    return Approvals(
+        state.store,
+        user_id=user.id,
+        session_id=user.session_id,
+        connection_ids=ids,
+        now=state.clock(),
+    )
+
+
 def _hold_user_write_lock(
     stack: ExitStack, store: StateStore, user_id: uuid.UUID
 ) -> None:
@@ -452,6 +495,28 @@ def _hold_user_write_lock(
         ) from None
 
 
+def _check_focus_day_approval(approvals: Approvals, body: FocusDayRequest) -> None:
+    """Before any provider is called: a replay must have been made with the
+    user's current connections, and a confirm must hold a valid approval
+    (which it uses up). Raises StepError."""
+    try:
+        check_approval_fields(body)
+    except PlanInputError as exc:
+        raise invalid_request(exc) from None
+    if body.replay is not None:
+        approvals.check_replay(body.replay.connection_ids)
+    elif body.confirm:
+        approvals.take_focus_day(body)
+
+
+def _with_connection_ids(outcome: Outcome, connection_ids: dict[str, str]) -> Outcome:
+    """Add the connections a run used to its response, for a later replay."""
+    body = outcome.body
+    if isinstance(body, FocusDayResponse | FocusDayErrorResponse):
+        body = body.model_copy(update={"connection_ids": connection_ids})
+    return replace(outcome, body=body)
+
+
 @app.post(
     "/v1/focus-day",
     response_model=FocusDayProposal | FocusDayResponse,
@@ -471,6 +536,8 @@ def focus_day(
         try:
             if body.confirm:  # a proposal writes nothing, so it takes no lock
                 _hold_user_write_lock(stack, state.store, user.id)
+            approvals = _approvals(request, user, FOCUS_DAY_NEEDS)
+            _check_focus_day_approval(approvals, body)
             providers = _providers(request, user.id, FOCUS_DAY_NEEDS, "validate")
         except StepError as exc:
             outcome = failed_before_start(exc)
@@ -483,8 +550,11 @@ def focus_day(
                 config=state.config,
                 user_id=user.id,
                 display_name=user.display_name,
+                record_approval=lambda plan: approvals.record_focus_day(body, plan),
             )
-            outcome = operation.run(body)
+            outcome = _with_connection_ids(
+                operation.run(body), approvals.connection_ids
+            )
     _log_failure(outcome)
     return JSONResponse(
         status_code=outcome.status_code, content=outcome.body.model_dump(mode="json")
@@ -536,6 +606,11 @@ def report_progress(
         try:
             if body.confirm:  # a proposal writes nothing, so it takes no lock
                 _hold_user_write_lock(stack, state.store, user.id)
+            approvals = _approvals(request, user, PROGRESS_NEEDS)
+            if (invalid := check_progress_approval_fields(body)) is not None:
+                raise invalid
+            if body.confirm:
+                approvals.take_progress(body)
             providers = _providers(request, user.id, PROGRESS_NEEDS, "validate")
         except StepError as exc:
             return _progress_response(progress_failure(exc))
@@ -544,6 +619,7 @@ def report_progress(
             calendar=CalendarAdapter(providers.calendar),
             store=state.store,
             user_id=user.id,
+            record_approval=lambda actions: approvals.record_progress(body, actions),
         )
         outcome = operation.run(body, now=state.clock())
     return _progress_response(outcome)

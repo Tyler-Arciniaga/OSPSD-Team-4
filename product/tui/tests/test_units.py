@@ -15,7 +15,7 @@ from focus_day_tui.state import (
     default_state_dir,
 )
 from focus_day_tui.zones import system_timezone
-from tests.bodies import OK, PARTIAL, PROPOSED
+from tests.bodies import CONNECTION_IDS, OK, PARTIAL, PROPOSED
 
 
 def values(**overrides: object) -> FormValues:
@@ -122,7 +122,11 @@ def test_a_replay_is_confirmed_even_from_a_run_saved_before_confirm() -> None:
     assert body == {
         "day": "2026-11-19",
         "confirm": True,
-        "replay": {"plan": PARTIAL["plan"], "created": PARTIAL["created"]},
+        "replay": {
+            "plan": PARTIAL["plan"],
+            "created": PARTIAL["created"],
+            "connection_ids": {},
+        },
     }
 
 
@@ -142,8 +146,67 @@ def test_a_replay_leaves_out_a_user_name_saved_before_the_service_used_the_sessi
         "timezone": "UTC",
         "busy": [],
         "confirm": True,
-        "replay": {"plan": PARTIAL["plan"], "created": PARTIAL["created"]},
+        "replay": {
+            "plan": PARTIAL["plan"],
+            "created": PARTIAL["created"],
+            "connection_ids": {},
+        },
     }
+
+
+def test_a_run_keeps_the_connections_it_used_for_its_replay(tmp_path: Path) -> None:
+    store = LocalStateStore(tmp_path)
+    run = LastRun(
+        {"day": "2026-11-19"},
+        PARTIAL["plan"],
+        PARTIAL["created"],
+        "user-1",
+        CONNECTION_IDS,
+    )
+
+    store.save_last_run(run)
+
+    assert store.load_last_run() == run
+    assert run.replay_request()["replay"]["connection_ids"] == CONNECTION_IDS
+
+
+def test_a_run_saved_before_replays_were_bound_to_connections_still_loads(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "last-focus-day.json").write_text(
+        json.dumps(
+            {
+                "request": {"day": "2026-11-19"},
+                "plan": PARTIAL["plan"],
+                "created": PARTIAL["created"],
+                "user_id": "user-1",
+            }
+        )
+    )
+
+    run = LocalStateStore(tmp_path).load_last_run()
+
+    assert run is not None
+    assert run.connection_ids == {}
+    # The service refuses it (412), and the day is proposed again.
+    assert run.replay_request()["replay"]["connection_ids"] == {}
+
+
+def test_a_proposal_without_an_approval_is_not_understood() -> None:
+    body = {key: value for key, value in PROPOSED.items() if key != "approval_id"}
+
+    assert isinstance(parse_focus_day(200, body), RequestFailure)
+
+
+def test_a_proposal_and_a_failed_run_carry_what_the_next_request_needs() -> None:
+    proposed = parse_focus_day(200, PROPOSED)
+    partial = parse_focus_day(502, PARTIAL)
+
+    assert isinstance(proposed, FocusDayResult)
+    assert proposed.approval_id == PROPOSED["approval_id"]
+    assert isinstance(partial, FocusDayResult)
+    assert partial.connection_ids == CONNECTION_IDS
+    assert partial.approval_id is None
 
 
 def test_preferences_saved_with_an_assignee_still_load(tmp_path: Path) -> None:

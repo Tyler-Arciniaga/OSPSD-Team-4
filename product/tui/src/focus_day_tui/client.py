@@ -90,12 +90,17 @@ class FocusDayResult:
     failed_step: str | None
     error: ApiError | None
     trace_id: str | None = None
+    # A proposal's approval, sent back with the confirm (#116).
+    approval_id: str | None = None
+    # The connections the run used, sent back in `replay` (#116).
+    connection_ids: dict[str, str] | None = None
 
     @property
     def proposes(self) -> bool:
-        """Whether `plan` waits for approval: a proposal, or the recomputed
-        plan of a confirm refused because the plan changed (ERRORS.md, 412 on
-        `plan`). Nothing of it is booked."""
+        """Whether `plan` is shown as waiting for approval: a proposal, or
+        the recomputed plan of a confirm refused because the plan changed
+        (ERRORS.md, 412 on `plan`; its approval was used up, so it is
+        proposed again before it can be booked). Nothing of it is booked."""
         if self.status == "proposed":
             return True
         return (
@@ -250,6 +255,13 @@ def parse_focus_day(
         error = None if data.get("error") is None else parse_error(data["error"])
         if proposed and (plan is None or created or doc is not None):
             raise _Unexpected
+        approval_id = _str(data.get("approval_id")) if proposed else None
+        raw_ids = data.get("connection_ids")
+        connection_ids = (
+            None
+            if raw_ids is None
+            else {_str(key): _str(value) for key, value in _dict(raw_ids).items()}
+        )
         if status == "ok" and doc is None:
             raise _Unexpected
         if status in ("partial", "failed") and error is None:
@@ -266,6 +278,8 @@ def parse_focus_day(
             else _str(data["failed_step"]),
             error=error,
             trace_id=trace_id,
+            approval_id=approval_id,
+            connection_ids=connection_ids,
         )
     except _Unexpected:
         return RequestFailure("unexpected", http_status, trace_id=trace_id)

@@ -2,7 +2,8 @@
 
 - OK: product/docs/DESIGN.md, 4.1 step 5 (the live run's 200 response).
 - PROPOSED: product/docs/ERRORS.md, "Propose and confirm": the 200 body
-  without `confirm`, for the same plan as OK (#90).
+  without `confirm`, for the same plan as OK (#90), with its `approval_id`
+  (#116).
 - PARTIAL and REPLAY_OK: product/docs/evidence/calendar-failure.md, the
   controlled outage on block 2 of 3 and its replay (the ERRORS.md example).
 - Error bodies: product/docs/ERRORS.md, with the code, step and flags each
@@ -13,6 +14,13 @@ from typing import Any
 
 DAY = "2026-11-19"
 ZONE = "America/New_York"
+APPROVAL_ID = "0b9e6c6a-5d0e-4f6e-9a55-3f3f4a4b7c11"
+# The connection row ids a run used (#116), sent back in `replay`.
+CONNECTION_IDS = {
+    "trello": "c1f0a0a2-0000-4000-8000-000000000001",
+    "google_calendar": "c1f0a0a2-0000-4000-8000-000000000002",
+    "dropbox": "c1f0a0a2-0000-4000-8000-000000000003",
+}
 
 OK: dict[str, Any] = {
     "status": "ok",
@@ -66,6 +74,7 @@ PROPOSED: dict[str, Any] = {
         {"name": "save_plan", "status": "skipped", "error": None},
     ],
     "plan": OK["plan"],
+    "approval_id": APPROVAL_ID,
     "issues_truncated": False,
 }
 
@@ -89,6 +98,7 @@ PARTIAL: dict[str, Any] = {
     "plan": OK["plan"],
     "created": {"6afbc544721ea7f145ad1445": "fake-event-1"},
     "doc": None,
+    "connection_ids": CONNECTION_IDS,
     "failed_step": "create_events",
     "error": CALENDAR_OUTAGE,
 }
@@ -151,6 +161,34 @@ def failed(
         "created": created or {},
         "doc": None,
         "failed_step": step,
+        "error": error,
+    }
+
+
+def refused_at_validate(code: str, message: str) -> dict[str, Any]:
+    """A confirm or replay the service refused before any provider call (#116):
+    its approval is gone or expired, or the connections or request changed."""
+    error = {
+        "code": code,
+        "message": message,
+        "details": None,
+        "step": "validate",
+        "retryable": False,
+        "may_have_applied": False,
+    }
+    steps = [{"name": "validate", "status": "failed", "error": error}] + [
+        {"name": name, "status": "skipped", "error": None}
+        for name in ("check_doc", "list_issues", "plan", "create_events")
+        + ("write_standup_doc", "save_plan")
+    ]
+    return {
+        "status": "failed",
+        "steps": steps,
+        "plan": None,
+        "created": {},
+        "doc": None,
+        "connection_ids": None,
+        "failed_step": "validate",
         "error": error,
     }
 

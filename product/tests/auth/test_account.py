@@ -8,10 +8,10 @@ Provider connections come from `FakeConnections`, standing in for #111's
 connection framework through the `AccountConnections` seam
 (auth/account.py), until #111's connect flow is wired in. #111's tables
 (`provider_connections`, `connect_requests`) and #109's user-keyed state
-tables (`approved_plans`, `plan_blocks`, `remaining_work`, `progress_log`)
-are in `USER_DATA_TABLES`. `pending_approvals` arrives with #116 and joins
-`USER_DATA_TABLES` then; `test_the_table_list_covers_every_table_that_references_users`
-fails until it does.
+tables (`approved_plans`, `plan_blocks`, `remaining_work`, `progress_log`),
+and #116's `pending_approvals`, are in `USER_DATA_TABLES`;
+`test_the_table_list_covers_every_table_that_references_users` fails if a
+table is missing.
 """
 
 import json

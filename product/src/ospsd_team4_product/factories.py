@@ -62,6 +62,12 @@ def build_auth_store(config: ProductConfig, store: StateStore) -> AuthStore:
         fakes = importlib.import_module("ospsd_team4_product.fakes")
         auth_store = fakes.InMemoryAuthStore()
         store.display_names = auth_store.display_name  # type: ignore[attr-defined]
+        # Postgres joins `sessions` to drop a signed-out session's approvals
+        # and deletes them when it revokes it.
+        store.session_active = auth_store.session_active  # type: ignore[attr-defined]
+        auth_store.delete_approvals = lambda user_id, session_id: (
+            store.delete_approvals(user_id, session_id=session_id)
+        )
         return cast(AuthStore, auth_store)
     return PostgresAuthStore(_postgres(store).pool)
 
@@ -76,7 +82,10 @@ def build_connection_repository(
         fakes = importlib.import_module("ospsd_team4_product.fakes")
         return cast(
             ConnectionRepository,
-            fakes.InMemoryConnectionRepository(delete_plans=store.delete_plans),
+            fakes.InMemoryConnectionRepository(
+                delete_plans=store.delete_plans,
+                delete_approvals=store.delete_approvals,
+            ),
         )
     return PostgresConnectionRepository(_postgres(store).pool, cipher)
 

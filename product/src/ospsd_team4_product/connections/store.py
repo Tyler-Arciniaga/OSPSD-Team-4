@@ -46,7 +46,12 @@ from ospsd_team4_product.connections.repository import (
     ConnectRequest,
     RowStatus,
 )
-from ospsd_team4_product.store import UNAVAILABLE, StoreError, delete_user_plans
+from ospsd_team4_product.store import (
+    UNAVAILABLE,
+    StoreError,
+    delete_user_approvals,
+    delete_user_plans,
+)
 
 logger = logging.getLogger("ospsd_team4_product.connections")
 
@@ -389,8 +394,12 @@ class PostgresConnectionRepository:
                 f" WHERE user_id = %s AND provider = %s RETURNING {_COLUMNS}",
                 (user_id, provider),
             ).fetchone()
-            if row is not None and delete_plans:
-                delete_user_plans(conn, user_id)
+            if row is not None:
+                # Any disconnect cancels the user's pending approvals (#116),
+                # whether or not it deletes the plans.
+                delete_user_approvals(conn, user_id)
+                if delete_plans:
+                    delete_user_plans(conn, user_id)
         return None if row is None else self._codec.record(row)
 
     def create_connect_request(self, request: ConnectRequest, now: datetime) -> None:

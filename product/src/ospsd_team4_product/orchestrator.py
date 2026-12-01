@@ -5,14 +5,18 @@ Propose (`confirm` false, the default) runs `validate`, `check_doc`,
 only reads: nothing is booked, written or saved, and the later steps are
 `skipped`.
 
+A proposal also returns an `approval_id`: main.py saves a pending approval
+for the user and session (approvals.py, #116) through `record_approval`.
+
 Confirm (`confirm: true` with `approved_plan`, the proposal's `plan` sent
-back unchanged) runs the same reads, then compares the recomputed plan with
-`approved_plan`. If they differ (the tracker changed, or the caller edited
-the plan), the `plan` step fails with 412 and nothing is written; the error
-body carries the new plan to show the owner. If they match, the later steps
-book exactly what the owner approved. Nothing is kept between the two calls:
-the approved plan travels in the request, so any caller (TUI, agent, curl)
-gets the same rule.
+back unchanged, and its `approval_id`) first uses up the approval (main.py,
+before any provider is built), then runs the same reads and compares the
+recomputed plan with `approved_plan`. If they differ (the tracker changed),
+the `plan` step fails with 412 and nothing is written; the error body
+carries the new plan to show the owner, who proposes it again for a new
+approval. If they match, the later steps book exactly what the owner
+approved. The approved plan still travels in the request, so any caller
+(TUI, agent, curl) gets the same rule.
 
 Steps, in order, each run at most once per request:
 
@@ -35,7 +39,9 @@ All input is validated in the `validate` step, before any provider is
 called, so invalid input never has a side effect.
 
 Replay (only with `confirm: true`): a retry of a confirmed run sends back
-the earlier response's `plan` and `created`. The plan is not recomputed
+the earlier response's `plan`, `created` and `connection_ids` (checked in
+main.py against the user's current connections, so a replay never runs
+against another account). It needs no approval. The plan is not recomputed
 (`check_doc`, `list_issues` and `plan` are skipped): recomputing could move
 blocks, for example once the caller lists our own events as busy.
 For each block with an event ID in `created`, `get` confirms the event still
@@ -48,7 +54,7 @@ plain values.
 """
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, time
 from math import ceil
@@ -147,7 +153,7 @@ class _Progress:
     def done(self, step: Step) -> None:
         self.statuses[step] = "ok"
 
-    def proposal(self) -> Outcome:
+    def proposal(self, approval_id: str) -> Outcome:
         assert self.plan is not None
         return Outcome(
             200,
@@ -155,6 +161,7 @@ class _Progress:
                 status="proposed",
                 steps=[StepModel(name=s, status=v) for s, v in self.statuses.items()],
                 plan=PlanModel.of(self.plan),
+                approval_id=approval_id,
                 issues_truncated=self.issues_truncated,
             ),
         )
@@ -227,13 +234,15 @@ def rejected_request(details: list[ErrorDetail]) -> Outcome:
     )
 
 
-def _check_approval_fields(request: FocusDayRequest) -> None:
-    """How `confirm`, `approved_plan` and `replay` may combine; raise
-    PlanInputError otherwise.
+def check_approval_fields(request: FocusDayRequest) -> None:
+    """How `confirm`, `approved_plan`, `approval_id` and `replay` may
+    combine; raise PlanInputError otherwise.
 
     Only a confirmed request writes anything, so a request that looks like
-    it means to book (it carries `approved_plan` or `replay`) but is not
-    confirmed is rejected rather than quietly treated as a proposal.
+    it means to book (it carries `approved_plan`, `approval_id` or `replay`)
+    but is not confirmed is rejected rather than quietly treated as a
+    proposal. A replay resumes a run that was already approved, so it takes
+    no `approval_id`.
     """
     if request.replay is not None:
         if not request.confirm:
@@ -242,14 +251,31 @@ def _check_approval_fields(request: FocusDayRequest) -> None:
             raise PlanInputError(
                 "approved_plan", "must not be sent with replay; replay.plan is used"
             )
+        if request.approval_id is not None:
+            raise PlanInputError(
+                "approval_id", "must not be sent with replay; nothing is approved"
+            )
     elif request.confirm and request.approved_plan is None:
         raise PlanInputError(
             "approved_plan", "is required with confirm: send the proposal's plan"
+        )
+    elif request.confirm and request.approval_id is None:
+        raise PlanInputError(
+            "approval_id", "is required with confirm: send the proposal's approval_id"
         )
     elif not request.confirm and request.approved_plan is not None:
         raise PlanInputError(
             "approved_plan", "is only used with confirm: true; nothing was booked"
         )
+    elif not request.confirm and request.approval_id is not None:
+        raise PlanInputError(
+            "approval_id", "is only used with confirm: true; nothing was booked"
+        )
+
+
+def invalid_request(exc: PlanInputError) -> StepError:
+    """The `validate` failure for input the planner or these checks reject."""
+    return _invalid(exc)
 
 
 def failed_before_start(error: StepError) -> Outcome:
@@ -315,10 +341,13 @@ class FocusDay:
         config: ProductConfig,
         user_id: uuid.UUID,
         display_name: str,
+        record_approval: Callable[[PlanModel], str],
     ) -> None:
         """`user_id` and `display_name`: the signed-in user running it. Every
         store key, provider and the doc's heading come from them, never from
-        the request."""
+        the request. `record_approval` saves a proposal's approval and returns
+        its id (approvals.py); it raises StepError if it cannot."""
+        self._record_approval = record_approval
         self._user_id = user_id
         self._display_name = display_name
         self._tracker = tracker
@@ -340,8 +369,9 @@ class FocusDay:
                 progress.done("list_issues")
                 progress.plan = self._plan(listed.issues, inputs)
                 if not inputs.confirm:
+                    approval_id = self._record_approval(PlanModel.of(progress.plan))
                     progress.done("plan")
-                    return progress.proposal()
+                    return progress.proposal(approval_id)
                 _check_approved(progress.plan, inputs.approved_plan)
                 progress.done("plan")
             else:
@@ -396,7 +426,7 @@ class FocusDay:
             )
             # With no issues, the planner only validates its input.
             inputs.plan([])
-            _check_approval_fields(request)
+            check_approval_fields(request)
             replay_plan, replay_created = _replay_plan(request)
         except PlanInputError as exc:
             raise _invalid(exc) from None

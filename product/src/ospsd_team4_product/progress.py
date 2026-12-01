@@ -1,6 +1,7 @@
 """Propose and apply progress reports against approved focus-day plans."""
 
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -45,6 +46,22 @@ def invalid_progress(field: str, message: str) -> StepError:
         details=[ErrorDetail(field=field, message=message)],
         cause="invalid_input",
     )
+
+
+def check_approval_fields(request: ProgressRequest) -> StepError | None:
+    """The `validate` failure for a `confirm` and `approval_id` that do not
+    go together, or None. Checked before the approval is used up."""
+    if request.confirm and request.actions is None:
+        return invalid_progress("actions", "actions are required when confirming")
+    if request.confirm and request.approval_id is None:
+        return invalid_progress(
+            "approval_id", "is required with confirm: send the proposal's approval_id"
+        )
+    if not request.confirm and request.approval_id is not None:
+        return invalid_progress(
+            "approval_id", "is only used with confirm: true; nothing was changed"
+        )
+    return None
 
 
 def progress_failure(
@@ -98,9 +115,13 @@ class Progress:
         calendar: CalendarAdapter,
         store: StateStore,
         user_id: uuid.UUID,
+        record_approval: Callable[[list[ProgressAction]], str],
     ) -> None:
         """`user_id`: the signed-in user reporting. Every store key comes
-        from it, never from the request."""
+        from it, never from the request. `record_approval` saves a proposal's
+        approval and returns its id (approvals.py); it raises StepError if it
+        cannot."""
+        self._record_approval = record_approval
         self._tracker = tracker
         self._calendar = calendar
         self._store = store
@@ -204,9 +225,9 @@ class Progress:
                     cause="actions_changed",
                 )
 
-            statuses[step] = "ok"
-
             if not request.confirm:
+                approval_id = self._record_approval(actions)
+                statuses[step] = "ok"
                 return ProgressOutcome(
                     200,
                     ProgressProposal(
@@ -215,8 +236,11 @@ class Progress:
                             StepModel(name=s, status=v) for s, v in statuses.items()
                         ],
                         actions=actions,
+                        approval_id=approval_id,
                     ),
                 )
+
+            statuses[step] = "ok"
 
             day = request.parsed_day()
 

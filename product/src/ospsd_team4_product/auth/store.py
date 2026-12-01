@@ -35,7 +35,7 @@ from ospsd_team4_product.auth.models import (
     User,
 )
 from ospsd_team4_product.schema import USER_DATA_TABLES
-from ospsd_team4_product.store import UNAVAILABLE, StoreError
+from ospsd_team4_product.store import UNAVAILABLE, StoreError, delete_user_approvals
 
 
 class AuthStore(Protocol):
@@ -138,6 +138,14 @@ class AuthStore(Protocol):
         ...
 
 
+def _delete_session_approvals(
+    conn: psycopg.Connection[Any], session_id: uuid.UUID
+) -> None:
+    """Sessions are revoked, not deleted, so their approvals (#116) are
+    deleted here, in the revoking transaction."""
+    conn.execute("DELETE FROM pending_approvals WHERE session_id = %s", (session_id,))
+
+
 class PostgresAuthStore:
     def __init__(self, pool: ConnectionPool) -> None:
         self._pool = pool
@@ -237,6 +245,7 @@ class PostgresAuthStore:
                         " WHERE id = %s AND revoked_at IS NULL",
                         (now, reused[0]),
                     )
+                    _delete_session_approvals(conn, reused[0])
                 return None
             code = LoginCode(*row)
             if code.expires_at <= now or not accept(code):
@@ -294,6 +303,7 @@ class PostgresAuthStore:
                     "UPDATE sessions SET revoked_at = %s WHERE id = %s",
                     (now, session_id),
                 )
+                _delete_session_approvals(conn, session_id)
                 return ReuseDetected(session_id=session_id, user_id=user_id)
             if refresh_expires <= now or created + absolute <= now:
                 return None
@@ -387,6 +397,7 @@ class PostgresAuthStore:
                 " WHERE id = %s AND revoked_at IS NULL",
                 (now, session_id),
             )
+            _delete_session_approvals(conn, session_id)
 
     def revoke_user_sessions(self, user_id: uuid.UUID, now: datetime) -> None:
         with self._transaction() as conn:
@@ -395,6 +406,7 @@ class PostgresAuthStore:
                 " WHERE user_id = %s AND revoked_at IS NULL",
                 (now, user_id),
             )
+            delete_user_approvals(conn, user_id)
 
     def delete_dead_rows(self, now: datetime, *, before: datetime) -> None:
         with self._transaction() as conn:

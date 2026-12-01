@@ -146,13 +146,16 @@ curl -s localhost:8000/v1/connections -H "Authorization: Bearer $TOKEN"
 BODY='{"day": "2026-11-19",
        "busy": [{"start": "2026-11-19T12:00:00-05:00", "end": "2026-11-19T13:00:00-05:00"}]}'
 
-# 1. Propose: returns {"status": "proposed", "plan": {...}} and books nothing.
+# 1. Propose: returns {"status": "proposed", "approval_id": "...", "plan": {...}}
+#    and books nothing.
 curl -s -X POST localhost:8000/v1/focus-day -H "Authorization: Bearer $TOKEN" \
     -H 'content-type: application/json' \
   -d "$BODY" | tee proposal.json
 
-# 2. Confirm: the same body plus "confirm": true and the plan from step 1.
-jq -c --argjson body "$BODY" '$body + {confirm: true, approved_plan: .plan}' proposal.json \
+# 2. Confirm: the same body plus "confirm": true, and the approval_id and plan
+#    from step 1.
+jq -c --argjson body "$BODY" \
+  '$body + {confirm: true, approval_id: .approval_id, approved_plan: .plan}' proposal.json \
   | curl -s -X POST localhost:8000/v1/focus-day -H "Authorization: Bearer $TOKEN" \
     -H 'content-type: application/json' -d @-
 ```
@@ -170,7 +173,12 @@ and marks the other steps `skipped`. The confirm lists all seven steps
 Folder. If the plan changed in between (for
 example an issue was added to the tracker), the confirm returns 412
 `precondition_failed` on `plan`, books nothing, and carries the new plan to
-review and confirm instead. **A request without `"confirm": true` never
+review and propose again (its approval was used up). **A confirm needs its
+`approval_id`** (a breaking change in #116): an approval belongs to the user and
+session that proposed it, is used once and expires after 30 minutes, and
+signing out, signing out everywhere or disconnecting a provider cancels it
+(404 `not_found`); reconnecting a provider since the proposal is a 412
+([ERRORS.md](docs/ERRORS.md#approvals)). **A request without `"confirm": true` never
 books anything** (a breaking change in #90: before it, the first call
 booked the day). **There is no `assignee` field** (#109, a breaking
 change): the service takes the user from the session, so a body that still
@@ -182,8 +190,10 @@ storage, so nobody creates one ([DESIGN.md, Provider
 connections](docs/DESIGN.md#provider-connections)).
 
 To retry or resume a confirmed run, send the same request with
-`"confirm": true` and `"replay": {"plan": ..., "created": ...}` copied from
-the response
+`"confirm": true` and `"replay": {"plan": ..., "created": ..., "connection_ids": ...}`
+copied from the response (`connection_ids` is the response's own top-level
+field; the replay is refused with 412 if a connection was disconnected or
+reconnected since)
 ([DESIGN.md, 4.2](docs/DESIGN.md#replay-not-recompute)). Sending the same
 request again without `replay` once its doc exists returns 412
 `precondition_failed` on `check_doc` and books nothing.
@@ -208,9 +218,9 @@ curl -s -X POST localhost:8000/v1/progress -H "Authorization: Bearer $TOKEN" \
   -H 'content-type: application/json' \
   -d "$PROGRESS" | tee progress-proposal.json
 
-# 2. Confirm: send the same reports and the approved actions.
+# 2. Confirm: send the same reports, the approved actions and the approval_id.
 jq -c --argjson body "$PROGRESS" \
-  '$body + {confirm: true, actions: .actions}' progress-proposal.json \
+  '$body + {confirm: true, approval_id: .approval_id, actions: .actions}' progress-proposal.json \
   | curl -s -X POST localhost:8000/v1/progress -H "Authorization: Bearer $TOKEN" \
       -H 'content-type: application/json' -d @-
 ```

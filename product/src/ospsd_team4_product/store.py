@@ -9,6 +9,8 @@ user the service identified (never a name a client sent):
 - Remaining share: the percent of an unfinished issue left, from 1 to 100.
 - Completion log entry: one per (user_id, day, issue_id); recording it
   again updates it.
+- Pending approval: one per proposal (#116), single use, bound to the user
+  and the session that proposed it.
 
 `user_write_lock` serializes one user's write operations (a focus-day
 confirm, a progress confirm) across every instance.
@@ -30,9 +32,10 @@ from collections.abc import Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
-from typing import Any, LiteralString, Protocol
+from typing import Any, Literal, LiteralString, Protocol
 
 import psycopg
+from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
 from ospsd_team4_product.schema import MIGRATIONS
@@ -105,6 +108,33 @@ class ProgressEntry:
             raise ValueError("recorded_at must include a time zone")
         # Kept in UTC, so every store returns the same value.
         object.__setattr__(self, "recorded_at", self.recorded_at.astimezone(UTC))
+
+
+ApprovalKind = Literal["focus_day", "progress"]
+
+# What `take_approval` found.
+ApprovalCheck = Literal[
+    "ok", "not_found", "expired", "request_changed", "connections_changed"
+]
+
+
+@dataclass(frozen=True)
+class PendingApproval:
+    """A proposal waiting for its owner's confirmation (#116).
+
+    `request_hash` is the SHA-256 of the canonical request and proposed plan
+    (approvals.py); `connection_ids` maps each provider the operation needs
+    to the id of the connection row it was proposed with.
+    """
+
+    id: uuid.UUID
+    user_id: uuid.UUID
+    session_id: uuid.UUID
+    kind: ApprovalKind
+    request_hash: bytes
+    connection_ids: dict[str, str]
+    created_at: datetime
+    expires_at: datetime
 
 
 def _is_int(value: object) -> bool:
@@ -183,6 +213,34 @@ class StateStore(Protocol):
         """The day's entries for this user, ordered by issue ID."""
         ...
 
+    def create_approval(self, approval: PendingApproval) -> None:
+        """Save a proposal's approval, deleting any that have expired."""
+        ...
+
+    def take_approval(
+        self,
+        approval_id: uuid.UUID,
+        user_id: uuid.UUID,
+        *,
+        kind: ApprovalKind,
+        request_hash: bytes,
+        connection_ids: dict[str, str],
+        now: datetime,
+    ) -> ApprovalCheck:
+        """Check and use an approval in one transaction. Checked in this
+        order: "not_found" (no approval with this id, user and kind, or its
+        session was signed out; another user's id is indistinguishable from a
+        random one), "expired" (`expires_at <= now`; deleted),
+        "request_changed" and "connections_changed" (left in place), else
+        "ok": the approval is deleted, so it is used once."""
+        ...
+
+    def delete_approvals(
+        self, user_id: uuid.UUID, *, session_id: uuid.UUID | None = None
+    ) -> None:
+        """Delete the user's approvals: those of one session, or all of them."""
+        ...
+
     def user_write_lock(self, user_id: uuid.UUID) -> AbstractContextManager[None]:
         """Hold this user's write lock for the `with` block, so one user runs
         one write operation at a time, across every instance. Raises
@@ -241,6 +299,13 @@ def delete_user_plans(conn: psycopg.Connection, user_id: uuid.UUID) -> None:
     (connections/store.py). plan_blocks go with their plan (ON DELETE
     CASCADE)."""
     conn.execute("DELETE FROM approved_plans WHERE user_id = %s", (user_id,))
+
+
+def delete_user_approvals(conn: psycopg.Connection, user_id: uuid.UUID) -> None:
+    """Delete every approval of `user_id`, in the caller's transaction, so
+    disconnecting a provider can delete the connection and the approvals
+    together (connections/store.py)."""
+    conn.execute("DELETE FROM pending_approvals WHERE user_id = %s", (user_id,))
 
 
 class PostgresStateStore:
@@ -455,6 +520,77 @@ class PostgresStateStore:
                 (user_id, day),
             ).fetchall()
         return [ProgressEntry(*row) for row in rows]
+
+    def create_approval(self, approval: PendingApproval) -> None:
+        with self._transaction() as conn:
+            # Housekeeping: nothing else deletes an approval nobody confirms.
+            conn.execute(
+                "DELETE FROM pending_approvals WHERE expires_at <= %s",
+                (approval.created_at,),
+            )
+            conn.execute(
+                "INSERT INTO pending_approvals (id, user_id, session_id, kind,"
+                " request_hash, connection_ids, created_at, expires_at)"
+                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+                (
+                    approval.id,
+                    approval.user_id,
+                    approval.session_id,
+                    approval.kind,
+                    approval.request_hash,
+                    Jsonb(approval.connection_ids),
+                    approval.created_at,
+                    approval.expires_at,
+                ),
+            )
+
+    def take_approval(
+        self,
+        approval_id: uuid.UUID,
+        user_id: uuid.UUID,
+        *,
+        kind: ApprovalKind,
+        request_hash: bytes,
+        connection_ids: dict[str, str],
+        now: datetime,
+    ) -> ApprovalCheck:
+        with self._transaction() as conn:
+            # The join drops an approval whose session was signed out, even
+            # if its row was not deleted (a backstop for `revoke_session`).
+            row = conn.execute(
+                "SELECT a.request_hash, a.connection_ids, a.expires_at"
+                " FROM pending_approvals a JOIN sessions s ON s.id = a.session_id"
+                " WHERE a.id = %s AND a.user_id = %s AND a.kind = %s"
+                " AND s.revoked_at IS NULL FOR UPDATE OF a",
+                (approval_id, user_id, kind),
+            ).fetchone()
+            if row is None:
+                return "not_found"
+            stored_hash, stored_ids, expires_at = row
+            if expires_at <= now:
+                conn.execute(
+                    "DELETE FROM pending_approvals WHERE id = %s", (approval_id,)
+                )
+                return "expired"
+            if bytes(stored_hash) != request_hash:
+                return "request_changed"
+            if stored_ids != connection_ids:
+                return "connections_changed"
+            conn.execute("DELETE FROM pending_approvals WHERE id = %s", (approval_id,))
+        return "ok"
+
+    def delete_approvals(
+        self, user_id: uuid.UUID, *, session_id: uuid.UUID | None = None
+    ) -> None:
+        with self._transaction() as conn:
+            if session_id is None:
+                delete_user_approvals(conn, user_id)
+            else:
+                conn.execute(
+                    "DELETE FROM pending_approvals"
+                    " WHERE user_id = %s AND session_id = %s",
+                    (user_id, session_id),
+                )
 
     @contextmanager
     def user_write_lock(self, user_id: uuid.UUID) -> Iterator[None]:
