@@ -276,6 +276,155 @@ delete `TRELLO_TOKEN`, `TRELLO_LIST_ID` and `DROPBOX_REFRESH_TOKEN` (the
 Since #113 production also needs `GOOGLE_CALENDAR_CLIENT_ID` and
 `GOOGLE_CALENDAR_CLIENT_SECRET` in the environment group.
 
+## Level 4.1 one-time setup
+
+What a human must have done before the Level 4.1 launch (#119): the
+accounts and secrets that per-user sign-in and connections need, in one
+checklist. It adds nothing to steps 1 to 7 above. It says which of them
+Level 4.1 depends on and what differs from a single-developer deployment.
+Record who did it, and when, in
+[evidence/level4-1-live.md](evidence/level4-1-live.md). A teammate other
+than its author should follow the list on the disposable service and note
+what they had to guess, or record why not.
+
+### Clerk: the development instance, on purpose
+
+- [ ] **Launch on the Clerk development instance** created for the spike
+      ([evidence/clerk-setup.md](evidence/clerk-setup.md)): Google as the
+      only sign-in method, one OAuth application (`focus-day`, a
+      **confidential** client, scopes `openid email profile`) and the
+      redirect URI `<PUBLIC_BASE_URL>/auth/callback` registered exactly.
+- [ ] Set `CLERK_ISSUER`, `CLERK_CLIENT_ID`, `CLERK_CLIENT_SECRET` and
+      `CLERK_SECRET_KEY` in the Render environment group, by hand, all four
+      from this one instance. The secret key is the instance's Backend API
+      key (`sk_...`); the service uses it only to delete a Clerk user when
+      an account is deleted.
+- [ ] Record in the live evidence that the instance is a development
+      instance.
+
+**Why not a Clerk production instance.** A Clerk production instance needs
+a domain the team owns, so that Clerk's DNS records can be added to it, and
+an `onrender.com` URL cannot hold them. That means buying a domain, adding
+`api.<domain>` as a Render custom domain and waiting for DNS, which can take
+up to 48 hours. The team decided on 2026-11-29 not to buy a domain, so the
+launch stays on the development instance. The cost is a known limitation
+([DESIGN.md, "Clerk development instance in production"](DESIGN.md#known-limitations-and-future-work)).
+If a domain is bought later: create the production instance, repeat the
+Clerk steps above on it, replace the four `CLERK_*` values and sign in
+again. A user's Clerk `sub` differs between instances, so every existing
+user would be a new user, without the old plans and connections.
+
+### Google sign-in through Clerk
+
+- [ ] Google sign-in is configured in Clerk, not in this service: User &
+      authentication, Google enabled and every other method off
+      ([evidence/clerk-setup.md](evidence/clerk-setup.md), step 2). On a
+      development instance Clerk supplies the Google OAuth credentials;
+      using our own Google OAuth client inside Clerk is required only for a
+      production instance, so it is not part of this launch. It is separate
+      from the Google Calendar client below, which is the service's own.
+
+### Google Calendar
+
+- [ ] Do [step 2](#2-google-calendar-oauth-client): the **Web application**
+      OAuth client with only `openid`, `email` and
+      `https://www.googleapis.com/auth/calendar.events`.
+- [ ] **Set the consent screen to "In production" before launch.** In
+      **Testing**, Google expires every refresh token after 7 days, so each
+      user would reconnect weekly (409 `reconnect_required`).
+- [ ] While it is still in Testing, add the five testers and the outside
+      tester (#119) as **test users**, and date the 7-day limit in
+      [DESIGN.md](DESIGN.md#known-limitations-and-future-work).
+- [ ] Record the consent screen's status and the date in the live evidence
+      (a screenshot or a dated note).
+
+### Trello and Dropbox
+
+- [ ] Trello: do [step 4](#4-trello-the-oauth-20-client), the OAuth 2.0
+      client (#112). It requests `write:board:trello` as well as
+      `read:board:trello`. That is an accepted exception to least
+      privilege: deleting a completed card needs it
+      ([evidence/trello-oauth.md](evidence/trello-oauth.md), "Writes need
+      `write:board:trello`"). Every demo user and the outside tester must
+      belong to the Trello workspace that owns the app.
+- [ ] Dropbox: do [step 3](#3-dropbox-the-oauth-app), the **Scoped access**,
+      **App folder** app (#114), with only `files.content.read` and
+      `files.content.write`.
+
+### Secrets in the Render environment group
+
+Every new secret is entered **by hand** in the Render environment group
+`ospsd-team4-product-secrets` ([step 5](#5-render-environment-group)). None
+goes in the repository, an issue, a chat or Terraform state.
+
+| Secret | From |
+| --- | --- |
+| `CLERK_ISSUER`, `CLERK_CLIENT_ID`, `CLERK_CLIENT_SECRET`, `CLERK_SECRET_KEY` | The Clerk development instance |
+| `GOOGLE_CALENDAR_CLIENT_ID`, `GOOGLE_CALENDAR_CLIENT_SECRET` | The Google Calendar Web client |
+| `TRELLO_CLIENT_ID`, `TRELLO_CLIENT_SECRET` | The Trello OAuth 2.0 client |
+| `DROPBOX_APP_KEY`, `DROPBOX_APP_SECRET` | The Dropbox app |
+| `TOKEN_ENCRYPTION_KEYS` | Generated, below |
+| `STATE_DB_URL` | The state database ([State database](#state-database)) |
+
+- [ ] **Generate `TOKEN_ENCRYPTION_KEYS`** once, on a machine you trust:
+
+  ```sh
+  python -c "import base64,os;print('1:'+base64.b64encode(os.urandom(32)).decode())"
+  ```
+
+  The output is `<version>:<base64 of 32 bytes>`. Paste it into the
+  environment group and into the team's password manager, and **store it
+  nowhere else**: not in the repository, a chat, an issue or a shell
+  history you share. If it is lost, every stored provider token is
+  unreadable and every user reconnects. To rotate, put the new key first
+  (`2:<new>,1:<old>`: the first encrypts, all decrypt) and re-encrypt the
+  rows with `scripts/rotate_token_key.py` before removing the old one
+  (product README, "Configuration").
+
+### Remove the legacy single-account credentials
+
+Since #111 the service refuses to start if any of these is set, so a
+developer's account is never used for a user.
+
+- [ ] Delete `TRELLO_TOKEN`, `TRELLO_LIST_ID`, `DROPBOX_REFRESH_TOKEN` and
+      the calendar secret file (`google-calendar-token.json`, which
+      `CALENDAR_TOKEN_FILE` named) from the environment group. Delete
+      `TRELLO_API_KEY` too: it is no longer used (#112).
+- [ ] Check that the service has no `*_PROVIDER` or `CALENDAR_TOKEN_FILE`
+      variable (`product/infra/main.tf` sets the `*_CONNECTOR` ones) and
+      that no `.env` was copied into the image.
+- [ ] After the next deploy, the service log has no `startup_config_invalid`
+      line.
+
+### The release smoke check in production
+
+`scripts/smoke_check.py` runs after each deploy and, **in production, runs
+without a user's session**. The mode used needs no credential:
+
+1. `/healthz`, then `/readyz` ready and reporting the deployed commit.
+2. Signed-out `POST /v1/focus-day`, `GET /v1/connections` and `GET /v1/me`
+   must each answer 401 `unauthenticated`, before any provider is called.
+
+The script can also run signed in. With a smoke user's access token in
+`SMOKE_ACCESS_TOKEN`, `GET /v1/me` must be 200, a focus-day proposal 200 or
+409 `reconnect_required`, and a request naming `user_id` 422. But
+`release-product.yml` does not set that variable, so the release does not
+run those checks. An access token lasts one hour, so a stored one would be
+stale by the next release; a signed-in release check would need a smoke
+user's refresh token kept as a release secret and a step that refreshes it,
+which the team has not built. Signed-in behaviour is checked by hand
+([evidence/level4-1-live.md](evidence/level4-1-live.md)) and in CI by the
+security suite (`tests/security`).
+
+### Check the setup
+
+- [ ] `cd product && uv run pytest tests/security -v` passes with
+      `TEST_STATE_DB_URL` set (README, "Code Checks and Tests").
+- [ ] Fill in [evidence/level4-1-live.md](evidence/level4-1-live.md), then
+      [evidence/level4-1-outside-tester.md](evidence/level4-1-outside-tester.md).
+      [evidence/level4-1-verification.md](evidence/level4-1-verification.md)
+      maps every Level 4.1 Verification bullet to its test or evidence.
+
 ## State database
 
 Approved plans, remaining work and the completion log live in one Postgres
@@ -382,5 +531,7 @@ This is a **breaking** change:
 - Each write now holds one extra database connection for its duration (the
   per-user write lock), in addition to the pool of 5.
 - The release smoke check signs in only if `SMOKE_ACCESS_TOKEN` is set (how a
-  live token is provisioned is #119's); without it only the signed-out and
-  readiness checks run.
+  live token is provisioned is not automated: see [Level 4.1 one-time setup,
+  the release smoke check](#the-release-smoke-check-in-production));
+  without it only the signed-out and readiness checks run, which is what
+  production runs.

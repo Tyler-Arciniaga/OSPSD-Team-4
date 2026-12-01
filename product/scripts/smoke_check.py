@@ -13,7 +13,8 @@ after a deploy.
    `reconnect_required` while the smoke user has connected nothing), and that
    a request that names a user (`user_id`) is refused with 422 `invalid_input`:
    the acting user comes only from the session.
-   Without it, step 3 is skipped. How a live token is provisioned is #119's.
+   Without it, step 3 is skipped, as in the product release (docs/DEPLOYMENT.md,
+   Level 4.1 one-time setup).
 
 Every focus-day run belongs to the signed-in user (#109) and uses that
 user's own connected accounts. A release has no connected accounts of its
