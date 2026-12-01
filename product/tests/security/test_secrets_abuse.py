@@ -14,6 +14,7 @@ logs, responses and storage, and abuse is limited without side effects.
 
 import logging
 import secrets
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -31,6 +32,8 @@ from tests.security.conftest import (
     Rig,
     provider_secrets,
 )
+
+SUITE_DIR = Path(__file__).resolve().parent
 
 
 def journey(rig: Rig) -> None:
@@ -71,12 +74,8 @@ def journey(rig: Rig) -> None:
 def test_the_log_leak_scan_applies_to_every_test_in_the_suite(
     request: pytest.FixtureRequest,
 ) -> None:
-    suite = [
-        item
-        for item in request.session.items
-        if item.nodeid.startswith("tests/security/")
-    ]
-    assert len(suite) > 1
+    suite = [item for item in request.session.items if SUITE_DIR in item.path.parents]
+    assert suite  # at least this test, however the run was selected
     assert {"leak_scan"} <= set(request.fixturenames)
     assert all("leak_scan" in item.fixturenames for item in suite)  # type: ignore[attr-defined]
 
