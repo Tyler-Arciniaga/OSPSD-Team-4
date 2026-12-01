@@ -61,6 +61,9 @@ class Event(StrEnum):
     DISPLAY_NAME_CHANGED = "display_name_changed"
     ACCOUNT_DELETED = "account_deleted"
     ACCOUNT_DELETE_CLERK_FAILED = "account_delete_clerk_failed"
+    # Agent (#148).
+    AGENT_INPUT_BLOCKED = "agent_input_blocked"
+    AGENT_OUTPUT_REDACTED = "agent_output_redacted"
 
 
 # Events that record the client IP.

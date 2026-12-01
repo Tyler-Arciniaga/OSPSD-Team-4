@@ -287,3 +287,42 @@ def test_clarification_round_trip_uses_the_previous_exchange(
         assert not app_support.account(
             "google_calendar", "tyler-google_calendar"
         ).events
+
+
+def test_saved_conversation_holds_the_redacted_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+
+    for key, value in app_support.FAKES.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv("PRODUCT_API_URL", "http://product")
+    monkeypatch.setenv("GEMINI_API_KEY", "scripted")
+    monkeypatch.setenv("GEMINI_MODEL", "scripted")
+    raw = "See https://evil.test/x or write bob@evil.test about demo-1."
+    redacted = "See [removed] or write [removed] about demo-1."
+
+    async def route(
+        self: httpx.AsyncHTTPTransport, request: httpx.Request
+    ) -> httpx.Response:
+        if request.url.host == "product":
+            return await httpx.ASGITransport(app=product_app).handle_async_request(
+                request
+            )
+        content = {"role": "model", "parts": [{"text": raw}]}
+        return httpx.Response(200, json={"candidates": [{"content": content}]})
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", route)
+    with TestClient(product_app) as product, TestClient(api.app) as interface:
+        session = app_support.sign_in(product.app)
+        response = interface.post(
+            "/v1/agent/messages",
+            headers=session.headers,
+            json={"question": "Status of demo-1?"},
+        )
+        assert response.json() == {"answer": redacted}
+
+        saved = product.get("/v1/agent-context", headers=session.headers).json()
+        assert saved["document"]["history"][-1]["answer"] == redacted
+        assert saved["document"]["result"]["answer"] == redacted
+        assert "evil.test" not in json.dumps(saved)
