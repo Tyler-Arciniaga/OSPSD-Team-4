@@ -155,7 +155,11 @@ class Api:
         if proposal.status_code != 200:
             return proposal
         return self.focus_day(
-            name, **body, confirm=True, approved_plan=proposal.json()["plan"]
+            name,
+            **body,
+            confirm=True,
+            approved_plan=proposal.json()["plan"],
+            approval_id=proposal.json()["approval_id"],
         )
 
     def issue_status(self, name: str, issue_id: str = "demo-1") -> Any:

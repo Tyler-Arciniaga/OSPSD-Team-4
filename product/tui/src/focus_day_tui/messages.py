@@ -46,7 +46,11 @@ NOTHING_TO_RETRY = "Nothing to retry."
 RETRY_HINT = "Press r to finish booking."
 PROPOSED = "Here is the plan. Nothing is booked yet."
 BOOK_HINT = "Press b to book these blocks, or change the form and submit again."
-PLAN_CHANGED = "The plan changed since you reviewed it: here is the new one."
+PLAN_CHANGED = (
+    "The plan changed since you reviewed it: here is the new one. "
+    "Submit the form again to approve it."
+)
+APPROVAL_GONE = "Submit the form again to see a new plan."
 PROPOSAL_DROPPED = "The form changed. Submit again to see a new plan."
 CHECK_QUERY = "Check the spelling, or search by ID with id:<issue id>."
 # An ID is also looked up only among the newest 100 issues (DESIGN.md,
@@ -202,6 +206,9 @@ def error_lines(
             lines = [_sentence(error.message)] if not details else []
             lines += [f"{name}: {message}" for name, message in details]
             lines.append(FIX_AND_SUBMIT)
+        case "not_found" if error.step == "validate":
+            # The approval is gone: expired, used, signed out, or disconnected.
+            lines = [_sentence(error.message), APPROVAL_GONE]
         case "not_found":
             if error.step is None:
                 check = (
@@ -231,6 +238,9 @@ def error_lines(
             lines = [_sentence(error.message), CHOOSE_LIST_THEN_RETRY]
         case "precondition_failed" if error.step == "plan":
             lines = [PLAN_CHANGED]
+        case "precondition_failed" if error.step == "validate":
+            # The approval expired, or the connections or request changed.
+            lines = [_sentence(error.message), APPROVAL_GONE]
         case "precondition_failed":
             # For example check_doc: the day already has a standup doc.
             lines = [_sentence(error.message)]

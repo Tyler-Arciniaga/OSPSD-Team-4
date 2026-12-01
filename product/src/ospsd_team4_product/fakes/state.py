@@ -8,7 +8,10 @@ PostgresStateStore (tests/test_store.py runs the same tests on both).
 Postgres joins `users` for each plan owner's display name. This store has
 no users table, so it asks `display_names`, which the app wires to the
 in-memory sign-in store (factories.py `build_auth_store`) and a test sets to
-its own users; with none set it answers with the user ID.
+its own users; with none set it answers with the user ID. Likewise
+`session_active` (the sign-in store's) stands in for the join with `sessions`
+that drops the approvals of a signed-out session; with none set every
+session is active.
 """
 
 import threading
@@ -16,11 +19,14 @@ import uuid
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
-from datetime import date
+from datetime import date, datetime
 
 from ospsd_team4_product.fakes._failures import FailureSchedule
 from ospsd_team4_product.store import (
+    ApprovalCheck,
+    ApprovalKind,
     CalendarBlock,
+    PendingApproval,
     PlanBlock,
     ProgressEntry,
     UserBusy,
@@ -35,14 +41,17 @@ class InMemoryStateStore:
         *,
         always_fail: Exception | None = None,
         display_names: Callable[[uuid.UUID], str] | None = None,
+        session_active: Callable[[uuid.UUID], bool] | None = None,
     ) -> None:
         self.failures = FailureSchedule(always_fail)
         self.display_names = display_names
+        self.session_active = session_active
         self._lock = threading.Lock()
         self._plans: dict[tuple[uuid.UUID, date], tuple[CalendarBlock, ...]] = {}
         self._remaining: dict[tuple[uuid.UUID, str], int] = {}
         self._log: dict[tuple[uuid.UUID, date, str], ProgressEntry] = {}
         self._write_locks: dict[uuid.UUID, threading.Lock] = {}
+        self._approvals: dict[uuid.UUID, PendingApproval] = {}
 
     def _display_name(self, user_id: uuid.UUID) -> str:
         if self.display_names is None:
@@ -139,6 +148,73 @@ class InMemoryStateStore:
                 )
                 if owner == user_id and entry_day == day
             ]
+
+    def create_approval(self, approval: PendingApproval) -> None:
+        self.failures.check("create_approval")
+        with self._lock:
+            for key in [
+                key
+                for key, kept in self._approvals.items()
+                if kept.expires_at <= approval.created_at
+            ]:
+                del self._approvals[key]
+            self._approvals[approval.id] = approval
+
+    def take_approval(
+        self,
+        approval_id: uuid.UUID,
+        user_id: uuid.UUID,
+        *,
+        kind: ApprovalKind,
+        request_hash: bytes,
+        connection_ids: dict[str, str],
+        now: datetime,
+    ) -> ApprovalCheck:
+        self.failures.check("take_approval")
+        with self._lock:
+            found = self._approvals.get(approval_id)
+        # Outside our lock: the sign-in store takes its own, and calls
+        # `delete_approvals` while holding it.
+        if (
+            found is None
+            or found.user_id != user_id
+            or found.kind != kind
+            or not self._session_is_active(found.session_id)
+        ):
+            return "not_found"
+        with self._lock:
+            if self._approvals.get(approval_id) != found:
+                return "not_found"  # taken or deleted meanwhile
+            if found.expires_at <= now:
+                del self._approvals[approval_id]
+                return "expired"
+            if found.request_hash != request_hash:
+                return "request_changed"
+            if found.connection_ids != connection_ids:
+                return "connections_changed"
+            del self._approvals[approval_id]
+            return "ok"
+
+    def _session_is_active(self, session_id: uuid.UUID) -> bool:
+        return self.session_active is None or self.session_active(session_id)
+
+    def delete_approvals(
+        self, user_id: uuid.UUID, *, session_id: uuid.UUID | None = None
+    ) -> None:
+        self.failures.check("delete_approvals")
+        with self._lock:
+            for key in [
+                key
+                for key, kept in self._approvals.items()
+                if kept.user_id == user_id
+                and (session_id is None or kept.session_id == session_id)
+            ]:
+                del self._approvals[key]
+
+    def approvals(self) -> list[PendingApproval]:
+        """Test helper: every approval kept."""
+        with self._lock:
+            return list(self._approvals.values())
 
     @contextmanager
     def user_write_lock(self, user_id: uuid.UUID) -> Iterator[None]:

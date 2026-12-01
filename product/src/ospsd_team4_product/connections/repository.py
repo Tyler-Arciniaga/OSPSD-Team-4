@@ -146,7 +146,8 @@ class ConnectionRepository(Protocol):
         """Delete the user's connection, returning it (with its tokens, for
         revoking at the provider), or None if there was none. With
         `delete_plans`, the user's saved plans are deleted with it, atomically:
-        on a failure neither is deleted."""
+        on a failure neither is deleted. Deleting any connection also deletes
+        the user's pending approvals (#116), in the same transaction."""
         ...
 
     def create_connect_request(self, request: ConnectRequest, now: datetime) -> None:

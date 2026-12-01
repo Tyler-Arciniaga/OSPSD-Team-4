@@ -13,7 +13,14 @@ import pytest
 from textual.widgets import Input
 
 from focus_day_tui.app import FocusDayApp
-from tests.bodies import INVALID_INPUT, OK, PARTIAL, PROPOSED, failed
+from tests.bodies import (
+    INVALID_INPUT,
+    OK,
+    PARTIAL,
+    PROPOSED,
+    failed,
+    refused_at_validate,
+)
 from tests.conftest import API_URL, FakeApi, screen_of, settle, text
 
 MakeApp = Callable[..., FocusDayApp]
@@ -94,6 +101,43 @@ CASES = {
             ),
         ),
         ["The standup doc changed while it was written."],
+    ),
+    "404 approval not found": Case(
+        httpx.Response(
+            404,
+            json=refused_at_validate(
+                "not_found", "This approval does not exist or was cancelled"
+            ),
+        ),
+        [
+            "This approval does not exist or was cancelled.",
+            "Submit the form again to see a new plan.",
+        ],
+    ),
+    "412 approval expired": Case(
+        httpx.Response(
+            412,
+            json=refused_at_validate(
+                "precondition_failed", "This approval expired; propose again"
+            ),
+        ),
+        [
+            "This approval expired; propose again.",
+            "Submit the form again to see a new plan.",
+        ],
+    ),
+    "412 connections changed": Case(
+        httpx.Response(
+            412,
+            json=refused_at_validate(
+                "precondition_failed",
+                "Your connections changed since you reviewed this plan",
+            ),
+        ),
+        [
+            "Your connections changed since you reviewed this plan.",
+            "Submit the form again to see a new plan.",
+        ],
     ),
     "502 provider_error retryable": Case(
         httpx.Response(502, json=PARTIAL),

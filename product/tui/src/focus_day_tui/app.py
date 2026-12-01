@@ -1,7 +1,8 @@
 """The Textual app for Focus day, Status and Agent.
 
 Submit asks the service to propose a plan, which books nothing; `b` books
-that exact plan by confirming it (`confirm` and `approved_plan`, #90).
+that exact plan by confirming it (`confirm`, `approved_plan` and the
+proposal's `approval_id`, #90 and #116).
 
 Every HTTP call runs in a Textual worker, so the screen stays responsive
 (`Esc` stops waiting, `q` quits) while the API works. The screen converts
@@ -111,7 +112,7 @@ WAITING_PROPOSE = "Planning your focus blocks…"
 WAITING_BOOK = "Booking your focus blocks…"
 WAITING_RETRY = "Finishing your bookings…"
 # Request fields that say what to do with the plan, not what to plan.
-CONFIRM_FIELDS = ("confirm", "approved_plan", "replay")
+CONFIRM_FIELDS = ("confirm", "approved_plan", "approval_id", "replay")
 STOPPED_WAITING = (
     "Stopped waiting. The service may still finish: "
     "check your calendar before submitting again."
@@ -124,10 +125,16 @@ class Proposal:
 
     request: dict[str, Any]
     plan: Plan
+    approval_id: str
 
     def confirm_request(self) -> dict[str, Any]:
-        """The same request, booking exactly this plan, sent back as received."""
-        return self.request | {"confirm": True, "approved_plan": self.plan.raw}
+        """The same request, booking exactly this plan, sent back as received
+        with the approval the service gave it."""
+        return self.request | {
+            "confirm": True,
+            "approved_plan": self.plan.raw,
+            "approval_id": self.approval_id,
+        }
 
 
 class BusyRowWidget(Vertical):
@@ -526,9 +533,11 @@ class FocusDayScreen(Screen[None]):
             else ""
         )
 
+        # Only a proposal has an approval to book with: a plan the service
+        # recomputed (a 412 on `plan`) is shown, then proposed again.
         self.proposal = (
-            Proposal(request, result.plan)
-            if result.proposes and result.plan is not None
+            Proposal(request, result.plan, result.approval_id)
+            if result.plan is not None and result.approval_id is not None
             else None
         )
         if result.status == "proposed":
@@ -571,6 +580,7 @@ class FocusDayScreen(Screen[None]):
                     plan=result.plan.raw,
                     created=result.created,
                     user_id=app.account or "",
+                    connection_ids=result.connection_ids or {},
                 )
                 try:
                     app.store.save_last_run(run)

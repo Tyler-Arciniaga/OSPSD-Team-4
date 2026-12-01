@@ -2,7 +2,8 @@
 
 - `preferences.json`: working window, block minutes and time zone from the
   last successful booking, used as the form's defaults.
-- `last-focus-day.json`: the request, `plan` and `created` of the last run
+- `last-focus-day.json`: the request, `plan`, `created` and `connection_ids`
+  of the last run
   that failed partway, so Retry can send them back as `replay`, even after
   the app was closed, with the `user_id` of the account that ran it: it is
   offered for retry only to that account, never to another one signed in
@@ -16,7 +17,7 @@ file is treated as empty; the API holds no state that depends on them.
 import json
 import os
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -65,6 +66,10 @@ class LastRun:
     # The account that ran it; "" for a run saved before sign-in existed,
     # which no account is offered.
     user_id: str = ""
+    # The connections the run used (#116). A run saved before the service
+    # bound replays to them has none: the service refuses its replay, and the
+    # day is proposed again.
+    connection_ids: dict[str, str] = field(default_factory=dict)
 
     def replay_request(self) -> dict[str, Any]:
         """The original request, confirmed, with `replay` built from this run.
@@ -79,7 +84,11 @@ class LastRun:
             key: value for key, value in self.request.items() if key in REQUEST_FIELDS
         }
         body["confirm"] = True
-        body["replay"] = {"plan": self.plan, "created": self.created}
+        body["replay"] = {
+            "plan": self.plan,
+            "created": self.created,
+            "connection_ids": self.connection_ids,
+        }
         return body
 
 
@@ -125,11 +134,19 @@ class LocalStateStore:
         ):
             return None
         user_id = data.get("user_id", "")
+        connection_ids = data.get("connection_ids")
         return LastRun(
             request=request,
             plan=plan,
             created=created,
             user_id=user_id if isinstance(user_id, str) else "",
+            connection_ids={
+                key: value
+                for key, value in (
+                    connection_ids if isinstance(connection_ids, dict) else {}
+                ).items()
+                if isinstance(key, str) and isinstance(value, str)
+            },
         )
 
     def save_last_run(self, run: LastRun) -> None:
