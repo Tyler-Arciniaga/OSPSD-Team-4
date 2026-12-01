@@ -26,7 +26,10 @@ from ospsd_team4_product.auth.dependencies import current_user, write_user
 from ospsd_team4_product.auth.models import CurrentUser
 from ospsd_team4_product.connections.connector import PROVIDERS, Provider
 from ospsd_team4_product.connections.flow import ConnectFailed, ConnectFlow
-from ospsd_team4_product.connections.service import ConnectionStatus
+from ospsd_team4_product.connections.service import (
+    ConnectionService,
+    ConnectionStatus,
+)
 
 router = APIRouter()
 
@@ -81,24 +84,24 @@ def _page(message: str, status_code: int) -> HTMLResponse:
     return HTMLResponse(body, status_code=status_code, headers=NO_STORE)
 
 
+def connection_body(
+    service: ConnectionService, user_id: uuid.UUID, provider: Provider
+) -> ConnectionBody:
+    """One provider's status, account label, scopes and settings."""
+    record = service.record(user_id, provider)
+    return ConnectionBody(
+        provider=provider,
+        status=service.status(user_id)[provider],
+        account_label=record.account_label if record else None,
+        scopes=sorted(record.scopes) if record else [],
+        connected_at=record.created_at if record else None,
+        settings=dict(record.settings) if record else {},
+    )
+
+
 def connection_bodies(flow: ConnectFlow, user_id: uuid.UUID) -> list[ConnectionBody]:
     """Every provider's entry, as `GET /v1/connections` and `GET /v1/me` show."""
-    service = flow.service
-    statuses = service.status(user_id)
-    bodies = []
-    for provider in PROVIDERS:
-        record = service.record(user_id, provider)
-        bodies.append(
-            ConnectionBody(
-                provider=provider,
-                status=statuses[provider],
-                account_label=record.account_label if record else None,
-                scopes=sorted(record.scopes) if record else [],
-                connected_at=record.created_at if record else None,
-                settings=dict(record.settings) if record else {},
-            )
-        )
-    return bodies
+    return [connection_body(flow.service, user_id, p) for p in PROVIDERS]
 
 
 @router.get("/v1/connections", response_model=ConnectionsBody)

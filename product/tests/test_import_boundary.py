@@ -134,6 +134,7 @@ def test_the_connectors_are_the_only_modules_that_import_the_dropbox_packages() 
         CLERK_CLIENT,
         "connectors/dropbox.py",
         "connectors/google_calendar.py",
+        "connectors/trello.py",
     }
 
 

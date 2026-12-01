@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from ospsd_team4_product.connections.connector import Provider
 from ospsd_team4_product.connections.repository import ConnectionRecord
 from ospsd_team4_product.connections.service import RepositoryConnectionService
-from ospsd_team4_product.fakes.connectors import FakeConnector
+from ospsd_team4_product.fakes.connectors import FakeConnector, fake_list_id
 from tests import app_support
 from tests.app_support import SignedIn
 
@@ -99,17 +99,34 @@ class Api:
         )
 
     def connect(
-        self, name: str, provider: Provider, account_id: str | None = None
+        self,
+        name: str,
+        provider: Provider,
+        account_id: str | None = None,
+        *,
+        choose_list: bool = True,
     ) -> Any:
-        """The whole flow; returns the callback response."""
+        """The whole flow; returns the callback response. A Trello connection
+        has no list yet, which every operation needs (#112), so the user's
+        only list is chosen too, unless `choose_list` is False."""
         started = self.start(name, provider)
         assert started.status_code == 200, started.text
+        account_id = account_id or f"{name}-{provider}"
         code, state = self.approve(
-            provider,
-            started.json()["authorize_url"],
-            account_id or f"{name}-{provider}",
+            provider, started.json()["authorize_url"], account_id
         )
-        return self.callback(provider, code=code, state=state)
+        response = self.callback(provider, code=code, state=state)
+        if provider == "trello" and choose_list and response.status_code == 200:
+            chosen = self.choose_list(name, fake_list_id(account_id))
+            assert chosen.status_code == 200, chosen.text
+        return response
+
+    def choose_list(self, name: str | None, list_id: str) -> Any:
+        return self.client.put(
+            "/v1/connections/trello/settings",
+            json={"list_id": list_id},
+            headers=self.headers(name),
+        )
 
     def connect_all(self, name: str) -> None:
         for provider in ("trello", "google_calendar", "dropbox"):

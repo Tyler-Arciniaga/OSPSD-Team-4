@@ -118,6 +118,19 @@ class ConnectionRepository(Protocol):
         connection with that `id` is."""
         ...
 
+    def update_settings(
+        self,
+        user_id: uuid.UUID,
+        provider: Provider,
+        connection_id: uuid.UUID,
+        settings: Mapping[str, object],
+        now: datetime,
+    ) -> ConnectionRecord | None:
+        """Replace the settings of the connection `connection_id` (the one
+        the caller read, so a reconnect since changes nothing) and return it,
+        or None if there is no such connection."""
+        ...
+
     def lock_for_refresh(
         self, user_id: uuid.UUID, provider: Provider
     ) -> AbstractContextManager[LockedConnection]:
