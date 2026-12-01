@@ -71,7 +71,6 @@ async def test_form_defaults_to_today_and_the_system_zone(make_app: MakeApp) -> 
         await settle(pilot)
         assert field(app, "day").value == DAY
         assert field(app, "timezone").value == ZONE
-        assert field(app, "assignee").value == ""
 
 
 async def test_remembered_fields_come_from_the_last_successful_run(
@@ -83,7 +82,6 @@ async def test_remembered_fields_come_from_the_last_successful_run(
     async with app.run_test(size=SIZE) as pilot:
         fill(
             app,
-            assignee="tyler",
             window_start="08:30",
             window_end="16:00",
             block_minutes="45",
@@ -94,7 +92,6 @@ async def test_remembered_fields_come_from_the_last_successful_run(
         await book(pilot)
     saved = json.loads((state_dir / "preferences.json").read_text())
     assert saved == {
-        "assignee": "tyler",
         "window_start": "08:30",
         "window_end": "16:00",
         "block_minutes": "45",
@@ -104,7 +101,6 @@ async def test_remembered_fields_come_from_the_last_successful_run(
     reopened = make_app()
     async with reopened.run_test(size=SIZE) as pilot:
         await settle(pilot)
-        assert field(reopened, "assignee").value == "tyler"
         assert field(reopened, "window-start").value == "08:30"
         assert field(reopened, "window-end").value == "16:00"
         assert field(reopened, "block-minutes").value == "45"
@@ -118,7 +114,7 @@ async def test_busy_rows_are_sent_as_iso_intervals_on_the_chosen_day(
     api.reply(200, PROPOSAL)
     app = make_app()
     async with app.run_test(size=SIZE) as pilot:
-        fill(app, assignee="tyler", window_start="09:00", window_end="17:00")
+        fill(app, window_start="09:00", window_end="17:00")
         await add_busy(pilot, "12:00", "13:00")
         await add_busy(pilot, "10:00", "10:15")
         await add_busy(pilot, "15:00", "16:00")
@@ -129,7 +125,6 @@ async def test_busy_rows_are_sent_as_iso_intervals_on_the_chosen_day(
         await submit(pilot)
     assert api.posts == [
         {
-            "assignee": "tyler",
             "day": DAY,
             "timezone": ZONE,
             "busy": [
@@ -153,11 +148,9 @@ async def test_blank_window_and_minutes_are_left_to_the_service(
     api.reply(200, PROPOSAL)
     app = make_app()
     async with app.run_test(size=SIZE) as pilot:
-        fill(app, assignee="tyler")
+        fill(app)
         await submit(pilot)
-    assert api.posts == [
-        {"assignee": "tyler", "day": DAY, "timezone": ZONE, "busy": []}
-    ]
+    assert api.posts == [{"day": DAY, "timezone": ZONE, "busy": []}]
 
 
 async def test_the_timeline_shows_what_is_entered(make_app: MakeApp) -> None:
@@ -175,7 +168,6 @@ async def test_the_timeline_shows_what_is_entered(make_app: MakeApp) -> None:
 # Form-level checks: shown next to the field, nothing sent.
 
 FORM_PROBLEMS = [
-    ({"assignee": ""}, "error-assignee", "Enter the assignee"),
     ({"day": ""}, "error-day", "Enter the day"),
     ({"day": "19/11/2026"}, "error-day", "YYYY-MM-DD"),
     ({"day": "2026-02-30"}, "error-day", "YYYY-MM-DD"),
@@ -194,7 +186,7 @@ async def test_form_problems_are_shown_next_to_the_field_and_nothing_is_sent(
     for values, error_id, expected in FORM_PROBLEMS:
         app = make_app()
         async with app.run_test(size=SIZE) as pilot:
-            fill(app, assignee="tyler")
+            fill(app)
             fill(app, **values)
             await submit(pilot)
             assert expected in text(app, f"#{error_id}"), values
@@ -207,7 +199,7 @@ async def test_busy_row_problems_are_shown_on_the_row(
 ) -> None:
     app = make_app()
     async with app.run_test(size=SIZE) as pilot:
-        fill(app, assignee="tyler")
+        fill(app)
         await add_busy(pilot, "13:00", "12:00")
         await add_busy(pilot, "1pm", "14:00")
         await add_busy(pilot, "", "")  # an empty row is ignored
@@ -228,7 +220,7 @@ async def test_a_proposal_is_shown_and_nothing_is_booked(
     api.reply(200, PROPOSAL)
     app = make_app()
     async with app.run_test(size=SIZE) as pilot:
-        fill(app, assignee="tyler")
+        fill(app)
         await add_busy(pilot, "12:00", "13:00")
         await submit(pilot)
         shown = text(app, "#timeline")
@@ -258,7 +250,7 @@ async def test_b_books_exactly_the_proposed_plan(
     api.reply(200, OK)
     app = make_app()
     async with app.run_test(size=SIZE) as pilot:
-        fill(app, assignee="tyler")
+        fill(app)
         await submit_and_book(pilot)
         assert "Your focus day is booked." in text(app, "#messages")
         assert "book" not in bindings(app)
@@ -285,7 +277,7 @@ async def test_a_changed_plan_is_shown_for_approval_again(
     api.reply(200, OK | {"plan": newer})
     app = make_app()
     async with app.run_test(size=SIZE) as pilot:
-        fill(app, assignee="tyler")
+        fill(app)
         await submit_and_book(pilot)
         messages = text(app, "#messages")
         assert PLAN_CHANGED in messages
@@ -306,7 +298,7 @@ async def test_editing_the_form_drops_the_proposal(
     api.reply(200, PROPOSAL)
     app = make_app()
     async with app.run_test(size=SIZE) as pilot:
-        fill(app, assignee="tyler")
+        fill(app)
         await submit(pilot)
         fill(app, block_minutes="45")
         await pilot.pause()
@@ -326,7 +318,7 @@ async def test_a_successful_run_shows_steps_timeline_and_doc(
     api.reply(200, OK)
     app = make_app()
     async with app.run_test(size=SIZE) as pilot:
-        fill(app, assignee="tyler")
+        fill(app)
         await add_busy(pilot, "12:00", "13:00")
         await submit_and_book(pilot)
         steps = text(app, "#steps")
@@ -358,7 +350,7 @@ async def test_unscheduled_issues_are_listed_with_the_reason(
     api.reply(200, body)
     app = make_app()
     async with app.run_test(size=SIZE) as pilot:
-        fill(app, assignee="tyler")
+        fill(app)
         await submit(pilot)
         assert text(app, "#unscheduled") == "Not scheduled (no free slot): demo-4"
         assert "1 issue(s) did not fit; see the list." in text(app, "#messages")
@@ -380,7 +372,7 @@ async def test_while_waiting_a_loading_message_shows_and_esc_stops_waiting(
     api.responses.append(slow)
     app = make_app()
     async with app.run_test(size=SIZE) as pilot:
-        fill(app, assignee="tyler")
+        fill(app)
         await submit(pilot)
         await pilot.press("b")
         await pilot.pause()
@@ -405,7 +397,7 @@ async def test_q_quits_while_waiting(make_app: MakeApp, api: FakeApi) -> None:
     api.responses.append(never)
     app = make_app()
     async with app.run_test(size=SIZE) as pilot:
-        fill(app, assignee="tyler")
+        fill(app)
         await pilot.click("#submit")
         await pilot.pause()
         assert screen_of(app).query_one("#loading").display
@@ -424,7 +416,7 @@ async def test_a_partial_run_shows_what_was_booked_failed_and_skipped(
     api.reply(502, PARTIAL)
     app = make_app()
     async with app.run_test(size=SIZE) as pilot:
-        fill(app, assignee="tyler")
+        fill(app)
         await submit_and_book(pilot)
         shown = text(app, "#timeline")
         assert "09:00 ██ 09:00–10:30 fix auth bug  booked ✓" in shown
@@ -455,7 +447,7 @@ async def test_retry_replays_the_saved_run_and_then_deletes_it(
     api.reply(200, REPLAY_OK)
     app = make_app()
     async with app.run_test(size=SIZE) as pilot:
-        fill(app, assignee="tyler")
+        fill(app)
         await submit_and_book(pilot)
         await pilot.press("r")
         await settle(pilot)
@@ -484,7 +476,7 @@ async def test_retry_works_after_the_app_is_reopened(
     api.reply(502, PARTIAL)
     app = make_app()
     async with app.run_test(size=SIZE) as pilot:
-        fill(app, assignee="tyler")
+        fill(app)
         await submit_and_book(pilot)
     first = api.posts[0]
 
@@ -513,7 +505,7 @@ async def test_a_successful_new_run_deletes_the_saved_run(
     api.reply(200, OK)
     app = make_app()
     async with app.run_test(size=SIZE) as pilot:
-        fill(app, assignee="tyler")
+        fill(app)
         await submit_and_book(pilot)
         assert (state_dir / "last-focus-day.json").exists()
         await submit(pilot)
@@ -550,7 +542,7 @@ async def test_a_retry_that_fails_again_keeps_the_newer_run(
     api.reply(502, again)
     app = make_app()
     async with app.run_test(size=SIZE) as pilot:
-        fill(app, assignee="tyler")
+        fill(app)
         await submit_and_book(pilot)
         await pilot.press("r")
         await settle(pilot)
@@ -563,10 +555,10 @@ async def test_esc_leaves_a_field_so_shortcuts_work(make_app: MakeApp) -> None:
     app = make_app()
     async with app.run_test(size=SIZE) as pilot:
         await settle(pilot)
-        field(app, "assignee").focus()
+        field(app, "block-minutes").focus()
         await pilot.press("r")
-        assert field(app, "assignee").value == "r"  # typing goes to the field
+        assert field(app, "block-minutes").value == "r"  # typing goes to the field
         await pilot.press("escape", "r")
         assert text(app, "#messages") == "Nothing to retry."
         await pilot.press("f")
-        assert app.focused is field(app, "assignee")
+        assert app.focused is field(app, "day")

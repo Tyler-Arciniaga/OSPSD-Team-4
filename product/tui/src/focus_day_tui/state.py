@@ -1,7 +1,7 @@
 """What the TUI keeps between runs, in `~/.focus-day/` (or `FOCUS_DAY_STATE_DIR`).
 
-- `preferences.json`: assignee, working window, block minutes and time zone
-  from the last successful booking, used as the form's defaults.
+- `preferences.json`: working window, block minutes and time zone from the
+  last successful booking, used as the form's defaults.
 - `last-focus-day.json`: the request, `plan` and `created` of the last run
   that failed partway, so Retry can send them back as `replay`, even after
   the app was closed, with the `user_id` of the account that ran it: it is
@@ -23,6 +23,11 @@ from typing import Any
 STATE_DIR_ENV = "FOCUS_DAY_STATE_DIR"
 PREFERENCES_FILE = "preferences.json"
 LAST_RUN_FILE = "last-focus-day.json"
+# What `build_request` (form.py) may put in a focus-day request that is
+# not a confirmation.
+REQUEST_FIELDS = frozenset(
+    {"day", "timezone", "busy", "working_window", "default_minutes"}
+)
 
 
 def default_state_dir(environ: Mapping[str, str] = os.environ) -> Path:
@@ -32,7 +37,6 @@ def default_state_dir(environ: Mapping[str, str] = os.environ) -> Path:
 
 @dataclass(frozen=True)
 class Preferences:
-    assignee: str = ""
     window_start: str = ""
     window_end: str = ""
     block_minutes: str = ""
@@ -44,7 +48,6 @@ class Preferences:
         window = body.get("working_window") or {}
         minutes = body.get("default_minutes")
         return cls(
-            assignee=str(body.get("assignee", "")),
             window_start=str(window.get("start", "")),
             window_end=str(window.get("end", "")),
             block_minutes="" if minutes is None else str(minutes),
@@ -69,10 +72,11 @@ class LastRun:
         A replay needs `confirm: true` and no `approved_plan`: the replayed
         plan is the approved one (product/docs/ERRORS.md, #90).
         """
+        # Only the fields the service still accepts are kept: a run saved
+        # before it took the user from the session also holds a user name,
+        # which it would refuse.
         body = {
-            key: value
-            for key, value in self.request.items()
-            if key not in ("replay", "confirm", "approved_plan")
+            key: value for key, value in self.request.items() if key in REQUEST_FIELDS
         }
         body["confirm"] = True
         body["replay"] = {"plan": self.plan, "created": self.created}

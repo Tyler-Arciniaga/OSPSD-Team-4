@@ -5,6 +5,7 @@ clock, so nothing depends on the real date.
 """
 
 import json
+import uuid
 from collections.abc import Iterator
 from datetime import UTC, date, datetime
 from typing import Any
@@ -18,6 +19,7 @@ from issue_tracker_contract.models import Issue
 
 from ospsd_team4_product.main import app
 from ospsd_team4_product.store import CalendarBlock, ProgressEntry, StoreError
+from tests import app_support
 from tests.test_focus_day import FAKES, REQUEST, SECRET, Service, replay_of
 
 DAY = date(2026, 11, 20)
@@ -45,6 +47,12 @@ class StatusService(Service):
         self.client.app.state.clock = lambda: value  # type: ignore[attr-defined]
         self.sign_in()  # a session valid at the new time
 
+    def other_user(self, name: str) -> uuid.UUID:
+        """Another signed-in user, whose display name is `name`."""
+        return app_support.sign_in(
+            self.client.app, sub=f"user_{name}", name=name
+        ).user_id
+
     def get(self, **params: str) -> Any:
         return self.client.get("/v1/issue-status", params=params)
 
@@ -67,7 +75,7 @@ def service(monkeypatch: pytest.MonkeyPatch) -> Iterator[StatusService]:
 def seed(service: StatusService) -> None:
     """tyler's plan for DAY, with another issue first, as a real plan has."""
     service.store.save_plan(
-        "tyler",
+        service.user_id,
         DAY,
         [block("card-e", start="10:00", end="11:30"), block()],
     )
@@ -78,7 +86,7 @@ def seed(service: StatusService) -> None:
 
 def test_issue_id_is_answered_from_the_saved_plan(service: StatusService) -> None:
     seed(service)
-    service.store.set_remaining("tyler", "card-c", 25)
+    service.store.set_remaining(service.user_id, "card-c", 25)
 
     response = service.get(issue_id="card-c", day="2026-11-20")
 
@@ -220,8 +228,8 @@ def test_issue_in_no_saved_plan(service: StatusService) -> None:
 
 
 def test_issue_planned_only_on_an_earlier_day(service: StatusService) -> None:
-    service.store.save_plan("tyler", EARLIER, [block(day=EARLIER)])
-    service.store.save_plan("tyler", DAY, [block("card-d")])
+    service.store.save_plan(service.user_id, EARLIER, [block(day=EARLIER)])
+    service.store.save_plan(service.user_id, DAY, [block("card-d")])
 
     body = service.get(issue_id="card-c", day="2026-11-20").json()
 
@@ -232,10 +240,12 @@ def test_issue_planned_only_on_an_earlier_day(service: StatusService) -> None:
     assert body["last_planned_day"] == "2026-11-18"
 
 
-def test_owner_is_the_assignee_of_the_newest_plan(service: StatusService) -> None:
-    # bob's plan is newer by day but saved first; alice sorts before bob.
-    service.store.save_plan("bob", DAY, [block()])
-    service.store.save_plan("alice", EARLIER, [block(day=EARLIER)])
+def test_owner_is_the_display_name_of_the_newest_plans_user(
+    service: StatusService,
+) -> None:
+    # bob's plan is newer by day but saved first.
+    service.store.save_plan(service.other_user("bob"), DAY, [block()])
+    service.store.save_plan(service.other_user("alice"), EARLIER, [block(day=EARLIER)])
 
     body = service.get(issue_id="card-c", day="2026-11-18").json()
 
@@ -292,17 +302,18 @@ def test_passed_without_report(
 ) -> None:
     seed(service)
     # None of these is an entry for (tyler, DAY, card-c).
+    tyler = service.user_id
     entries = [
-        ("tyler", DAY, "card-e"),
-        ("tyler", EARLIER, "card-c"),
-        ("bob", DAY, "card-c"),
+        (tyler, DAY, "card-e"),
+        (tyler, EARLIER, "card-c"),
+        (service.other_user("bob"), DAY, "card-c"),
     ]
     if logged:
-        entries.append(("tyler", DAY, "card-c"))
-    for assignee, day, issue_id in entries:
+        entries.append((tyler, DAY, "card-c"))
+    for user_id, day, issue_id in entries:
         service.store.log_progress(
             ProgressEntry(
-                assignee=assignee,
+                user_id=user_id,
                 day=day,
                 issue_id=issue_id,
                 remaining_percent=50,
@@ -319,12 +330,12 @@ def test_passed_without_report(
 def test_remaining_percent_is_the_stored_share(service: StatusService) -> None:
     seed(service)
     # Other shares that must not be reported for (tyler, card-c).
-    service.store.set_remaining("bob", "card-c", 80)
-    service.store.set_remaining("tyler", "card-e", 60)
+    service.store.set_remaining(service.other_user("bob"), "card-c", 80)
+    service.store.set_remaining(service.user_id, "card-e", 60)
 
     assert service.get(issue_id="card-c").json()["remaining_percent"] is None
 
-    service.store.set_remaining("tyler", "card-c", 25)
+    service.store.set_remaining(service.user_id, "card-c", 25)
 
     assert service.get(issue_id="card-c").json()["remaining_percent"] == 25
 
@@ -345,10 +356,10 @@ STORE_WRITES = (
 
 def test_queries_write_nothing(service: StatusService) -> None:
     seed(service)
-    service.store.set_remaining("tyler", "card-c", 25)
+    service.store.set_remaining(service.user_id, "card-c", 25)
     service.store.log_progress(
         ProgressEntry(
-            assignee="tyler",
+            user_id=service.user_id,
             day=DAY,
             issue_id="card-c",
             remaining_percent=25,

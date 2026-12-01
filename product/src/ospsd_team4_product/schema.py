@@ -17,6 +17,10 @@ Changing the schema:
   a migration.
 - Migrations 1 and 2 use `IF NOT EXISTS` because databases created their
   tables before `schema_migrations` existed. Later ones need not.
+- Migration 6 is the one deliberate exception to "additive": it drops and
+  recreates the four state tables, because their old rows (keyed by a
+  client-supplied `assignee`) have no owner to migrate them to (#109). It is
+  not safe to roll back past; do not copy it for a change that can keep data.
 - Plain SQL only. Only store.py runs it (tests/test_import_boundary.py).
 
 Timestamps a migration's tables hold are written from the service's clock,
@@ -181,8 +185,8 @@ CREATE TABLE connect_requests (
 
 # 4. Who booked each approved plan (#111), so disconnecting the calendar or
 # the tracker can delete that user's plans (decision 12). Nullable: plans
-# saved before #111 have no user. TODO(#109): the state tables are re-keyed
-# by user_id and this column is replaced.
+# saved before #111 have no user. Migration 6 re-keys the state tables by
+# user_id and drops this column along with them.
 _PLAN_OWNER = """
 ALTER TABLE approved_plans
     ADD COLUMN user_id uuid REFERENCES users(id) ON DELETE CASCADE;
@@ -208,19 +212,72 @@ CREATE INDEX rate_limits_window_start ON rate_limits (window_start);
 # before the tables they reference. `users` itself is deleted last, in the
 # same transaction (auth/store.py `delete_user`).
 #
-# A migration that adds such a table adds it here too: #109's re-keyed state
-# tables (`plan_blocks`, `remaining_work`, `progress_log`) and #116's
-# `pending_approvals`. `connect_requests` references `sessions`, so it goes
-# first; deleting `approved_plans` cascades to its `plan_blocks`.
+# A migration that adds such a table adds it here too, as #109's re-keyed
+# state tables (migration 6) did; #116's `pending_approvals` is next.
+# `connect_requests` references `sessions`, so it goes first; `plan_blocks`
+# references `approved_plans`, so it goes before it.
 # tests/auth/test_account.py fails if a table referencing `users` is missing.
 # `auth_requests` holds no user: it is a sign-in still in progress.
 USER_DATA_TABLES: tuple[LiteralString, ...] = (
     "connect_requests",
     "provider_connections",
+    "plan_blocks",
     "approved_plans",
+    "remaining_work",
+    "progress_log",
     "login_codes",
     "sessions",
 )
+
+# 6. The state tables keyed by the signed-in user (#109), replacing the
+# client-supplied `assignee`. Rows saved under an `assignee` name have no
+# owner who can be identified, so they are dropped, not migrated (DEPLOYMENT.md).
+_USER_KEYED_STATE = """
+DROP TABLE IF EXISTS plan_blocks, approved_plans, remaining_work, progress_log
+    CASCADE;
+
+CREATE TABLE approved_plans (
+    user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    day date NOT NULL,
+    saved_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, day)
+);
+
+CREATE TABLE plan_blocks (
+    user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    day date NOT NULL,
+    position integer NOT NULL,
+    issue_id text NOT NULL,
+    title text NOT NULL,
+    start_at text NOT NULL,
+    end_at text NOT NULL,
+    event_id text NOT NULL,
+    PRIMARY KEY (user_id, day, position),
+    UNIQUE (user_id, day, issue_id),
+    FOREIGN KEY (user_id, day) REFERENCES approved_plans ON DELETE CASCADE
+);
+
+CREATE INDEX plan_blocks_issue_id ON plan_blocks (issue_id);
+
+CREATE TABLE remaining_work (
+    user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    issue_id text NOT NULL,
+    remaining_percent integer NOT NULL
+        CHECK (remaining_percent BETWEEN 1 AND 100),
+    PRIMARY KEY (user_id, issue_id)
+);
+
+CREATE TABLE progress_log (
+    user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    day date NOT NULL,
+    issue_id text NOT NULL,
+    remaining_percent integer NOT NULL
+        CHECK (remaining_percent BETWEEN 0 AND 100),
+    recorded_at timestamptz NOT NULL,
+    applied boolean NOT NULL DEFAULT false,
+    PRIMARY KEY (user_id, day, issue_id)
+);
+"""
 
 # Migration N is MIGRATIONS[N - 1]. Append only.
 MIGRATIONS: tuple[LiteralString, ...] = (
@@ -229,4 +286,5 @@ MIGRATIONS: tuple[LiteralString, ...] = (
     _CONNECTION_TABLES,
     _PLAN_OWNER,
     _RATE_LIMIT_TABLES,
+    _USER_KEYED_STATE,
 )

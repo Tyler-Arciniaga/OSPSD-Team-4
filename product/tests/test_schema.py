@@ -12,7 +12,7 @@ import psycopg
 import pytest
 
 from ospsd_team4_product.schema import MIGRATIONS
-from ospsd_team4_product.store import CalendarBlock, PostgresStateStore, migrate
+from ospsd_team4_product.store import PostgresStateStore, migrate
 
 RELEASED = (
     # 1. state tables
@@ -25,16 +25,11 @@ RELEASED = (
     "ed9e375ecaff589d206d33391d93c7d664c49e9141e94dbce94c157c9093b305",
     # 5. rate limits (#117)
     "979e25e024874029002ee756a3e7dc63a84e4bbd7e41df25058df20546e0fee1",
+    # 6. state tables keyed by user_id (#109)
+    "ffbc36b2365cdeeeaea72c0ffd0205ddd115db7885a58fa7cb83050408076607",
 )
 
 DAY = date(2026, 11, 30)
-BLOCK = CalendarBlock(
-    issue_id="card-1",
-    title="Write the tests",
-    start="2026-11-30T09:00:00-05:00",
-    end="2026-11-30T10:30:00-05:00",
-    event_id="event-1",
-)
 
 
 def test_released_migrations_are_never_edited() -> None:
@@ -66,35 +61,23 @@ def test_starting_again_applies_nothing_twice(empty_postgres_url: str) -> None:
     assert versions(empty_postgres_url) == list(range(1, len(MIGRATIONS) + 1))
 
 
-def test_a_database_from_before_migrations_keeps_its_data(
+def test_a_database_from_before_migrations_is_migrated_to_the_current_schema(
     empty_postgres_url: str,
 ) -> None:
-    """Production today: the state tables exist, `schema_migrations` does not."""
+    """Production before #109: the state tables exist, `schema_migrations`
+    does not. The plans in them are discarded by migration 6."""
     with psycopg.connect(empty_postgres_url) as conn:
         conn.execute(MIGRATIONS[0])
-    first = connect(empty_postgres_url)
-    first.save_plan("tyler", DAY, [BLOCK])
-    first.close()
-    with psycopg.connect(empty_postgres_url) as conn:
-        conn.execute("DROP TABLE schema_migrations")
-        conn.execute("ALTER TABLE approved_plans DROP COLUMN user_id")
-        for table in (
-            "rate_limits",
-            "connect_requests",
-            "provider_connections",
-            "login_codes",
-            "auth_requests",
-            "sessions",
-            "users",
-        ):
-            conn.execute(f"DROP TABLE {table}")
+        conn.execute(
+            "INSERT INTO approved_plans (assignee, day) VALUES ('t', %s)", (DAY,)
+        )
 
     store = connect(empty_postgres_url)
-    try:
-        assert store.get_plan("tyler", DAY) == (BLOCK,)
-    finally:
-        store.close()
+    store.close()
+
     assert versions(empty_postgres_url) == list(range(1, len(MIGRATIONS) + 1))
+    with psycopg.connect(empty_postgres_url) as conn:
+        assert conn.execute("SELECT count(*) FROM approved_plans").fetchone() == (0,)
 
 
 def test_an_older_database_gets_only_the_newer_migrations(

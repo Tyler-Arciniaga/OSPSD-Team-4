@@ -2,10 +2,19 @@
 
 Steps, in order:
 
-1. `find_issue`: the issue in the configured tracker collection, by ID or by
-   a case-insensitive part of its title.
+1. `find_issue`: the issue in the caller's own tracker list, by ID or by a
+   case-insensitive part of its title.
 2. `read_plan`: its owner, block, remaining share and completion log entry
    from the state store (store.py).
+
+Visibility: the caller sees an issue only if their own tracker connection
+lists it. The store is not touched until `find_issue` has found one, and an
+issue the caller cannot see (missing, or on a list they cannot read) gets
+exactly the response of a nonexistent one, so the answer never reveals that
+someone else planned it. Once found, plans from any user for that issue are
+read, and the answer names the plan owner's display name. Lookup is by the
+caller's list, never the provider's `get_issue`, which also returns issues
+of other lists.
 
 It writes nothing, so it has no approval step, and it reports only saved
 plans, so a draft is never shown. All input is validated before the tracker
@@ -98,6 +107,8 @@ class IssueStatus:
 
         An ID is looked up in the list too: the provider's get_issue also
         returns archived issues and those of other lists (another team's).
+        Every case where the caller cannot see the issue ends in the same
+        NO_MATCH error, before the store is used.
         """
         listed = self._tracker.list_issues(step="find_issue")
         issues = listed.issues
@@ -126,9 +137,9 @@ class IssueStatus:
         if not plans:
             return IssueStatusNoPlan(status="no_approved_plan", issue=_issue(issue))
         newest = plans[0]
-        owner = newest.assignee
+        owner = newest.user_id
         scheduled = next(
-            (p.block for p in plans if p.assignee == owner and p.day == day), None
+            (p.block for p in plans if p.user_id == owner and p.day == day), None
         )
         reported = any(
             entry.issue_id == issue.id
@@ -137,7 +148,7 @@ class IssueStatus:
         return IssueStatusAnswered(
             status="answered",
             issue=_issue(issue),
-            owner=owner,
+            owner=newest.display_name,
             day=day,
             scheduled=(
                 ScheduledModel(start=scheduled.start, end=scheduled.end)

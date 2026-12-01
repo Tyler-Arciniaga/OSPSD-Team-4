@@ -11,13 +11,17 @@ one. `GET /v1/issue-status` runs the issue-status one (issue_status.py) and
 including those for a malformed request, are described in
 product/docs/ERRORS.md.
 
-All three need a session and use the caller's own providers, built per
-request from their connections (`ConnectionService.providers_for`, #111);
-nothing is built at startup. A connection the operation needs that is
+All three need a session (`current_user`), take every identity from it (a
+request names no user), and use the caller's own providers,
+built per request from their connections (`ConnectionService.providers_for`,
+#111); nothing is built at startup. A connection the operation needs that is
 missing, expired or revoked fails the first step with 409
 `reconnect_required` before any provider call. Issue-status counts against
 the user's `api` rate limit (`current_user`); focus-day and progress change
-data, so they also count against `write` (`write_user`).
+data, so they also count against `write` (`write_user`). A confirmed focus
+day or progress report also holds the user's write lock
+(`StateStore.user_write_lock`) while it runs; a second one by the same user
+gets 409 `request_in_progress`.
 
 Sign-in (`/auth/*`) and the account (`GET`, `PATCH`, `DELETE /v1/me`) are
 in auth/routes.py, and the connection endpoints (`/v1/connections`) in
@@ -35,7 +39,7 @@ import os
 import re
 import uuid
 from collections.abc import AsyncIterator, Collection, Mapping
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
@@ -136,7 +140,7 @@ from ospsd_team4_product.ratelimit import (
     load_rate_limits,
 )
 from ospsd_team4_product.security_log import RequestContextMiddleware
-from ospsd_team4_product.store import StoreError
+from ospsd_team4_product.store import StateStore, StoreError, UserBusy
 
 logger = logging.getLogger("ospsd_team4_product")
 
@@ -170,6 +174,11 @@ PROGRESS_NEEDS: frozenset[Provider] = frozenset({"trello", "google_calendar"})
 REFRESH_UNAVAILABLE = "{provider} is unavailable. Try again later."
 CONNECTIONS_UNAVAILABLE = "Your connections could not be read. Try again later."
 ME_PATH = "/v1/me"
+REQUEST_IN_PROGRESS = (
+    "Another request of yours that changes data is still running. Wait for it"
+    " to finish, then retry."
+)
+LOCK_UNAVAILABLE = "Your request could not be started. Try again later."
 
 
 class LivenessResponse(BaseModel):
@@ -403,6 +412,32 @@ def _providers(
         ) from None
 
 
+def _hold_user_write_lock(
+    stack: ExitStack, store: StateStore, user_id: uuid.UUID
+) -> None:
+    """Take the user's write lock for `stack`'s block: one write operation
+    per user at a time, across instances. Raises StepError, before anything
+    else was done, if another is running (409 `request_in_progress`)."""
+    try:
+        stack.enter_context(store.user_write_lock(user_id))
+    except UserBusy:
+        raise StepError(
+            "validate",
+            ErrorCode.REQUEST_IN_PROGRESS,
+            REQUEST_IN_PROGRESS,
+            retryable=True,
+            cause="user_busy",
+        ) from None
+    except StoreError as exc:
+        raise StepError(
+            "validate",
+            ErrorCode.INTERNAL_ERROR,
+            LOCK_UNAVAILABLE,
+            retryable=True,
+            cause=exc.cause or "store_error",
+        ) from None
+
+
 @app.post(
     "/v1/focus-day",
     response_model=FocusDayProposal | FocusDayResponse,
@@ -418,21 +453,24 @@ def focus_day(
     the caller's own providers. The user's `api` and `write` rate limits
     apply first (#117)."""
     state = request.app.state
-    try:
-        providers = _providers(request, user.id, FOCUS_DAY_NEEDS, "validate")
-    except StepError as exc:
-        outcome = failed_before_start(exc)
-    else:
-        tracker = TrackerAdapter(providers.tracker)
-        operation = FocusDay(
-            tracker=tracker,
-            calendar=CalendarAdapter(providers.calendar),
-            storage=StorageAdapter(providers.storage),
-            store=state.store,
-            config=state.config,
-            user_id=user.id,
-        )
-        outcome = operation.run(body)
+    with ExitStack() as stack:
+        try:
+            if body.confirm:  # a proposal writes nothing, so it takes no lock
+                _hold_user_write_lock(stack, state.store, user.id)
+            providers = _providers(request, user.id, FOCUS_DAY_NEEDS, "validate")
+        except StepError as exc:
+            outcome = failed_before_start(exc)
+        else:
+            operation = FocusDay(
+                tracker=TrackerAdapter(providers.tracker),
+                calendar=CalendarAdapter(providers.calendar),
+                storage=StorageAdapter(providers.storage),
+                store=state.store,
+                config=state.config,
+                user_id=user.id,
+                display_name=user.display_name,
+            )
+            outcome = operation.run(body)
     _log_failure(outcome)
     return JSONResponse(
         status_code=outcome.status_code, content=outcome.body.model_dump(mode="json")
@@ -480,17 +518,20 @@ def report_progress(
     """Propose or apply an approved progress report, with the caller's own
     providers. The user's `api` and `write` rate limits apply first (#117)."""
     state = request.app.state
-    try:
-        providers = _providers(request, user.id, PROGRESS_NEEDS, "validate")
-    except StepError as exc:
-        return _progress_response(progress_failure(exc))
-    operation = Progress(
-        tracker=TrackerAdapter(providers.tracker),
-        calendar=CalendarAdapter(providers.calendar),
-        store=state.store,
-        user_id=user.id,
-    )
-    outcome = operation.run(body, now=state.clock())
+    with ExitStack() as stack:
+        try:
+            if body.confirm:  # a proposal writes nothing, so it takes no lock
+                _hold_user_write_lock(stack, state.store, user.id)
+            providers = _providers(request, user.id, PROGRESS_NEEDS, "validate")
+        except StepError as exc:
+            return _progress_response(progress_failure(exc))
+        operation = Progress(
+            tracker=TrackerAdapter(providers.tracker),
+            calendar=CalendarAdapter(providers.calendar),
+            store=state.store,
+            user_id=user.id,
+        )
+        outcome = operation.run(body, now=state.clock())
     return _progress_response(outcome)
 
 

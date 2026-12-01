@@ -4,6 +4,9 @@ The behavior tests run on both implementations: the Postgres store (needs
 TEST_STATE_DB_URL, see conftest.py) and the in-memory fake, so the fake used
 by the focus-day tests and the disposable environment follows the same rules.
 Restart, concurrency and constraint tests need Postgres only.
+
+Every record is keyed by a user ID. `tyler`, `alice` and `bob` are users the
+tests create (Postgres has a foreign key to `users`).
 """
 
 import threading
@@ -19,16 +22,20 @@ from ospsd_team4_product.fakes import InMemoryStateStore
 from ospsd_team4_product.store import (
     CalendarBlock,
     PlanBlock,
-    PlanOwnedByAnotherUser,
     PostgresStateStore,
     ProgressEntry,
     StateStore,
     StoreError,
+    UserBusy,
 )
 
 DAY = date(2026, 11, 19)
 NEXT_DAY = date(2026, 11, 20)
 AT = datetime(2026, 11, 19, 15, 30, tzinfo=UTC)
+
+# Display names of the in-memory store's users (UUIDs never repeat, so tests
+# cannot see each other's).
+NAMES: dict[uuid.UUID, str] = {}
 
 
 def block(
@@ -44,7 +51,7 @@ def block(
 
 
 def entry(
-    assignee: str = "tyler",
+    user_id: uuid.UUID,
     issue_id: str = "card-1",
     percent: int = 25,
     *,
@@ -52,7 +59,7 @@ def entry(
     applied: bool = False,
 ) -> ProgressEntry:
     return ProgressEntry(
-        assignee=assignee,
+        user_id=user_id,
         day=day,
         issue_id=issue_id,
         remaining_percent=percent,
@@ -64,7 +71,7 @@ def entry(
 @pytest.fixture(params=["postgres", "memory"])
 def store(request: pytest.FixtureRequest) -> Iterator[StateStore]:
     if request.param == "memory":
-        yield InMemoryStateStore()
+        yield InMemoryStateStore(display_names=NAMES.__getitem__)
         return
     url: str = request.getfixturevalue("postgres_url")
     postgres = PostgresStateStore.connect(url)
@@ -72,66 +79,112 @@ def store(request: pytest.FixtureRequest) -> Iterator[StateStore]:
     postgres.close()
 
 
+def make_user(store: StateStore, name: str) -> uuid.UUID:
+    """A user who can own state (Postgres has a foreign key to `users`)."""
+    if isinstance(store, PostgresStateStore):
+        return PostgresAuthStore(store.pool).upsert_user(f"user_{name}", name).id
+    user_id = uuid.uuid4()
+    NAMES[user_id] = name
+    return user_id
+
+
+@pytest.fixture
+def tyler(store: StateStore) -> uuid.UUID:
+    return make_user(store, "Tyler")
+
+
+@pytest.fixture
+def alice(store: StateStore) -> uuid.UUID:
+    return make_user(store, "Alice")
+
+
+@pytest.fixture
+def bob(store: StateStore) -> uuid.UUID:
+    return make_user(store, "Bob")
+
+
 # Approved plans
 
 
-def test_saved_plan_reads_back_in_order(store: StateStore) -> None:
+def test_saved_plan_reads_back_in_order(store: StateStore, tyler: uuid.UUID) -> None:
     blocks = [block("card-2", 9), block("card-1", 10)]
 
-    store.save_plan("tyler", DAY, blocks)
+    store.save_plan(tyler, DAY, blocks)
 
-    assert store.get_plan("tyler", DAY) == tuple(blocks)
-
-
-def test_missing_plan_is_none_and_an_empty_plan_is_empty(store: StateStore) -> None:
-    assert store.get_plan("tyler", DAY) is None
-
-    store.save_plan("tyler", DAY, [])
-
-    assert store.get_plan("tyler", DAY) == ()
+    assert store.get_plan(tyler, DAY) == tuple(blocks)
 
 
-def test_saving_again_replaces_the_plan(store: StateStore) -> None:
-    store.save_plan("tyler", DAY, [block("card-1"), block("card-2", 10)])
-    store.save_plan("tyler", DAY, [block("card-3", 11)])
+def test_missing_plan_is_none_and_an_empty_plan_is_empty(
+    store: StateStore, tyler: uuid.UUID
+) -> None:
+    assert store.get_plan(tyler, DAY) is None
 
-    assert store.get_plan("tyler", DAY) == (block("card-3", 11),)
+    store.save_plan(tyler, DAY, [])
+
+    assert store.get_plan(tyler, DAY) == ()
+
+
+def test_saving_again_replaces_the_plan(store: StateStore, tyler: uuid.UUID) -> None:
+    store.save_plan(tyler, DAY, [block("card-1"), block("card-2", 10)])
+    store.save_plan(tyler, DAY, [block("card-3", 11)])
+
+    assert store.get_plan(tyler, DAY) == (block("card-3", 11),)
     assert store.find_plans_with_issue("card-1") == []
 
 
-def test_a_failed_save_keeps_the_previous_plan(store: StateStore) -> None:
-    store.save_plan("tyler", DAY, [block("card-1")])
+def test_a_failed_save_keeps_the_previous_plan(
+    store: StateStore, tyler: uuid.UUID
+) -> None:
+    store.save_plan(tyler, DAY, [block("card-1")])
 
     # card-2 twice: rejected partway through (by a constraint in Postgres).
     with pytest.raises(StoreError) as raised:
         store.save_plan(
-            "tyler", DAY, [block("card-2"), block("card-3", 10), block("card-2", 11)]
+            tyler, DAY, [block("card-2"), block("card-3", 10), block("card-2", 11)]
         )
 
     assert str(raised.value) == "The plan could not be saved"
-    assert store.get_plan("tyler", DAY) == (block("card-1"),)
+    assert store.get_plan(tyler, DAY) == (block("card-1"),)
 
 
-def test_find_plans_with_issue_newest_day_first(store: StateStore) -> None:
-    store.save_plan("tyler", DAY, [block("card-1", 9, "e1")])
-    store.save_plan("bob", NEXT_DAY, [block("card-2"), block("card-1", 10, "e2")])
-    store.save_plan("alice", NEXT_DAY, [block("card-1", 11, "e3")])
-    store.save_plan("tyler", NEXT_DAY, [block("card-9")])
+def test_find_plans_with_issue_newest_day_first_with_owner_names(
+    store: StateStore, tyler: uuid.UUID, alice: uuid.UUID, bob: uuid.UUID
+) -> None:
+    store.save_plan(tyler, DAY, [block("card-1", 9, "e1")])
+    store.save_plan(bob, NEXT_DAY, [block("card-2"), block("card-1", 10, "e2")])
+    store.save_plan(alice, NEXT_DAY, [block("card-1", 11, "e3")])
+    store.save_plan(tyler, NEXT_DAY, [block("card-9")])
 
     assert store.find_plans_with_issue("card-1") == [
-        PlanBlock("alice", NEXT_DAY, block("card-1", 11, "e3")),
-        PlanBlock("bob", NEXT_DAY, block("card-1", 10, "e2")),
-        PlanBlock("tyler", DAY, block("card-1", 9, "e1")),
+        PlanBlock(alice, "Alice", NEXT_DAY, block("card-1", 11, "e3")),
+        PlanBlock(bob, "Bob", NEXT_DAY, block("card-1", 10, "e2")),
+        PlanBlock(tyler, "Tyler", DAY, block("card-1", 9, "e1")),
     ]
     assert store.find_plans_with_issue("card-404") == []
 
 
-def test_same_day_owner_is_the_latest_save(store: StateStore) -> None:
-    store.save_plan("alice", DAY, [block("card-1", 9, "e1")])
-    store.save_plan("bob", DAY, [block("card-1", 10, "e2")])
+def test_same_day_owner_is_the_latest_save(
+    store: StateStore, alice: uuid.UUID, bob: uuid.UUID
+) -> None:
+    store.save_plan(alice, DAY, [block("card-1", 9, "e1")])
+    store.save_plan(bob, DAY, [block("card-1", 10, "e2")])
 
-    owners = [match.assignee for match in store.find_plans_with_issue("card-1")]
-    assert owners == ["bob", "alice"]
+    owners = [match.user_id for match in store.find_plans_with_issue("card-1")]
+    assert owners == [bob, alice]
+
+
+def test_delete_plans_deletes_only_that_users_plans(
+    store: StateStore, alice: uuid.UUID, bob: uuid.UUID
+) -> None:
+    store.save_plan(alice, DAY, [block("card-1")])
+    store.save_plan(alice, NEXT_DAY, [block("card-2")])
+    store.save_plan(bob, DAY, [block("card-3")])
+
+    store.delete_plans(alice)
+
+    assert store.get_plan(alice, DAY) is None
+    assert store.get_plan(alice, NEXT_DAY) is None
+    assert store.get_plan(bob, DAY) == (block("card-3"),)
 
 
 # Remaining share
@@ -139,76 +192,80 @@ def test_same_day_owner_is_the_latest_save(store: StateStore) -> None:
 
 @pytest.mark.parametrize("percent", [0, 101, -1, True])
 def test_set_remaining_rejects_values_outside_1_to_100(
-    store: StateStore, percent: int
+    store: StateStore, tyler: uuid.UUID, percent: int
 ) -> None:
     with pytest.raises(ValueError, match="1 to 100"):
-        store.set_remaining("tyler", "card-1", percent)
+        store.set_remaining(tyler, "card-1", percent)
 
-    assert store.get_remaining("tyler") == {}
+    assert store.get_remaining(tyler) == {}
 
 
 @pytest.mark.parametrize("percent", [1, 100])
-def test_set_remaining_accepts_1_and_100(store: StateStore, percent: int) -> None:
-    store.set_remaining("tyler", "card-1", percent)
+def test_set_remaining_accepts_1_and_100(
+    store: StateStore, tyler: uuid.UUID, percent: int
+) -> None:
+    store.set_remaining(tyler, "card-1", percent)
 
-    assert store.get_remaining("tyler") == {"card-1": percent}
+    assert store.get_remaining(tyler) == {"card-1": percent}
 
 
-def test_remaining_is_updated_and_cleared(store: StateStore) -> None:
-    store.set_remaining("tyler", "card-1", 50)
-    store.set_remaining("tyler", "card-2", 75)
-    store.set_remaining("tyler", "card-1", 25)
+def test_remaining_is_updated_and_cleared(store: StateStore, tyler: uuid.UUID) -> None:
+    store.set_remaining(tyler, "card-1", 50)
+    store.set_remaining(tyler, "card-2", 75)
+    store.set_remaining(tyler, "card-1", 25)
 
-    assert store.get_remaining("tyler") == {"card-1": 25, "card-2": 75}
+    assert store.get_remaining(tyler) == {"card-1": 25, "card-2": 75}
 
-    store.clear_remaining("tyler", "card-1")
-    store.clear_remaining("tyler", "card-404")
+    store.clear_remaining(tyler, "card-1")
+    store.clear_remaining(tyler, "card-404")
 
-    assert store.get_remaining("tyler") == {"card-2": 75}
+    assert store.get_remaining(tyler) == {"card-2": 75}
 
 
 # Completion log
 
 
 def test_logging_the_same_entry_twice_keeps_one_with_the_second_value(
-    store: StateStore,
+    store: StateStore, tyler: uuid.UUID
 ) -> None:
-    store.log_progress(entry(percent=50))
-    store.log_progress(entry(percent=0, applied=True))
+    store.log_progress(entry(tyler, percent=50))
+    store.log_progress(entry(tyler, percent=0, applied=True))
 
-    assert store.get_log("tyler", DAY) == [entry(percent=0, applied=True)]
+    assert store.get_log(tyler, DAY) == [entry(tyler, percent=0, applied=True)]
 
 
-def test_log_is_per_day_ordered_by_issue(store: StateStore) -> None:
-    store.log_progress(entry(issue_id="card-2"))
-    store.log_progress(entry(issue_id="card-1", percent=0))
-    store.log_progress(entry(issue_id="card-3", day=NEXT_DAY))
+def test_log_is_per_day_ordered_by_issue(store: StateStore, tyler: uuid.UUID) -> None:
+    store.log_progress(entry(tyler, issue_id="card-2"))
+    store.log_progress(entry(tyler, issue_id="card-1", percent=0))
+    store.log_progress(entry(tyler, issue_id="card-3", day=NEXT_DAY))
 
-    assert store.get_log("tyler", DAY) == [
-        entry(issue_id="card-1", percent=0),
-        entry(issue_id="card-2"),
+    assert store.get_log(tyler, DAY) == [
+        entry(tyler, issue_id="card-1", percent=0),
+        entry(tyler, issue_id="card-2"),
     ]
-    assert store.get_log("tyler", date(2026, 1, 1)) == []
+    assert store.get_log(tyler, date(2026, 1, 1)) == []
 
 
-def test_mark_applied(store: StateStore) -> None:
-    store.log_progress(entry())
+def test_mark_applied(store: StateStore, tyler: uuid.UUID, bob: uuid.UUID) -> None:
+    store.log_progress(entry(tyler))
 
-    assert store.mark_applied("tyler", DAY, "card-1") is True
-    assert store.get_log("tyler", DAY) == [entry(applied=True)]
-    assert store.mark_applied("tyler", DAY, "card-404") is False
-    assert store.mark_applied("bob", DAY, "card-1") is False
+    assert store.mark_applied(tyler, DAY, "card-1") is True
+    assert store.get_log(tyler, DAY) == [entry(tyler, applied=True)]
+    assert store.mark_applied(tyler, DAY, "card-404") is False
+    assert store.mark_applied(bob, DAY, "card-1") is False
 
 
-def test_recorded_at_comes_back_as_the_same_instant(store: StateStore) -> None:
+def test_recorded_at_comes_back_as_the_same_instant(
+    store: StateStore, tyler: uuid.UUID
+) -> None:
     new_york = timezone(timedelta(hours=-5))
     store.log_progress(
         ProgressEntry(
-            "tyler", DAY, "card-1", 10, datetime(2026, 11, 19, 10, 30, tzinfo=new_york)
+            tyler, DAY, "card-1", 10, datetime(2026, 11, 19, 10, 30, tzinfo=new_york)
         )
     )
 
-    [logged] = store.get_log("tyler", DAY)
+    [logged] = store.get_log(tyler, DAY)
 
     assert logged.recorded_at == AT
     assert logged.recorded_at.utcoffset() == timedelta(0)
@@ -227,7 +284,7 @@ def test_progress_entry_rejects_bad_values(
     change: dict[str, object], message: str
 ) -> None:
     values: dict[str, object] = {
-        "assignee": "tyler",
+        "user_id": uuid.uuid4(),
         "day": DAY,
         "issue_id": "card-1",
         "remaining_percent": 0,
@@ -237,23 +294,67 @@ def test_progress_entry_rejects_bad_values(
         ProgressEntry(**(values | change))  # type: ignore[arg-type]
 
 
-# Assignees never see each other's rows
+# Users never see each other's rows
 
 
-def test_reads_are_scoped_to_the_assignee(store: StateStore) -> None:
-    store.save_plan("alice", DAY, [block("card-a")])
-    store.save_plan("bob", DAY, [block("card-b")])
-    store.set_remaining("alice", "card-a", 40)
-    store.set_remaining("bob", "card-b", 60)
-    store.log_progress(entry("alice", "card-a", 40))
-    store.log_progress(entry("bob", "card-b", 60))
-    store.clear_remaining("alice", "card-b")
+def test_reads_are_scoped_to_the_user(
+    store: StateStore, alice: uuid.UUID, bob: uuid.UUID
+) -> None:
+    store.save_plan(alice, DAY, [block("card-a")])
+    store.set_remaining(alice, "card-a", 40)
+    store.log_progress(entry(alice, "card-a", 40))
+    store.mark_applied(alice, DAY, "card-a")
 
-    assert store.get_plan("alice", DAY) == (block("card-a"),)
-    assert store.get_remaining("alice") == {"card-a": 40}
-    assert store.get_log("alice", DAY) == [entry("alice", "card-a", 40)]
-    assert store.get_remaining("bob") == {"card-b": 60}
-    assert store.get_plan("carol", DAY) is None
+    # B reads nothing A saved: same day, same issue.
+    assert store.get_plan(bob, DAY) is None
+    assert store.get_remaining(bob) == {}
+    assert store.get_log(bob, DAY) == []
+    assert store.get_plan(alice, DAY) == (block("card-a"),)
+    assert store.get_remaining(alice) == {"card-a": 40}
+    assert store.get_log(alice, DAY) == [entry(alice, "card-a", 40, applied=True)]
+
+
+def test_writes_by_one_user_never_change_another_users_rows(
+    store: StateStore, alice: uuid.UUID, bob: uuid.UUID
+) -> None:
+    store.save_plan(alice, DAY, [block("card-a")])
+    store.set_remaining(alice, "card-a", 40)
+    store.log_progress(entry(alice, "card-a", 40))
+
+    store.save_plan(bob, DAY, [block("card-b")])
+    store.set_remaining(bob, "card-a", 10)
+    store.log_progress(entry(bob, "card-a", 10))
+    store.clear_remaining(bob, "card-a")
+
+    assert store.get_plan(alice, DAY) == (block("card-a"),)
+    assert store.get_remaining(alice) == {"card-a": 40}
+    assert store.get_log(alice, DAY) == [entry(alice, "card-a", 40)]
+
+
+# The per-user write lock
+
+
+def test_a_second_write_by_the_same_user_is_refused_while_one_runs(
+    store: StateStore, alice: uuid.UUID, bob: uuid.UUID
+) -> None:
+    with store.user_write_lock(alice):
+        with pytest.raises(UserBusy), store.user_write_lock(alice):
+            pytest.fail("the lock was taken twice")
+        # Another user is not blocked, and the store still works.
+        with store.user_write_lock(bob):
+            store.save_plan(alice, DAY, [block("card-1")])
+
+
+def test_the_lock_is_released_when_the_block_ends_or_fails(
+    store: StateStore, alice: uuid.UUID
+) -> None:
+    with store.user_write_lock(alice):
+        pass
+    with pytest.raises(RuntimeError), store.user_write_lock(alice):
+        raise RuntimeError("the operation failed")
+
+    with store.user_write_lock(alice):
+        pass
 
 
 # Postgres only
@@ -261,14 +362,33 @@ def test_reads_are_scoped_to_the_assignee(store: StateStore) -> None:
 
 def test_plan_survives_closing_and_reopening(postgres_url: str) -> None:
     first = PostgresStateStore.connect(postgres_url)
-    first.save_plan("tyler", DAY, [block("card-1"), block("card-2", 10)])
+    tyler = make_user(first, "Tyler")
+    first.save_plan(tyler, DAY, [block("card-1"), block("card-2", 10)])
     first.close()
 
     second = PostgresStateStore.connect(postgres_url)
     try:
-        assert second.get_plan("tyler", DAY) == (block("card-1"), block("card-2", 10))
+        assert second.get_plan(tyler, DAY) == (block("card-1"), block("card-2", 10))
     finally:
         second.close()
+
+
+def test_deleting_a_user_deletes_their_state(postgres_url: str) -> None:
+    store = PostgresStateStore.connect(postgres_url)
+    try:
+        alice = make_user(store, "Alice")
+        store.save_plan(alice, DAY, [block("card-1")])
+        store.set_remaining(alice, "card-1", 50)
+        store.log_progress(entry(alice))
+
+        with psycopg.connect(postgres_url) as conn:
+            conn.execute("DELETE FROM users WHERE id = %s", (alice,))
+
+        assert store.get_plan(alice, DAY) is None
+        assert store.get_remaining(alice) == {}
+        assert store.get_log(alice, DAY) == []
+    finally:
+        store.close()
 
 
 def run_concurrently(count: int, work: Callable[[int], None]) -> list[BaseException]:
@@ -299,24 +419,25 @@ def test_concurrent_writers_on_separate_connections_converge(
         PostgresStateStore.connect(postgres_url, min_size=1, max_size=1)
         for _ in range(20)
     ]
+    tyler = make_user(stores[0], "Tyler")
     try:
 
         def work(index: int) -> None:
             store = stores[index]
-            store.log_progress(entry(percent=index))
-            store.set_remaining("tyler", "card-1", index + 1)
+            store.log_progress(entry(tyler, percent=index))
+            store.set_remaining(tyler, "card-1", index + 1)
             store.save_plan(
-                "tyler", DAY, [block(f"card-{index}-a"), block(f"card-{index}-b", 10)]
+                tyler, DAY, [block(f"card-{index}-a"), block(f"card-{index}-b", 10)]
             )
 
         assert run_concurrently(20, work) == []
 
         reader = stores[0]
-        [logged] = reader.get_log("tyler", DAY)
+        [logged] = reader.get_log(tyler, DAY)
         assert 0 <= logged.remaining_percent < 20
-        assert list(reader.get_remaining("tyler")) == ["card-1"]
+        assert list(reader.get_remaining(tyler)) == ["card-1"]
         # One whole plan from one writer, never a mix of two.
-        plan = reader.get_plan("tyler", DAY)
+        plan = reader.get_plan(tyler, DAY)
         assert plan is not None
         assert len(plan) == 2
         writer = plan[0].issue_id.removesuffix("-a")
@@ -338,43 +459,124 @@ def test_instances_starting_together_create_the_tables_once(
 
     try:
         assert run_concurrently(5, work) == []
-        opened[0].save_plan("tyler", DAY, [block("card-1")])
-        assert opened[4].get_plan("tyler", DAY) == (block("card-1"),)
+        tyler = make_user(opened[0], "Tyler")
+        opened[0].save_plan(tyler, DAY, [block("card-1")])
+        assert opened[4].get_plan(tyler, DAY) == (block("card-1"),)
     finally:
         for store in opened:
             store.close()
 
 
-LOG_COLUMNS = "progress_log (assignee, day, issue_id, remaining_percent, recorded_at)"
-REMAINING_ZERO = "INSERT INTO remaining_work VALUES ('tyler', 'card-1', 0)"
-LOG_101 = (
-    f"INSERT INTO {LOG_COLUMNS} VALUES ('tyler', '2026-11-19', 'card-1', 101, now())"
-)
-LOG_TWICE = (
-    f"INSERT INTO {LOG_COLUMNS} VALUES ('tyler', '2026-11-19', 'card-1', 5, now()),"
-    " ('tyler', '2026-11-19', 'card-1', 6, now())"
-)
-ORPHAN_BLOCK = (
-    "INSERT INTO plan_blocks VALUES"
-    " ('tyler', '2026-11-19', 0, 'card-1', 't', 's', 'e', 'ev')"
-)
+def test_the_write_lock_holds_across_instances(postgres_url: str) -> None:
+    """Two stores (two instances) share one lock per user."""
+    first = PostgresStateStore.connect(postgres_url, min_size=1, max_size=1)
+    second = PostgresStateStore.connect(postgres_url, min_size=1, max_size=1)
+    try:
+        alice = make_user(first, "Alice")
+        bob = make_user(first, "Bob")
+        with first.user_write_lock(alice):
+            with pytest.raises(UserBusy), second.user_write_lock(alice):
+                pytest.fail("the lock was taken twice")
+            with second.user_write_lock(bob):
+                pass
+        with second.user_write_lock(alice):
+            pass
+    finally:
+        first.close()
+        second.close()
+
+
+def test_holding_the_write_lock_never_starves_a_one_connection_pool(
+    postgres_url: str,
+) -> None:
+    store = PostgresStateStore.connect(postgres_url, min_size=1, max_size=1)
+    try:
+        alice = make_user(store, "Alice")
+        with store.user_write_lock(alice):
+            store.save_plan(alice, DAY, [block("card-1")])
+            assert store.get_plan(alice, DAY) == (block("card-1"),)
+    finally:
+        store.close()
+
+
+def test_the_write_lock_is_released_when_its_connection_ends(
+    postgres_url: str,
+) -> None:
+    """A crashed instance's lock goes with its connection, so a user is
+    never locked out."""
+    first = PostgresStateStore.connect(postgres_url, min_size=1, max_size=1)
+    second = PostgresStateStore.connect(postgres_url, min_size=1, max_size=1)
+    try:
+        alice = make_user(first, "Alice")
+        with pytest.raises(RuntimeError), first.user_write_lock(alice):
+            raise RuntimeError("the instance failed")
+        with second.user_write_lock(alice):
+            pass
+    finally:
+        first.close()
+        second.close()
+
+
+LOG_COLUMNS = "progress_log (user_id, day, issue_id, remaining_percent, recorded_at)"
+
+
+def remaining_zero(user_id: uuid.UUID) -> str:
+    return f"INSERT INTO remaining_work VALUES ('{user_id}', 'card-1', 0)"
+
+
+def log_101(user_id: uuid.UUID) -> str:
+    return (
+        f"INSERT INTO {LOG_COLUMNS} VALUES"
+        f" ('{user_id}', '2026-11-19', 'card-1', 101, now())"
+    )
+
+
+def log_twice(user_id: uuid.UUID) -> str:
+    return (
+        f"INSERT INTO {LOG_COLUMNS} VALUES"
+        f" ('{user_id}', '2026-11-19', 'card-1', 5, now()),"
+        f" ('{user_id}', '2026-11-19', 'card-1', 6, now())"
+    )
+
+
+def orphan_block(user_id: uuid.UUID) -> str:
+    return (
+        "INSERT INTO plan_blocks VALUES"
+        f" ('{user_id}', '2026-11-19', 0, 'card-1', 't', 's', 'e', 'ev')"
+    )
 
 
 @pytest.mark.parametrize(
     ("statement", "error"),
     [
-        (REMAINING_ZERO, psycopg.errors.CheckViolation),
-        (LOG_101, psycopg.errors.CheckViolation),
-        (LOG_TWICE, psycopg.errors.UniqueViolation),
-        (ORPHAN_BLOCK, psycopg.errors.ForeignKeyViolation),
+        (remaining_zero, psycopg.errors.CheckViolation),
+        (log_101, psycopg.errors.CheckViolation),
+        (log_twice, psycopg.errors.UniqueViolation),
+        (orphan_block, psycopg.errors.ForeignKeyViolation),
     ],
 )
 def test_rules_are_database_constraints(
-    postgres_url: str, statement: str, error: type[Exception]
+    postgres_url: str,
+    statement: Callable[[uuid.UUID], str],
+    error: type[Exception],
 ) -> None:
     """The rules hold for any writer, not only through this module."""
+    store = PostgresStateStore.connect(postgres_url)
+    try:
+        tyler = make_user(store, "Tyler")
+    finally:
+        store.close()
     with psycopg.connect(postgres_url) as conn, pytest.raises(error):
-        conn.execute(statement.encode())
+        conn.execute(statement(tyler).encode())
+
+
+def test_state_rows_need_an_existing_user(postgres_url: str) -> None:
+    store = PostgresStateStore.connect(postgres_url)
+    try:
+        with pytest.raises(StoreError):
+            store.set_remaining(uuid.uuid4(), "card-1", 50)
+    finally:
+        store.close()
 
 
 def test_operations_fail_with_store_error_once_unavailable(
@@ -384,9 +586,9 @@ def test_operations_fail_with_store_error_once_unavailable(
     store.close()
 
     with pytest.raises(StoreError, match="unavailable"):
-        store.get_plan("tyler", DAY)
+        store.get_plan(uuid.uuid4(), DAY)
     with pytest.raises(StoreError, match="could not be saved"):
-        store.save_plan("tyler", DAY, [block("card-1")])
+        store.save_plan(uuid.uuid4(), DAY, [block("card-1")])
 
 
 def test_unreachable_database_raises_without_the_url() -> None:
@@ -398,39 +600,3 @@ def test_unreachable_database_raises_without_the_url() -> None:
     assert str(raised.value) == "The state store is unavailable"
     assert "SECRET" not in repr(raised.value)
     assert raised.value.__cause__ is None
-
-
-def make_user(store: StateStore, name: str) -> uuid.UUID:
-    """A user who can own plans (Postgres has a foreign key to `users`)."""
-    if isinstance(store, PostgresStateStore):
-        return PostgresAuthStore(store.pool).upsert_user(f"user_{name}", name).id
-    return uuid.uuid4()
-
-
-def test_another_users_plan_is_not_replaced(store: StateStore) -> None:
-    """Plans are still keyed by the client's `assignee` (until #109), so a
-    save never replaces a plan another user booked. TODO(#109)."""
-    alice, bob = make_user(store, "alice"), make_user(store, "bob")
-    alices = [block("card-1", 9)]
-    store.save_plan("alice", DAY, alices, user_id=alice)
-
-    with pytest.raises(PlanOwnedByAnotherUser):
-        store.save_plan("alice", DAY, [block("card-2", 10)], user_id=bob)
-    with pytest.raises(PlanOwnedByAnotherUser):
-        store.save_plan("alice", DAY, [block("card-2", 10)])  # no user either
-
-    assert store.get_plan("alice", DAY) == tuple(alices)
-    assert store.plan_owner("alice", DAY) == alice
-    store.save_plan("alice", DAY, [block("card-3", 11)], user_id=alice)  # hers
-    assert store.plan_owner("alice", DAY) == alice
-
-
-def test_a_plan_saved_before_sign_in_can_be_claimed(store: StateStore) -> None:
-    alice = make_user(store, "alice")
-    store.save_plan("alice", DAY, [block("card-1", 9)])
-    assert store.plan_owner("alice", DAY) is None
-
-    store.save_plan("alice", DAY, [block("card-2", 10)], user_id=alice)
-
-    assert store.plan_owner("alice", DAY) == alice
-    assert store.plan_owner("bob", DAY) is None

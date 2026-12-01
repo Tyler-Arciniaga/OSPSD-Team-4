@@ -124,7 +124,7 @@ def doc_exists_already() -> StepError:
     return StepError(
         CHECK_DOC_STEP,
         ErrorCode.PRECONDITION_FAILED,
-        "A standup doc already exists for this assignee and day; "
+        "A standup doc already exists for this day; "
         "replay the earlier response instead",
         cause="doc_exists",
     )

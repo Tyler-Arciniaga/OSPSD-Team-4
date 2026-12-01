@@ -9,16 +9,13 @@ from calendar_contract import CalendarError
 from calendar_contract import ErrorCode as CalendarCode
 from issue_tracker_contract.errors import ErrorCode, ServiceError
 
-from ospsd_team4_product.store import CalendarBlock
 from tests.test_focus_day import REQUEST, Service
 
 pytest_plugins = ("tests.test_focus_day",)
 
 DAY = date(2026, 11, 18)
-ASSIGNEE = "tyler"
 
 PROGRESS_REQUEST: dict[str, Any] = {
-    "assignee": ASSIGNEE,
     "day": DAY.isoformat(),
     "reports": [
         {"issue_id": "demo-1", "remaining_percent": 0},
@@ -65,8 +62,8 @@ def test_progress_proposal_has_no_side_effects(service: Service) -> None:
 
     assert service.calendar.events == events_before
     assert service.tracker.issues == issues_before
-    assert not service.store.get_log(ASSIGNEE, DAY)
-    assert service.store.get_remaining(ASSIGNEE) == {}
+    assert not service.store.get_log(service.user_id, DAY)
+    assert service.store.get_remaining(service.user_id) == {}
 
 
 def test_confirm_progress_applies_all_actions(service: Service) -> None:
@@ -78,7 +75,7 @@ def test_confirm_progress_applies_all_actions(service: Service) -> None:
     original_event = service.calendar.events[completed_event_id]
     partial_event = service.calendar.events[created["demo-3"]]
 
-    service.store.set_remaining(ASSIGNEE, "demo-1", 50)
+    service.store.set_remaining(service.user_id, "demo-1", 50)
 
     proposal = post_progress(service, PROGRESS_REQUEST)
     assert proposal.status_code == 200
@@ -110,9 +107,9 @@ def test_confirm_progress_applies_all_actions(service: Service) -> None:
     assert "demo-2" in issue_ids
     assert "demo-3" in issue_ids
 
-    assert service.store.get_remaining(ASSIGNEE) == {"demo-3": 25}
+    assert service.store.get_remaining(service.user_id) == {"demo-3": 25}
 
-    entries = service.store.get_log(ASSIGNEE, DAY)
+    entries = service.store.get_log(service.user_id, DAY)
     assert len(entries) == 2
     assert all(entry.applied for entry in entries)
 
@@ -195,8 +192,8 @@ def test_invalid_progress_is_rejected(
     assert body["error"]["code"] == "invalid_input"
     assert field in [detail["field"] for detail in body["error"]["details"]]
 
-    assert not service.store.get_log(ASSIGNEE, DAY)
-    assert service.store.get_remaining(ASSIGNEE) == {}
+    assert not service.store.get_log(service.user_id, DAY)
+    assert service.store.get_remaining(service.user_id) == {}
 
 
 @pytest.mark.parametrize("change", ["modified", "reordered", "removed"])
@@ -238,8 +235,8 @@ def test_changed_actions_are_rejected(
 
     assert service.calendar.events == events_before
     assert service.tracker.issues == issues_before
-    assert not service.store.get_log(ASSIGNEE, DAY)
-    assert service.store.get_remaining(ASSIGNEE) == {}
+    assert not service.store.get_log(service.user_id, DAY)
+    assert service.store.get_remaining(service.user_id) == {}
 
 
 def test_identical_confirmation_is_safe_to_retry(
@@ -260,8 +257,8 @@ def test_identical_confirmation_is_safe_to_retry(
 
     events_before = dict(service.calendar.events)
     issues_before = list(service.tracker.issues)
-    logs_before = service.store.get_log(ASSIGNEE, DAY)
-    remaining_before = service.store.get_remaining(ASSIGNEE)
+    logs_before = service.store.get_log(service.user_id, DAY)
+    remaining_before = service.store.get_remaining(service.user_id)
 
     second = post_progress(service, confirmation)
 
@@ -270,8 +267,8 @@ def test_identical_confirmation_is_safe_to_retry(
 
     assert service.calendar.events == events_before
     assert service.tracker.issues == issues_before
-    assert service.store.get_log(ASSIGNEE, DAY) == logs_before
-    assert service.store.get_remaining(ASSIGNEE) == remaining_before
+    assert service.store.get_log(service.user_id, DAY) == logs_before
+    assert service.store.get_remaining(service.user_id) == remaining_before
 
     assert len(logs_before) == 2
     assert all(entry.applied for entry in logs_before)
@@ -317,9 +314,9 @@ def test_calendar_failure_prevents_issue_deletion(
     assert service.calendar.events == events_before
     assert service.tracker.issues == issues_before
     assert service.tracker.failures.calls("delete_issue") == 0
-    assert service.store.get_remaining(ASSIGNEE) == {}
+    assert service.store.get_remaining(service.user_id) == {}
 
-    entries = service.store.get_log(ASSIGNEE, DAY)
+    entries = service.store.get_log(service.user_id, DAY)
     assert len(entries) == 2
     assert all(not entry.applied for entry in entries)
 
@@ -361,10 +358,10 @@ def test_tracker_failure_can_be_retried_safely(
 
     assert "demo-1" in {issue.id for issue in service.tracker.issues}
 
-    entries = service.store.get_log(ASSIGNEE, DAY)
+    entries = service.store.get_log(service.user_id, DAY)
     assert len(entries) == 2
     assert all(not entry.applied for entry in entries)
-    assert service.store.get_remaining(ASSIGNEE) == {}
+    assert service.store.get_remaining(service.user_id) == {}
 
     replace_calls = service.calendar.failures.calls("replace")
 
@@ -379,9 +376,9 @@ def test_tracker_failure_can_be_retried_safely(
 
     assert "demo-1" not in {issue.id for issue in service.tracker.issues}
 
-    assert service.store.get_remaining(ASSIGNEE) == {"demo-3": 25}
+    assert service.store.get_remaining(service.user_id) == {"demo-3": 25}
 
-    entries = service.store.get_log(ASSIGNEE, DAY)
+    entries = service.store.get_log(service.user_id, DAY)
     assert len(entries) == 2
     assert all(entry.applied for entry in entries)
 
@@ -413,8 +410,8 @@ def test_missing_calendar_event_does_not_block_progress(
     assert event_id not in service.calendar.events
     assert "demo-1" not in {issue.id for issue in service.tracker.issues}
 
-    assert service.store.get_remaining(ASSIGNEE) == {"demo-3": 25}
-    assert all(entry.applied for entry in service.store.get_log(ASSIGNEE, DAY))
+    assert service.store.get_remaining(service.user_id) == {"demo-3": 25}
+    assert all(entry.applied for entry in service.store.get_log(service.user_id, DAY))
 
 
 def test_missing_tracker_issue_does_not_block_progress(
@@ -446,8 +443,8 @@ def test_missing_tracker_issue_does_not_block_progress(
 
     assert service.calendar.events[event_id].title == ("Done: Draft the design doc")
 
-    assert service.store.get_remaining(ASSIGNEE) == {"demo-3": 25}
-    assert all(entry.applied for entry in service.store.get_log(ASSIGNEE, DAY))
+    assert service.store.get_remaining(service.user_id) == {"demo-3": 25}
+    assert all(entry.applied for entry in service.store.get_log(service.user_id, DAY))
 
 
 def test_progress_failure_logging_does_not_expose_secrets(
@@ -519,27 +516,3 @@ def test_progress_without_a_calendar_connection_needs_a_reconnect(
         "reason": "not_connected",
     }
     assert service.tracker.issues == issues_before
-
-
-def test_a_plan_saved_before_sign_in_can_still_be_reported_on(
-    service: Service,
-) -> None:
-    """A plan with no owner (saved before #111) is not another user's."""
-    block = CalendarBlock(
-        issue_id="demo-1",
-        title="Demo issue",
-        start="2026-11-18T09:00:00-05:00",
-        end="2026-11-18T10:30:00-05:00",
-        event_id="event-1",
-    )
-    service.store.save_plan(ASSIGNEE, DAY, [block])
-    assert service.store.plan_owner(ASSIGNEE, DAY) is None
-
-    response = post_progress(
-        service,
-        PROGRESS_REQUEST
-        | {"reports": [{"issue_id": "demo-1", "remaining_percent": 50}]},
-    )
-
-    assert response.status_code == 200
-    assert response.json()["status"] == "proposed"

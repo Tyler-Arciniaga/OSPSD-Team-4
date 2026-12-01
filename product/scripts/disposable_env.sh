@@ -183,7 +183,7 @@ echo "  /readyz -> ${ready}"
 for route in "POST /v1/focus-day" "GET /v1/connections"; do
   status="$(curl -sS -o /dev/null -w '%{http_code}' -X "${route% *}" \
     "http://127.0.0.1:${PORT}${route#* }" -H 'content-type: application/json' \
-    -d '{"assignee": "disposable", "day": "2026-11-18"}' || true)"
+    -d '{"day": "2026-11-18"}' || true)"
   [[ "$status" == "401" ]] && pass "${route} without a session: 401" \
     || fail "${route} without a session: ${status}"
 done
