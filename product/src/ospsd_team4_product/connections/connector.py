@@ -16,7 +16,7 @@ import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Literal, NamedTuple, Protocol, cast, get_args
+from typing import Literal, NamedTuple, Protocol, cast, get_args, runtime_checkable
 
 from calendar_contract import CalendarService
 from cloud_storage_api import DocumentStorage, FileInfo
@@ -102,6 +102,33 @@ class ProviderTemporarilyUnavailable(Exception):
     def __init__(self, provider: Provider, message: str = "unavailable") -> None:
         super().__init__(f"{provider}: {message}")
         self.provider: Provider = provider
+
+
+class SettingsRequired(Exception):
+    """The connection is usable, but the user has not chosen a setting the
+    provider needs (Trello: `list_id`). The operation fails with 412
+    `precondition_failed` before any provider call (main.py)."""
+
+    def __init__(self, provider: Provider, field: str, message: str) -> None:
+        super().__init__(f"{provider}: {message}")
+        self.provider: Provider = provider
+        self.field = field
+        self.message = message
+
+
+@dataclass(frozen=True)
+class ListChoice:
+    list_id: str
+    list_name: str
+
+
+@dataclass(frozen=True)
+class Board:
+    """A Trello board and its open lists, for choosing the list to plan from."""
+
+    board_id: str
+    board_name: str
+    lists: list[ListChoice]
 
 
 class AuthorizationFailed(Exception):
@@ -235,12 +262,22 @@ class Connector[P](Protocol):
         hooks: ConnectionHooks | None = None,
     ) -> P:
         """The contract provider acting as this account. No network call.
+        Raises SettingsRequired if a setting the provider needs is missing.
 
         `hooks` (#113) is passed by `ConnectionService.providers_for`; a
         connector whose provider can refresh a grant on its own, or learn
         that it was revoked, during a call uses it to report that. Every
         connector accepts it and may ignore it."""
         ...
+
+
+@runtime_checkable
+class RevokeUrlForAccount(Protocol):
+    """Optional: a connector whose manual-revoke page depends on the account
+    (Trello's contains the username). `Connector.revoke_url` is the generic
+    one."""
+
+    def revoke_url_for(self, account_label: str) -> str: ...
 
 
 @dataclass(frozen=True)

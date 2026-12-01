@@ -59,6 +59,12 @@ class _LoginCodeRow:
 
 class InMemoryAuthStore:
     def __init__(self) -> None:
+        # Deletes a session's approvals (#116), or all of a user's with no
+        # session: the in-memory state store's `delete_approvals`, wired in
+        # factories.py. Postgres deletes them in the revoking transaction.
+        self.delete_approvals: Callable[[uuid.UUID, uuid.UUID | None], None] | None = (
+            None
+        )
         self._lock = threading.Lock()
         self._users: dict[str, _UserRow] = {}  # by Clerk user ID
         self._sessions: dict[uuid.UUID, _SessionRow] = {}
@@ -249,8 +255,12 @@ class InMemoryAuthStore:
 
     def _revoke(self, session_id: uuid.UUID, now: datetime) -> None:
         row = self._sessions.get(session_id)
-        if row is not None and row.revoked_at is None:
+        if row is None:
+            return
+        if row.revoked_at is None:
             self._sessions[session_id] = replace(row, revoked_at=now)
+        if self.delete_approvals is not None:
+            self.delete_approvals(row.user_id, session_id)
 
     def revoke_session(self, session_id: uuid.UUID, now: datetime) -> None:
         with self._lock:
@@ -311,6 +321,8 @@ class InMemoryAuthStore:
             for session_id, session in list(self._sessions.items()):
                 if session.user_id == user_id:
                     del self._sessions[session_id]
+            if self.delete_approvals is not None:
+                self.delete_approvals(user_id, None)
             row = self._row_by_id(user_id)
             if row is None:
                 return None

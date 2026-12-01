@@ -184,13 +184,17 @@ def test_over_the_write_limit_a_focus_day_changes_nothing(auth: Auth) -> None:
     proposal = auth.client.post("/v1/focus-day", json=other_day, headers=headers)
     first = auth.client.post(
         "/v1/focus-day",
-        json=confirmed(other_day, proposal.json()["plan"]),
+        json=confirmed(
+            other_day, proposal.json()["plan"], proposal.json()["approval_id"]
+        ),
         headers=headers,
     )
     assert first.status_code == 200, first.text
     proposed = auth.client.post("/v1/focus-day", json=REQUEST, headers=headers)
     assert proposed.status_code == 200, proposed.text
-    confirm = confirmed(REQUEST, proposed.json()["plan"])
+    confirm = confirmed(
+        REQUEST, proposed.json()["plan"], proposed.json()["approval_id"]
+    )
     before = _snapshot(auth, tyler.user_id)
 
     over = auth.client.post("/v1/focus-day", json=confirm, headers=headers)

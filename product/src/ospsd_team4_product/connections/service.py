@@ -109,6 +109,18 @@ class ConnectionService(Protocol):
         in a response), or None."""
         ...
 
+    def update_settings(
+        self,
+        user_id: uuid.UUID,
+        provider: Provider,
+        connection_id: uuid.UUID,
+        settings: Mapping[str, object],
+    ) -> ConnectionRecord | None:
+        """Replace the settings of the connection `connection_id` (the one
+        the caller read: a reconnect since is not changed) and return it, or
+        None if it is gone."""
+        ...
+
     def record_connection(
         self,
         user_id: uuid.UUID,
@@ -200,6 +212,17 @@ class RepositoryConnectionService:
 
     def record(self, user_id: uuid.UUID, provider: Provider) -> ConnectionRecord | None:
         return self._repository.get(user_id, provider)
+
+    def update_settings(
+        self,
+        user_id: uuid.UUID,
+        provider: Provider,
+        connection_id: uuid.UUID,
+        settings: Mapping[str, object],
+    ) -> ConnectionRecord | None:
+        return self._repository.update_settings(
+            user_id, provider, connection_id, settings, self._now()
+        )
 
     def status(self, user_id: uuid.UUID) -> dict[Provider, ConnectionStatus]:
         return {

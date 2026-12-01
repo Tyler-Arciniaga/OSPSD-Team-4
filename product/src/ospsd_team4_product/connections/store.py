@@ -19,7 +19,7 @@ DecryptionFailed, which never includes key, ciphertext or plaintext.
 import json
 import logging
 import uuid
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -46,7 +46,12 @@ from ospsd_team4_product.connections.repository import (
     ConnectRequest,
     RowStatus,
 )
-from ospsd_team4_product.store import UNAVAILABLE, StoreError, delete_user_plans
+from ospsd_team4_product.store import (
+    UNAVAILABLE,
+    StoreError,
+    delete_user_approvals,
+    delete_user_plans,
+)
 
 logger = logging.getLogger("ospsd_team4_product.connections")
 
@@ -337,6 +342,23 @@ class PostgresConnectionRepository:
         with self._transaction() as conn:
             return _mark_reconnect_required(conn, user_id, provider, now, connection_id)
 
+    def update_settings(
+        self,
+        user_id: uuid.UUID,
+        provider: Provider,
+        connection_id: uuid.UUID,
+        settings: Mapping[str, object],
+        now: datetime,
+    ) -> ConnectionRecord | None:
+        with self._transaction() as conn:
+            row = conn.execute(
+                "UPDATE provider_connections SET settings = %s, updated_at = %s"
+                " WHERE user_id = %s AND provider = %s AND id = %s"
+                f" RETURNING {_COLUMNS}",
+                (Jsonb(dict(settings)), now, user_id, provider, connection_id),
+            ).fetchone()
+        return None if row is None else self._codec.record(row)
+
     @contextmanager
     def lock_for_refresh(
         self, user_id: uuid.UUID, provider: Provider
@@ -372,8 +394,12 @@ class PostgresConnectionRepository:
                 f" WHERE user_id = %s AND provider = %s RETURNING {_COLUMNS}",
                 (user_id, provider),
             ).fetchone()
-            if row is not None and delete_plans:
-                delete_user_plans(conn, user_id)
+            if row is not None:
+                # Any disconnect cancels the user's pending approvals (#116),
+                # whether or not it deletes the plans.
+                delete_user_approvals(conn, user_id)
+                if delete_plans:
+                    delete_user_plans(conn, user_id)
         return None if row is None else self._codec.record(row)
 
     def create_connect_request(self, request: ConnectRequest, now: datetime) -> None:

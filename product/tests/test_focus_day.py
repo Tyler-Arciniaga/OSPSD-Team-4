@@ -9,6 +9,7 @@ injected between the two (`Service.propose`, then `Service.confirm`).
 """
 
 import copy
+import uuid
 from collections.abc import Iterator
 from datetime import date
 from typing import Any
@@ -25,6 +26,7 @@ from fastapi.testclient import TestClient
 from issue_tracker_contract.errors import ErrorCode, ServiceError
 from issue_tracker_contract.models import MAX_LIST_LIMIT, Issue
 
+from ospsd_team4_product.connections.connector import PROVIDERS
 from ospsd_team4_product.fakes import (
     InMemoryCalendarService,
     InMemoryDocumentStorage,
@@ -59,6 +61,7 @@ class Service:
 
     def __init__(self, client: TestClient) -> None:
         self.client = client
+        self.approval_id = ""
         app = client.app
         app_support.bind_clock(app)
         self.sign_in()
@@ -77,6 +80,12 @@ class Service:
         self.storage = storage
         self.store = store
 
+    def connection_ids(self) -> dict[str, str]:
+        """The ids of the caller's current connections (what a replay carries)."""
+        service = self.client.app.state.connections  # type: ignore[attr-defined]
+        records = {p: service.record(self.user_id, p) for p in PROVIDERS}
+        return {provider: str(record.id) for provider, record in records.items()}
+
     def sign_in(self) -> None:
         """A new session at the app's current time (sessions expire)."""
         self.session = app_support.sign_in(self.client.app)
@@ -90,11 +99,15 @@ class Service:
         response = self.post(body)
         assert response.status_code == 200, response.text
         assert response.json()["status"] == "proposed"
+        self.approval_id = response.json()["approval_id"]
         return response
 
-    def confirm(self, body: dict[str, Any], plan: dict[str, Any]) -> Any:
-        """Send `body` again, confirming `plan`."""
-        return self.post(confirmed(body, plan))
+    def confirm(
+        self, body: dict[str, Any], plan: dict[str, Any], approval_id: str | None = None
+    ) -> Any:
+        """Send `body` again, confirming `plan` with the latest proposal's
+        approval (or `approval_id`)."""
+        return self.post(confirmed(body, plan, approval_id or self.approval_id))
 
     def book(self, body: dict[str, Any]) -> Any:
         """Propose, then confirm the proposed plan unchanged."""
@@ -109,16 +122,23 @@ def service(monkeypatch: pytest.MonkeyPatch) -> Iterator[Service]:
         yield Service(client)
 
 
-def confirmed(body: dict[str, Any], plan: dict[str, Any]) -> dict[str, Any]:
-    """The confirm request for a proposal of `body` whose plan was `plan`."""
-    return body | {"confirm": True, "approved_plan": plan}
+def confirmed(
+    body: dict[str, Any], plan: dict[str, Any], approval_id: str
+) -> dict[str, Any]:
+    """The confirm request for a proposal of `body` whose plan was `plan` and
+    whose approval was `approval_id`."""
+    return body | {"confirm": True, "approved_plan": plan, "approval_id": approval_id}
 
 
 def replay_of(body: dict[str, Any]) -> dict[str, Any]:
     """The request a caller sends to retry: the same input plus `replay`."""
     return REQUEST | {
         "confirm": True,
-        "replay": {"plan": body["plan"], "created": body["created"]},
+        "replay": {
+            "plan": body["plan"],
+            "created": body["created"],
+            "connection_ids": body["connection_ids"],
+        },
     }
 
 
@@ -175,6 +195,7 @@ def test_success_books_every_block_and_writes_the_doc(service: Service) -> None:
         },
         "doc": {"path": DOC_PATH, "id": "fake-file-1"},
         "issues_truncated": False,
+        "connection_ids": service.connection_ids(),
         "failed_step": None,
     }
     assert (
@@ -283,7 +304,14 @@ def test_a_request_without_confirm_is_a_proposal(service: Service) -> None:
     ]
     assert body["plan"]["blocks"][0]["start"] == "2026-11-18T11:00:00-05:00"
     assert body["issues_truncated"] is False
-    assert set(body) == {"status", "steps", "plan", "issues_truncated"}
+    assert set(body) == {
+        "status",
+        "steps",
+        "plan",
+        "approval_id",
+        "issues_truncated",
+    }
+    uuid.UUID(body["approval_id"])
 
 
 def test_confirm_false_is_a_proposal(service: Service) -> None:
@@ -298,10 +326,13 @@ def test_a_proposal_books_writes_and_saves_nothing(service: Service) -> None:
     assert_nothing_written(service)
 
 
-def test_two_identical_proposals_are_identical(service: Service) -> None:
+def test_two_identical_proposals_differ_only_in_their_approval(
+    service: Service,
+) -> None:
     first = service.propose(REQUEST).json()
     second = service.propose(REQUEST).json()
 
+    assert first.pop("approval_id") != second.pop("approval_id")
     assert second == first
     assert_nothing_written(service)
 
@@ -407,10 +438,14 @@ def test_an_edited_approved_plan_is_rejected(service: Service, edit: Any) -> Non
     proposed = service.propose(REQUEST).json()["plan"]
     approved = copy.deepcopy(proposed)
     edit(approved)
+    reads = service.tracker.failures.calls("list_issues")
 
     response = service.confirm(REQUEST, approved)
 
-    assert_plan_changed(service, response, proposed)
+    # The edit is a different request from the one proposed (approvals.py).
+    assert_request_changed(service, response, reads)
+    # Its approval is still good for the plan that was proposed.
+    assert service.confirm(REQUEST, proposed).status_code == 200
 
 
 def test_an_issue_added_after_the_proposal_is_rejected(service: Service) -> None:
@@ -453,6 +488,10 @@ def test_the_plan_in_a_412_can_be_reviewed_and_confirmed(service: Service) -> No
     service.tracker.issues.append(Issue(id="demo-4", title="A new issue"))
     rejected = service.confirm(REQUEST, approved).json()
 
+    # The approval was used up, so the new plan is proposed again to be
+    # approved: the 412 shows the same plan.
+    reproposed = service.propose(REQUEST).json()
+    assert reproposed["plan"] == rejected["plan"]
     body = service.confirm(REQUEST, rejected["plan"]).json()
 
     assert body["status"] == "ok"
@@ -521,6 +560,21 @@ def assert_replay_refused(service: Service, body: dict[str, Any]) -> None:
     assert service.calendar.failures.calls("create") == creates
 
 
+def assert_request_changed(service: Service, response: Any, reads: int) -> None:
+    """A 412 on `validate`: the confirm differs from the proposal. Nothing was
+    read (the tracker was read `reads` times before) or written."""
+    assert response.status_code == 412
+    body = response.json()
+    assert body["failed_step"] == "validate"
+    assert body["error"]["code"] == "precondition_failed"
+    assert body["error"]["message"] == (
+        "The request changed since you reviewed this plan"
+    )
+    assert body["plan"] is None
+    assert service.tracker.failures.calls("list_issues") == reads
+    assert_nothing_written(service)
+
+
 def assert_plan_changed(service: Service, response: Any, current: Any) -> None:
     """A 412 on `plan`, carrying the recomputed plan, with nothing written."""
     assert response.status_code == 412
@@ -570,10 +624,30 @@ def test_replay_without_confirm_is_rejected(service: Service) -> None:
             {
                 "confirm": True,
                 "approved_plan": {"blocks": [], "unscheduled": []},
-                "replay": {"plan": {"blocks": [], "unscheduled": []}},
+                "replay": {
+                    "plan": {"blocks": [], "unscheduled": []},
+                    "connection_ids": {},
+                },
             },
             "approved_plan",
         ),
+        (
+            {
+                "confirm": True,
+                "approval_id": str(uuid.uuid4()),
+                "replay": {
+                    "plan": {"blocks": [], "unscheduled": []},
+                    "connection_ids": {},
+                },
+            },
+            "approval_id",
+        ),
+        ({"approval_id": str(uuid.uuid4())}, "approval_id"),
+        (
+            {"confirm": True, "approved_plan": {"blocks": [], "unscheduled": []}},
+            "approval_id",
+        ),
+        ({"confirm": True, "approval_id": "not-a-uuid"}, "approval_id"),
         ({"confirm": "yes"}, "confirm"),
         ({"confirm": 1}, "confirm"),
         (
@@ -593,11 +667,13 @@ def test_invalid_approval_fields_are_rejected(
 
 
 def test_same_request_again_is_rejected_before_any_event(service: Service) -> None:
+    # Two proposals, so both approvals exist while only one run can book.
+    spare = service.propose(REQUEST).json()["approval_id"]
     first = service.book(REQUEST).json()
     doc = service.storage.files[DOC_PATH]
     listed = service.tracker.failures.calls("list_issues")
 
-    response = service.confirm(REQUEST, first["plan"])
+    response = service.confirm(REQUEST, first["plan"], spare)
 
     assert response.status_code == 412
     body = response.json()
@@ -1051,10 +1127,16 @@ def test_missing_body_is_rejected(service: Service) -> None:
     assert response.json()["failed_step"] == "validate"
 
 
-def _replay_body(blocks: list[dict[str, str]], created: dict[str, str]) -> Any:
+def _replay_body(
+    blocks: list[dict[str, str]], created: dict[str, str], connection_ids: Any
+) -> Any:
     return REQUEST | {
         "confirm": True,
-        "replay": {"plan": {"blocks": blocks, "unscheduled": []}, "created": created},
+        "replay": {
+            "plan": {"blocks": blocks, "unscheduled": []},
+            "created": created,
+            "connection_ids": connection_ids,
+        },
     }
 
 
@@ -1083,7 +1165,8 @@ def test_invalid_replay_is_rejected_before_any_call(
     created: dict[str, str],
     field: str,
 ) -> None:
-    assert_rejected(service, _replay_body(blocks, created), field)
+    body = _replay_body(blocks, created, service.connection_ids())
+    assert_rejected(service, body, field)
     assert service.calendar.failures.calls("get") == 0
 
 
@@ -1158,7 +1241,11 @@ def test_a_later_save_replaces_the_saved_plan(service: Service) -> None:
     created = {kept[0]["issue_id"]: first["created"][kept[0]["issue_id"]]}
     replay = REQUEST | {
         "confirm": True,
-        "replay": {"plan": {"blocks": kept, "unscheduled": []}, "created": created},
+        "replay": {
+            "plan": {"blocks": kept, "unscheduled": []},
+            "created": created,
+            "connection_ids": first["connection_ids"],
+        },
     }
 
     body = service.post(replay).json()

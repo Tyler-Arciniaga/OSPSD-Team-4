@@ -10,7 +10,8 @@
 #   curl -s -X POST localhost:8001/v1/focus-day -H "Authorization: Bearer $TOKEN" \
 #     -H 'content-type: application/json' \
 #     -d '{"day": "2026-11-18"}' > proposal.json                       # propose on A
-#   jq -c '{day: "2026-11-18", confirm: true, approved_plan: .plan}' \
+#   jq -c '{day: "2026-11-18", confirm: true, approval_id: .approval_id,
+#           approved_plan: .plan}' \
 #     proposal.json | curl -s -X POST localhost:8002/v1/focus-day \
 #     -H "Authorization: Bearer $TOKEN" \
 #     -H 'content-type: application/json' -d @-                        # confirm on B

@@ -43,9 +43,11 @@ the times that user is busy, it:
    same request sent twice does not book the day twice (F5),
 2. reads the issues in our tracker (our Trello implementation),
 3. plans one focus block per issue in the available free time. A proposal
-   stops here and returns the plan with `status: proposed`. A confirm
-   checks that the plan still equals the `approved_plan` it was sent, and
-   books nothing if it does not,
+   stops here and returns the plan and its `approval_id` with `status:
+   proposed`. A confirm first uses up that approval (it must be the
+   caller's own, from this session, unexpired and for the same connections,
+   #116), then checks that the plan still equals the `approved_plan` it was
+   sent, and books nothing if it does not,
 4. books each block in a calendar (i.e. Team 5's Google Calendar implementation),
 5. writes a standup doc listing the plan to cloud storage (i.e. Team 3's Dropbox
    implementation),
@@ -91,10 +93,11 @@ caller sends, and conflict avoidance is only as good as that list.
 Caller
   |  POST /v1/focus-day  Authorization: Bearer <access token>
   |                      {day, timezone, working_window, busy, default_minutes,
-  |                       confirm, approved_plan, replay}
+  |                       confirm, approval_id, approved_plan, replay}
   v
-main.py  (schema validation, HW1-shaped errors, failure log line)
-  |
+main.py  (schema validation, HW1-shaped errors, failure log line;
+  |       confirm: approvals.take_approval, replay: connection_ids check,
+  |       both before any provider is built; proposal: approvals.create_approval)
   v
 orchestrator.FocusDay.run
   |  0. validate everything (planner rules, doc path, replay plan)
@@ -103,7 +106,7 @@ orchestrator.FocusDay.run
   |-- 1. list_issues --------> TrackerAdapter  --> IssueProvider    (issue-tracker-contract v1.1.0)
   |                                                 '-> team_4_issue_tracker_trello  -> Trello REST
   |-- 2. plan ---------------> planner.plan_day    (pure function, no I/O)
-  |        no confirm:  return status "proposed" with the plan (nothing below runs)
+  |        no confirm:  return status "proposed" with the plan and approval_id (nothing below runs)
   |        confirm:     412 unless the plan equals approved_plan
   |-- 3. create_events ------> CalendarAdapter --> CalendarService  (calendar-contract v0.1.0)
   |                                                 '-> team5_calendar  -> Google Calendar, primary calendar
@@ -134,9 +137,9 @@ the three blocks and their event IDs are tyler's approved plan for
 2026-11-19. It also predates propose and confirm (#90). Today the same
 request first returns the three blocks below with `status: proposed`
 and steps 3 onward `skipped`; the run traced here is the
-second call, the same body plus `"confirm": true` and that `plan` as
-`"approved_plan"`, whose `plan` step also checks the recomputed plan
-equals it.
+second call, the same body plus `"confirm": true`, that `plan` as
+`"approved_plan"` and the proposal's `"approval_id"` (#116), whose `plan`
+step also checks the recomputed plan equals it.
 
 **Request**
 
@@ -300,10 +303,13 @@ Contract quotes are from `calendar-contract` `v0.1.0`
   changes on the tracker, calendar or in storage until the owner confirms
   the specific plan". Every client (the TUI, the Level 3 agent, `curl`)
   must be held to that, not just one of them.
-- **Approach:** the endpoint takes `confirm` (default `false`) and
-  `approved_plan`. Without `confirm` it runs only the reads (`validate`,
-  `check_doc`, `list_issues`, `plan`) and returns `status: proposed` with
-  the plan. With `confirm: true` it runs the same reads, recomputes the
+- **Approach:** the endpoint takes `confirm` (default `false`),
+  `approval_id` and `approved_plan`. Without `confirm` it runs only the
+  reads (`validate`, `check_doc`, `list_issues`, `plan`) and returns
+  `status: proposed` with the plan and an `approval_id` (the approval is
+  described under [Request and approval](#request-and-approval) and
+  [Approvals](#approvals-116) below). With `confirm: true` it uses up the
+  approval, runs the same reads, recomputes the
   plan from the same request, and books only if the result equals
   `approved_plan`, blocks and unscheduled issues alike, in order.
   Otherwise the `plan` step fails with 412 `precondition_failed` ("The
@@ -317,25 +323,85 @@ Contract quotes are from `calendar-contract` `v0.1.0`
 - **Alternatives:**
   - *Ask for approval only in the TUI.* Rejected: it puts a product rule in
     one client, and any other caller could skip it.
-  - *Store proposals server-side under an ID.* Rejected, as for `POST
-    /v1/progress` (#86): sending the plan back keeps the instances
-    stateless (a proposal from one instance can be confirmed on another,
-    `tests/test_multi_instance.py`) and still books nothing the owner was
-    not shown.
+  - *Store proposals server-side under an ID.* Rejected in #90, as for
+    `POST /v1/progress` (#86): sending the plan back kept the instances
+    stateless. **#116 reverses this** (see [Approvals](#approvals-116)):
+    Level 4.1's isolation test substitutes another user's approval ID, and
+    signing out and disconnecting must invalidate pending approvals, which
+    needs approvals that have IDs. The plan is still sent back and
+    compared, and a proposal is still confirmable on another instance,
+    since the approval is in the shared database.
 - **Tradeoff:** a booking is two calls and reads the tracker and storage
-  twice. In return, approval needs no new storage and no expiry rules,
-  and an approved plan that has gone stale (an issue added or closed in
-  between, a block edited by the caller) is caught rather than booked.
+  twice. In return, an approved plan that has gone stale (an issue added
+  or closed in between) is caught rather than booked. The approval costs
+  one small row per proposal and the expiry rules below.
   Editing blocks before approving (the RFD's "edit individual blocks in
   plain language") is not supported yet: any edit is a mismatch. It needs
   the Level 3 agent.
 - **Evidence:** `tests/test_focus_day.py` (Propose and Confirm sections):
   a proposal leaves the fake calendar, storage and state store empty; an
-  edited time, a removed block, an edited title, a reordering and an issue
-  added or closed on the tracker are each rejected with 412 and write
-  nothing.
+  edited time, a removed block, an edited title and a reordering are each
+  rejected with 412 (the request is no longer the proposed one, #116), and
+  an issue added or closed on the tracker with 412 on `plan`; none writes
+  anything.
 - **Revisit when:** blocks can be edited before approval; then the
   confirm step must accept the owner's edits instead of an exact match.
+
+### Approvals (#116)
+
+- **Constraint:** Level 4.1 isolates every user's data, and its isolation
+  test substitutes **another user's approval ID**, so approvals need IDs.
+  Signing out must cancel that session's pending approvals, signing out
+  everywhere all of them, and disconnecting any provider too. A replay
+  copied from a response made before a disconnect must not run against a
+  newly connected account.
+- **Approach:** a proposal (focus-day or progress) saves a row in
+  `pending_approvals` (migration 7) and returns its `approval_id`: `id`,
+  `user_id`, `session_id`, `kind`, `request_hash` (SHA-256 of the canonical
+  request, without the fields only a confirm adds, and the proposed plan or
+  actions), `connection_ids` (the connection row id of each provider the
+  operation needs) and `expires_at`, 30 minutes after the proposal, from
+  the service clock. A confirm sends the id back; `take_approval` finds the
+  row by id **and** the signed-in user in one transaction, and answers, in
+  this order: not found (including another user's id, a used one, and one
+  whose session was signed out: 404 `not_found`, the same body as a random
+  id), expired (412, row deleted), request changed (412), connections
+  changed (412) or ok (row deleted: single use). It runs in `validate`,
+  after the user's write lock and before any provider is built (`main.py`,
+  `approvals.py`), and then #90's recompute-and-compare follows. Because
+  the approval is checked before the providers are built, a disconnected
+  provider is the 404 of its cancelled approval, not a 409.
+  - Sessions are revoked, not deleted, so `/auth/logout` and
+    `/auth/logout-all` delete the approvals in the revoking transaction
+    (`auth/store.py`), as does reuse detection; the join with `sessions` in
+    `take_approval` is a backstop. `DELETE /v1/connections/{provider}`
+    deletes all the user's approvals in the same transaction as the
+    connection (`connections/store.py`), whichever provider and whether or
+    not it deletes plans. Reconnecting does not delete them: it gives the
+    connection a new row id, so the confirm is the 412 "connections
+    changed" (even for the same account).
+  - A replay's `replay.connection_ids` (the response's top-level
+    `connection_ids`, which the client copies in; responses have no `replay`
+    object) is compared with the user's current ids in `validate`: any
+    difference (a provider missing, extra or different) is a 412 and nothing
+    is called. A replay needs no approval.
+  - Account deletion removes the rows with the rest of the user's data
+    (`schema.USER_DATA_TABLES`).
+- **Alternatives:** *A stateless HMAC-signed token* bound to the session:
+  sign-out would work, but disconnect and sign-out everywhere would still
+  need a revocation list, so a table is simpler, and a test can inspect it.
+  *Hashing the recomputed plan* instead of the one the caller sends back
+  was rejected: it would let a changed tracker pass.
+- **Tradeoff:** a proposal writes a row, a confirm uses its approval up even
+  if a later step fails, and a failed confirm is followed by a new proposal
+  (progress's repeat-safe log makes that harmless), instead of resending
+  the same body. In return, approvals are per user and session, cancellable
+  and expiring, and a replay cannot reach another account.
+- **Evidence:** `tests/test_approvals.py` (two users, per-user fakes, a
+  frozen clock, on both stores, for focus-day and progress) and the store
+  tests in `tests/test_store.py` (also on Postgres).
+- **Revisit when:** Level 4.2 lets the agent propose approvals on a user's
+  behalf; it builds on this table.
 
 ### Caller-held state
 
@@ -343,8 +409,9 @@ Contract quotes are from `calendar-contract` `v0.1.0`
   "provider-assigned"; `CreateEvent` takes no ID or idempotency key. Knowing
   whether a block is booked means remembering the ID `create` returned.
 - **Approach:** the service stores nothing about a run in progress. Every
-  response carries `plan` and `created`; the caller sends them back as
-  `replay` during retries. (The [state store](#state-store) keeps only
+  response carries `plan`, `created` and `connection_ids`; the caller sends
+  them back as `replay` during retries, which run only with the same
+  connections ([Approvals](#approvals-116)). (The [state store](#state-store) keeps only
   plans whose every step succeeded, for the progress and status scenarios;
   replay never reads it.)
 - **Alternative:** store each run server-side under an `Idempotency-Key`, as
@@ -376,6 +443,9 @@ Contract quotes are from `calendar-contract` `v0.1.0`
 - **Alternative:** re-plan, then reconcile with `replace` and `delete`.
 - **Tradeoff:** a retry keeps a possibly stale plan (new issues are not
   scheduled, closed ones stay booked), but never moves, deletes, or duplicates an event.
+  A retry is also refused (412) if any of the user's connections was
+  disconnected or reconnected since the run (#116), so it never books into
+  another account; the day is proposed again instead.
 - **Evidence:** a planner experiment on the live run's input. With the three
   booked blocks added to `busy`, re-planning gave the first issue a second
   block at 14:30 and left the other two unscheduled.
@@ -508,10 +578,12 @@ The operation follows the same propose-then-confirm approach as focus-day:
 1. A proposal validates the reports against the saved approved plan and
    returns the actions without modifying providers or stored state.
 2. The caller reviews the proposed actions.
-3. A confirmation sends the same reports with `confirm: true` and the
-   returned `actions` unchanged.
-4. The service recomputes the actions and rejects any mismatch with
-   412 `precondition_failed` before performing writes.
+3. A confirmation sends the same reports with `confirm: true`, the
+   returned `actions` unchanged and the proposal's `approval_id` (#116).
+4. The service uses up the approval (the caller's own, from this session,
+   unexpired, same connections: [Approvals](#approvals-116)), recomputes
+   the actions and rejects any mismatch with 412 `precondition_failed`
+   before performing writes.
 
 ### Architecture and execution
 
@@ -741,6 +813,26 @@ Error mappings and response bodies:
     token would never be saved). Disconnect calls `auth_token_revoke()`,
     refreshing an expired access token first (Dropbox's last about four
     hours), without saving it.
+  - **Trello** (`connectors/trello.py`, #112): OAuth 2.0 (3LO) with PKCE
+    S256, `prompt=consent` and exactly `read:board:trello write:board:trello
+    offline_access` (the live check is in
+    [evidence/trello-oauth.md](evidence/trello-oauth.md) and the
+    [limitations below](#trello-oauth-20-limitations)). The account is read
+    from `GET /1/members/me`; the label is `@username`. Refresh tokens
+    rotate, so every refresh saves the new one under the lock above.
+    `build` returns our Trello package's `TrelloIssueProvider(access_token=,
+    list_id=)` and raises `SettingsRequired` when the user has chosen no
+    list, which fails the operation with 412 `precondition_failed` and a
+    detail on `list_id` before any provider is built. The list is chosen
+    with `GET /v1/connections/trello/lists` and `PUT
+    /v1/connections/trello/settings`: only a list in the caller's own
+    `/lists` result is accepted (anything else is 404), and the save names
+    the connection that was read, so a reconnect in between is not changed.
+    Reconnecting the same Trello account keeps the list; connecting another
+    account clears it. Changing the list keeps the saved plans. A 401 during
+    an operation becomes `ReconnectRequired` (the tracker adapter, like the
+    storage adapter above), a 403 stays `access_denied` and does not mark
+    the connection, and a 429 is a retryable `provider_error`.
   - **A token rejected during an operation:** the refresh logic above only
     sees a token the provider rejects *at refresh*. Dropbox can also reject
     one mid-call, so the connector's storage wrapper turns an `AuthError`
@@ -762,7 +854,8 @@ Error mappings and response bodies:
   plan; the interim owner checks and `approved_plans.user_id` of #111 are
   gone. Other users' plans are readable only through issue-status, under
   its visibility rule ([Issue status](#issue-status)).
-  Pending approvals are deleted on disconnect once #116 exists.
+  Pending approvals are deleted on any disconnect (#116,
+  [Approvals](#approvals-116)).
 
 ### Token encryption
 
@@ -942,7 +1035,9 @@ environment variables and one mounted secret file:
 10. Nothing is booked, written or saved without `confirm: true`, and a
     confirmed request books only a plan equal to its `approved_plan` (or,
     on replay, its `replay.plan`, which must name at least one booked
-    event unless it has no blocks) (#90).
+    event unless it has no blocks) (#90). A confirm also needs its own,
+    unused, unexpired approval, and a replay the connections of the run it
+    resumes (#116).
 11. Identity comes only from the session (#109). No request field names a
     user (`assignee` is a 422), every state key is the session's `user_id`,
     and each operation builds the caller's own providers from their own
@@ -1085,16 +1180,22 @@ Every failure response has the body described in
 HW1 code and status, `retryable`, `may_have_applied`, and the `plan` and
 `created` known so far. `status` is `partial` if any event exists, otherwise
 `failed`. "Replay" below means sending the same request with
-`"confirm": true` and `replay: {plan, created}` copied from the response.
+`"confirm": true` and `replay: {plan, created, connection_ids}` copied from
+the response (`connection_ids` is the response's top-level field).
 Rows from "Same request sent again" down describe the confirm call; a
 failure of a read step during the proposal has the same body.
 
 | Case | HTTP, status | What exists afterwards | What the caller should do | Test |
 | --- | --- | --- | --- | --- |
 | Invalid input (bad zone, window, busy interval, a field the request does not have such as `assignee`, or replay plan) | 422 `invalid_input`, `failed`, step `validate` (F3) | Nothing: rejected before any provider call | Fix the field named in `error.details` | `test_invalid_input_is_rejected_before_any_call`, `test_invalid_replay_is_rejected_before_any_call` |
-| `confirm: true` without `approved_plan`, `replay` without `confirm: true`, `approved_plan` without `confirm: true` or together with `replay`, or a `confirm` that is not a JSON boolean | 422 `invalid_input`, `failed`, step `validate`, detail on `approved_plan` or `confirm` (#90) | Nothing | Send the proposal's plan as `approved_plan` with `confirm: true` | `test_confirm_without_approved_plan_is_rejected`, `test_replay_without_confirm_is_rejected`, `test_invalid_approval_fields_are_rejected` |
+| `confirm: true` without `approved_plan` or `approval_id`, `replay` without `confirm: true`, `approved_plan` or `approval_id` without `confirm: true` or together with `replay`, or a `confirm` that is not a JSON boolean | 422 `invalid_input`, `failed`, step `validate`, detail on `approved_plan`, `approval_id` or `confirm` (#90, #116) | Nothing | Send the proposal's plan as `approved_plan` and its `approval_id` with `confirm: true` | `test_confirm_without_approved_plan_is_rejected`, `test_replay_without_confirm_is_rejected`, `test_invalid_approval_fields_are_rejected`, `test_a_confirm_needs_its_approval_id` |
+| A confirm whose `approval_id` is another user's, random, used, cancelled (sign-out, sign-out everywhere, any disconnect) (#116) | 404 `not_found`, `failed`, step `validate`: `This approval does not exist or was cancelled`, the same body for every one of those | Nothing: no provider is called | Propose again | `test_another_users_approval_is_a_404_identical_to_a_random_one`, `test_control_confirming_twice_with_the_same_approval_is_a_404`, `test_signing_out_cancels_that_sessions_approvals`, `test_signing_out_of_one_session_leaves_the_others_and_logout_all_cancels_all`, `test_disconnecting_any_provider_cancels_the_approvals` |
+| A confirm after the approval's 30 minutes (#116) | 412 `precondition_failed`, step `validate`: `This approval expired; propose again` | Nothing | Propose again | `test_an_expired_approval_is_a_412_and_books_nothing` |
+| A confirm after a provider was reconnected since the proposal, or a replay after a provider was disconnected or reconnected since the run (#116) | 412 `precondition_failed`, step `validate`: `Your connections changed since you reviewed this plan` (replay: `Your connections changed since this run; propose the day again`) | Nothing: no provider is called | Propose the day again | `test_reconnecting_changes_the_connections_and_is_a_412`, `test_a_replay_after_disconnecting_and_reconnecting_dropbox_is_a_412` |
+| A confirm that differs from its proposal (an edited `approved_plan`, `day` or other field) (#116) | 412 `precondition_failed`, step `validate`: `The request changed since you reviewed this plan` | Nothing; the approval is kept | Confirm the proposal as it was, or propose again | `test_an_edited_approved_plan_is_rejected`, `test_a_confirm_that_differs_from_the_proposal_is_a_412_and_keeps_the_approval` |
+| The approval cannot be saved (proposal) or checked (confirm) because the state store fails (#116) | 500 `internal_error`, retryable, step `plan` (focus-day proposal) or `validate` | Nothing | Send the request again | `test_a_proposal_that_cannot_save_its_approval_fails_retryably`, `test_a_confirm_that_cannot_check_its_approval_changes_nothing` |
 | Proposal (no `confirm`) | 200, `proposed` | Nothing: no event, doc or saved plan | Show the plan; confirm it to book | `test_a_request_without_confirm_is_a_proposal`, `test_a_proposal_books_writes_and_saves_nothing` |
-| The plan changed between proposal and confirm (an issue added or closed on the tracker, or the caller edited `approved_plan`) | 412 `precondition_failed`, `failed`, step `plan`, not retryable (#90) | Nothing: checked before the first write. The body's `plan` is the new plan | Show the new plan, and confirm that one if the owner approves it | `test_an_edited_approved_plan_is_rejected`, `test_an_issue_added_after_the_proposal_is_rejected`, `test_the_plan_in_a_412_can_be_reviewed_and_confirmed` |
+| The plan changed between proposal and confirm (an issue added or closed on the tracker) | 412 `precondition_failed`, `failed`, step `plan`, not retryable (#90) | Nothing: checked before the first write. The approval was used up. The body's `plan` is the new plan | Show the new plan, propose again, and confirm that proposal if the owner approves it | `test_an_issue_added_after_the_proposal_is_rejected`, `test_the_plan_in_a_412_can_be_reviewed_and_confirmed` |
 | Same request sent again without `replay` after a run that wrote its doc (for example after a timeout or a lost response), or a new proposal for that day | 412 `precondition_failed`, `failed`, step `check_doc`, not retryable (F5) | Nothing new: no tracker read, no event, the earlier doc untouched | Replay with the earlier response, or remove the earlier events and doc by hand to plan the day again | `test_same_request_again_is_rejected_before_any_event`, `test_proposing_a_booked_day_is_rejected`, `test_a_doc_written_by_anyone_stops_the_run` |
 | Same request sent again without `replay` after a run that failed before writing its doc | 200 `ok` (not caught: there is no doc to find) | A second set of events for the blocks the first run booked | Replay instead; if it was sent anyway, remove the duplicate events by hand | Known gap (F5), documented in ERRORS.md |
 | Two confirms by the same user at the same time (#109) | 409 `request_in_progress`, `failed`, step `validate`, `retryable: true` for the second | The first run's events, doc and plan only: the second never reached a provider | Wait for the first to finish, then retry (or replay it) | `test_two_simultaneous_confirms_by_A_one_succeeds_and_one_is_request_in_progress` |
@@ -1130,6 +1231,22 @@ short internal cause, never the message, issue titles or provider text.
 A rollback to an earlier release does not undo calendar events or docs a
 faulty release created; they have to be removed by hand
 ([DEPLOYMENT.md, Roll back](DEPLOYMENT.md#roll-back)).
+
+### Trello OAuth 2.0 limitations
+
+Threat-model notes for the Trello connection. None is a known exploit; each
+is a place where Trello's behaviour is new or undocumented.
+
+| Limitation | Effect | Mitigation |
+| --- | --- | --- |
+| Trello's OAuth 2.0 (3LO) is new (2026-09-15) and its documentation is inconsistent (two token URLs, no scope-to-endpoint mapping) | A documented default could be wrong | Each URL and scope is one named constant, and each was checked live on 2026-11-30 and 2026-12-01 ([evidence/trello-oauth.md](evidence/trello-oauth.md)): the token URL, bearer host and scopes held, and the second documented token URL answers 404 |
+| `state` handling is undocumented | A callback could be forgeable if Trello dropped `state` | The service requires its own random, single-use, 10-minute `state` bound to the session, and PKCE S256, whatever Trello does |
+| Revocation (`DELETE /1/tokens/{token}`) does not work for 3LO tokens: the live check got a 400 and the token kept working | A disconnected grant stays valid at Trello until the user removes it | The connection and its tokens are deleted first; a failed revoke tells the user to remove the app under Applications at `trello.com/u/<username>/account` |
+| Refresh tokens rotate and last 90 days. Live, a used one was still accepted minutes later and refused the next day with 403 `unauthorized_client`; the documentation says a reuse "can be flagged as a breach" | Two requests refreshing with the same token could get the account flagged or lose the new token | One refresh per connection at a time under the shared row lock, the rotated token saved in the same transaction; a timeout or 5xx changes nothing, so the old token is retried; a rejected one (400, 401 or 403) marks the connection `reconnect_required` and deletes the tokens |
+| Scope includes `write:board:trello` | The service may change any board the user can see, not only the chosen list | Needed: live, a card delete with only `read:board:trello` was a 403. The service writes only by deleting cards the user's own approved progress report marks done, on the chosen list; a 403 is reported as `access_denied` without marking the connection |
+| Power-Up clients may only be authorized by members of the Power-Up's workspace (Trello's client configuration page) | A user outside that workspace cannot connect | Documented in [DEPLOYMENT.md](DEPLOYMENT.md#4-trello-the-oauth-20-client); the demo uses members of the owning workspace |
+| A user chooses the list | A forged `list_id` could read another user's list | `PUT /v1/connections/trello/settings` accepts only a list in the caller's own `/lists` result (404 otherwise) and every read uses the caller's token, so Trello itself refuses a list the caller cannot see |
+| Trello error bodies are provider text | Could leak into a response or log | They are never copied: only the status code is kept, and a scanning test checks every response and log |
 
 ## Known limitations and future work
 
@@ -1169,9 +1286,8 @@ faulty release created; they have to be removed by hand
 - No caller authentication until Level 4 (F7).
 - A proposal cannot be edited before it is confirmed (#90): any change to
   `approved_plan` is a 412. Editing blocks in plain language is left to
-  the Level 3 agent. Approval proves only that the caller sent back the
-  plan it was shown; without authentication (F7) it does not prove who
-  approved it.
+  the Level 3 agent. Approval proves that the signed-in user's session was
+  shown this plan (#116), not that a person read it.
 - **Possible follow-up, Google refresh tokens (#113):** reconnecting the
   same Google account keeps the stored refresh token (Provider connections,
   Reconnect). One case is left: after `invalid_grant` the stored tokens are

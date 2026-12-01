@@ -34,12 +34,15 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from ospsd_team4_product.connections.connector import (
     AccountIdentity,
     AuthorizationFailed,
+    Board,
     ConnectionHooks,
     ConnectorSet,
+    ListChoice,
     Provider,
     ProviderTemporarilyUnavailable,
     ReconnectRequired,
     ReportsRejectedGrant,
+    SettingsRequired,
     TokenSet,
 )
 from ospsd_team4_product.fakes._failures import FailureSchedule
@@ -53,7 +56,7 @@ from ospsd_team4_product.fakes.tracker import InMemoryIssueProvider
 ACCESS_LIFETIME = timedelta(hours=1)
 
 # Each provider's least-privilege scopes (#106, decision 9).
-TRELLO_SCOPES = frozenset({"read:board:trello", "offline_access"})
+TRELLO_SCOPES = frozenset({"read:board:trello", "write:board:trello", "offline_access"})
 GOOGLE_CALENDAR_SCOPES = frozenset({"https://www.googleapis.com/auth/calendar.events"})
 DROPBOX_SCOPES = frozenset({"files.content.read", "files.content.write"})
 
@@ -374,11 +377,41 @@ class FakeConnector[R]:
             raise self._unavailable(exc) from None
 
 
+def fake_list_id(account_id: str) -> str:
+    """The one list of a fake Trello account, for choosing it in tests."""
+    return f"list-{account_id}"
+
+
 class FakeTrelloConnector(FakeConnector[InMemoryIssueProvider]):
+    """Like the real Trello connector, a provider is built only once the user
+    has chosen a list (`settings["list_id"]`). Each account has one board
+    with one list (`fake_list_id`) holding the account's in-memory tracker."""
+
     def __init__(
         self, server: FakeOAuthServer[InMemoryIssueProvider] | None = None
     ) -> None:
         super().__init__(server or trello_server(), TRELLO_SCOPES)
+
+    def build(
+        self,
+        tokens: TokenSet,
+        settings: Mapping[str, object],
+        hooks: ConnectionHooks | None = None,
+    ) -> InMemoryIssueProvider:
+        list_id = settings.get("list_id")
+        if not isinstance(list_id, str) or not list_id:
+            raise SettingsRequired("trello", "list_id", "Choose a Trello list")
+        return super().build(tokens, settings, hooks)
+
+    def boards(self, tokens: TokenSet) -> list[Board]:
+        account = self._account(tokens)
+        return [
+            Board(
+                board_id=f"board-{account.account_id}",
+                board_name=f"{account.label} board",
+                lists=[ListChoice(fake_list_id(account.account_id), "To do")],
+            )
+        ]
 
 
 class FakeGoogleCalendarConnector(FakeConnector[InMemoryCalendarService]):

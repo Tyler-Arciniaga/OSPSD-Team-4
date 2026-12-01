@@ -118,6 +118,19 @@ class ConnectionRepository(Protocol):
         connection with that `id` is."""
         ...
 
+    def update_settings(
+        self,
+        user_id: uuid.UUID,
+        provider: Provider,
+        connection_id: uuid.UUID,
+        settings: Mapping[str, object],
+        now: datetime,
+    ) -> ConnectionRecord | None:
+        """Replace the settings of the connection `connection_id` (the one
+        the caller read, so a reconnect since changes nothing) and return it,
+        or None if there is no such connection."""
+        ...
+
     def lock_for_refresh(
         self, user_id: uuid.UUID, provider: Provider
     ) -> AbstractContextManager[LockedConnection]:
@@ -133,7 +146,8 @@ class ConnectionRepository(Protocol):
         """Delete the user's connection, returning it (with its tokens, for
         revoking at the provider), or None if there was none. With
         `delete_plans`, the user's saved plans are deleted with it, atomically:
-        on a failure neither is deleted."""
+        on a failure neither is deleted. Deleting any connection also deletes
+        the user's pending approvals (#116), in the same transaction."""
         ...
 
     def create_connect_request(self, request: ConnectRequest, now: datetime) -> None:

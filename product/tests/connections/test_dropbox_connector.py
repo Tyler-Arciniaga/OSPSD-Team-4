@@ -636,7 +636,11 @@ def seed_failure(api: Api, world: FakeDropbox, method: str, tag: str) -> dict[st
     proposal = api.focus_day("alice")
     assert proposal.status_code == 200, proposal.text
     world.auth_tags[method] = tag
-    return {"confirm": True, "approved_plan": proposal.json()["plan"]}
+    return {
+        "confirm": True,
+        "approved_plan": proposal.json()["plan"],
+        "approval_id": proposal.json()["approval_id"],
+    }
 
 
 @pytest.mark.parametrize("flavor", ["team3", "team1"], indirect=True)
@@ -713,13 +717,28 @@ def test_a_marked_connection_then_fails_fast_and_reconnecting_repairs_it(
 
     assert dbx.connect("alice").status_code == 200
     assert dbx.status("alice") == "connected"
-    replay = api.focus_day(
-        "alice",
-        confirm=True,
-        replay={"plan": partial["plan"], "created": partial["created"]},
+    replay: dict[str, Any] = {
+        "plan": partial["plan"],
+        "created": partial["created"],
+        "connection_ids": partial["connection_ids"],
+    }
+    # Reconnecting is a new connection row, so the old run's replay is
+    # refused (#116); the day is proposed and confirmed again instead.
+    refused = api.focus_day("alice", confirm=True, replay=replay)
+    assert refused.status_code == 412, refused.text
+    assert refused.json()["failed_step"] == "validate"
+    assert dbx.files("alice") == {}
+    # A replay that carries the new connection is accepted.
+    current = {
+        provider: str(record.id)
+        for provider in replay["connection_ids"]
+        if (record := api.record("alice", provider)) is not None
+    }
+    resumed = api.focus_day(
+        "alice", confirm=True, replay=replay | {"connection_ids": current}
     )
-    assert replay.status_code == 200, replay.text
-    assert replay.json()["created"] == partial["created"]
+    assert resumed.status_code == 200, resumed.text
+    assert resumed.json()["created"] == partial["created"]
     assert dbx.files("alice").keys() == {DOC}
 
 
@@ -733,7 +752,10 @@ def test_a_denied_path_is_still_access_denied_and_does_not_mark_the_connection(
     world.write_denied = True
 
     response = api.focus_day(
-        "alice", confirm=True, approved_plan=proposal.json()["plan"]
+        "alice",
+        confirm=True,
+        approved_plan=proposal.json()["plan"],
+        approval_id=proposal.json()["approval_id"],
     )
 
     assert response.status_code == 403

@@ -36,7 +36,7 @@ HW2 image (accepted).
 
 | | Production (`ospsd-team4-product`) | Disposable (`ospsd-team4-product-disposable`) |
 | --- | --- | --- |
-| Connectors | The fake connectors (`*_CONNECTOR`) until the real ones land (#112, #113, #114); each user connects their own accounts | The fake connectors |
+| Connectors | The real Trello (#112) and Google Calendar (#113) connectors, and the fake Dropbox connector until `DROPBOX_CONNECTOR` is switched to the real one (#114); each user connects their own accounts | The fake connectors |
 | Credentials | The linked environment group | None; not linked to the group |
 | Smoke check | Ready on the commit; signed-out `POST /v1/focus-day`, `GET /v1/connections` and `GET /v1/me` get 401 `unauthenticated` | The same |
 | Created by | Always | `disposable` ticked on the apply workflow |
@@ -57,7 +57,7 @@ the deployed service and run one focus day by hand.
 | `TOKEN_ENCRYPTION_KEYS` (#111) | Secret | Production: product Render environment group, by hand (product README, "Configuration", for how to generate one). Disposable: a throwaway key in `product/infra/main.tf` |
 | `GOOGLE_CALENDAR_CLIENT_ID`, `GOOGLE_CALENDAR_CLIENT_SECRET` (#113) | Secret | Product Render environment group, by hand, from the Web application OAuth client of [step 2](#2-google-calendar-oauth-client) (not the one Clerk uses). Not needed on the disposable service |
 | `DROPBOX_APP_KEY`, `DROPBOX_APP_SECRET` (#114) | Secret | Product Render environment group, by hand. The Dropbox OAuth app's identity ([step 3](#3-dropbox-the-oauth-app)), not one user's |
-| `TRELLO_API_KEY` | Secret | Product Render environment group, by hand; for the real connector (#112) |
+| `TRELLO_CLIENT_ID`, `TRELLO_CLIENT_SECRET` (#112) | Secret | Product Render environment group, by hand. The Trello OAuth 2.0 client's identity ([step 4](#4-trello-the-oauth-20-client)), not one user's. `TRELLO_API_KEY` is no longer used: delete it from the group |
 | `TRELLO_TOKEN`, `TRELLO_LIST_ID`, `DROPBOX_REFRESH_TOKEN`, `CALENDAR_TOKEN_FILE`, `*_PROVIDER` | Removed (#111) | Nowhere: the service refuses to start if any is set |
 | `STATE_DB_URL` (production) | Secret | Product Render environment group, by hand: the state database's Internal Database URL ([State database](#state-database)) |
 | `STATE_DB_URL` (disposable) | Configuration | `product/infra/main.tf`: `memory://`, the in-memory store |
@@ -160,21 +160,55 @@ removed variables (including `DROPBOX_REFRESH_TOKEN`) again after the
 connectors are loaded, so a `.env` that sets one stops the service rather
 than being used. Do not copy a `.env` into a deployment.
 
-### 4. Trello
+### 4. Trello (the OAuth 2.0 client)
 
-- [ ] Create a separate Trello list for the product (owner decision): the
-      service plans every issue in it. The HW2 test account's key and a
-      30-day token can be reused (`docs/DEPLOYMENT.md`, prerequisites).
+Each user connects their own Trello account and chooses their own list, so
+this is the OAuth client they connect through, not one account's key.
+Nothing here is confirmed live yet: see
+[evidence/trello-oauth.md](evidence/trello-oauth.md).
+
+- [ ] Sign in to Trello with the account that owns the workspace. In the
+      [apps admin](https://trello.com/apps/admin) (Power-Ups are now called
+      apps), create an app (any name, for example FocusDay) in that
+      workspace. You must be an admin of the app. Trello's client configuration page says
+      Power-Up OAuth 2.0 clients are limited to members of the Power-Up's
+      workspace: demo users must be members of it.
+- [ ] Open the app's **OAuth 2.0** tab and set **Client security type** to
+      **Confidential** (the default, Public, has no secret).
+- [ ] **Callback URL**: add `<PUBLIC_BASE_URL>/v1/connections/trello/callback`
+      exactly, for example
+      `https://ospsd-team4-product.onrender.com/v1/connections/trello/callback`.
+      For local runs also add
+      `http://127.0.0.1:8000/v1/connections/trello/callback`: Trello
+      accepts it (live check (d)), so no tunnel is needed.
+- [ ] **Scopes**: tick only **Read boards** (`read:board:trello`) and
+      **Write boards** (`write:board:trello`, for deleting completed cards),
+      then **Save**. `offline_access` is not in the table: the service requests
+      it in the authorize URL. `read:member:trello` is not needed (live
+      check (f)).
+- [ ] Put the **client ID** and **client secret** in the environment group
+      as `TRELLO_CLIENT_ID` and `TRELLO_CLIENT_SECRET` (step 5). Remove
+      `TRELLO_API_KEY`, `TRELLO_TOKEN` and `TRELLO_LIST_ID` from it: startup
+      refuses the last two.
+- [ ] Set `TRELLO_CONNECTOR=ospsd_team4_product.connectors.trello:TrelloConnector`
+      (already in `product/infra/main.tf`).
+
+No shared list is configured. After connecting, each user lists their boards
+(`GET /v1/connections/trello/lists`) and picks the list to plan from
+(`PUT /v1/connections/trello/settings`); until they do, focus-day,
+issue-status and progress answer 412 `precondition_failed` on `list_id`.
 
 ### 5. Render environment group
 
 - [ ] **Dashboard, Environment Groups, New**: `ospsd-team4-product-secrets`.
 - [ ] Add `TOKEN_ENCRYPTION_KEYS` (product README, "Configuration", for how
-      to generate one) and the app credentials `TRELLO_API_KEY`,
+      to generate one) and the app credentials `TRELLO_CLIENT_ID` and
+      `TRELLO_CLIENT_SECRET` (the Trello OAuth client, step 4),
       `DROPBOX_APP_KEY` and `DROPBOX_APP_SECRET` (the Dropbox OAuth app,
       step 3). Never add `TRELLO_TOKEN`, `TRELLO_LIST_ID`,
       `DROPBOX_REFRESH_TOKEN` or `CALENDAR_TOKEN_FILE`: since #111 the
-      service refuses to start with any of them set.
+      service refuses to start with any of them set. `TRELLO_API_KEY` is no
+      longer used (#112).
 - [ ] Add `GOOGLE_CALENDAR_CLIENT_ID` and `GOOGLE_CALENDAR_CLIENT_SECRET`
       from the Web application OAuth client of
       [step 2](#2-google-calendar-oauth-client).

@@ -85,7 +85,7 @@ below, and calls no provider and no other user's account:
 | ------ | ---- |
 | `not_connected` | The user never connected it, or disconnected it |
 | `expired` | The access token expired and the provider gave no refresh token |
-| `revoked` | The provider refused the refresh token (`invalid_grant`, or a 401 on refresh). The connection is marked `reconnect_required`, its tokens are deleted, and a security event is logged (provider and user ID, never a token). Also: the stored tokens no longer decrypt (their key was lost or removed from `TOKEN_ENCRYPTION_KEYS`); the row is left as it is and `connection_undecryptable` is logged |
+| `revoked` | The provider refused the refresh token (`invalid_grant`, or a 401 on refresh; for Trello also a 403 `unauthorized_client`, its answer to a used refresh token). The connection is marked `reconnect_required`, its tokens are deleted, and a security event is logged (provider and user ID, never a token). Also: the stored tokens no longer decrypt (their key was lost or removed from `TOKEN_ENCRYPTION_KEYS`); the row is left as it is and `connection_undecryptable` is logged |
 
 A provider can also reject a token **during** an operation, after the
 connection checked out. Dropbox is the first: an auth error from Dropbox
@@ -100,6 +100,14 @@ first step. Events already booked stay in `created`, and the run is
 `partial` as for any later step; after reconnecting, replay it. Any other
 Dropbox permission error keeps today's `access_denied` mapping and does not
 mark the connection.
+
+Trello (#112) works the same way for the tracker: a 401 from Trello during
+`list_issues` or `find_issue` (cards read), or during `delete_issues`, fails
+that step with the 409 body above (`details.provider: trello`, `reason:
+revoked`), marks the connection and deletes its tokens. A 403 is
+`access_denied` and does not mark the connection, and a 429 or 5xx is a
+retryable `provider_error`; no Trello response text is ever returned or
+logged, only the status code (as `cause`, in logs).
 
 The fix is `POST /v1/connections/{provider}` and retrying. If refreshing
 failed transiently (an outage, a timeout, or another request for the same
@@ -136,6 +144,37 @@ session sent with the callback is ignored.
 `revoked_at_provider: false` and a `revoke_url` where the user can remove
 access by hand: the connection was already deleted, so no usable token
 remains.
+
+### Trello list errors
+
+`GET /v1/connections/trello/lists` and `PUT /v1/connections/trello/settings`
+return the plain error shape `{"error": {"code", "message", "details"?,
+"retryable"?}}`:
+
+| Status | Code | When |
+| ------ | ---- | ---- |
+| 401 | `unauthenticated` | no session |
+| 409 | `reconnect_required` | no Trello connection (`details.reason: not_connected`), or Trello rejected the token (401; the connection is marked, as above) |
+| 403 | `access_denied` | Trello answered 403; the connection is not marked |
+| 502 | `provider_error`, `retryable: true` | Trello answered 429 or 5xx, timed out, or the refresh failed transiently; the connection and settings are unchanged |
+| 404 | `not_found` | `PUT`: `list_id` is not in the caller's own `/lists` result (another user's list and a list that does not exist look the same) |
+| 422 | `invalid_input` | `PUT`: the body is not exactly `{"list_id": "<1 to 64 characters>"}` |
+
+### `precondition_failed` for a missing list
+
+Focus-day (`validate`), progress (`validate`) and issue-status
+(`find_issue`) need the Trello connection's `list_id`. If the user has not
+chosen one, the step fails with 412 before any provider is built or called
+(so no calendar, storage or Trello call is made):
+
+```json
+{"code": "precondition_failed", "message": "Choose a Trello list",
+ "details": [{"field": "list_id", "message": "Choose a Trello list"}],
+ "step": "validate", "retryable": false, "may_have_applied": false}
+```
+
+The fix is `PUT /v1/connections/trello/settings`. Reconnecting the same
+Trello account keeps the list; connecting a different account clears it.
 
 ## Sign-in errors
 
@@ -224,21 +263,62 @@ callers), so they pass through unchanged.
 
 1. **Propose:** the request without `confirm` (or with `"confirm": false`).
    Only `validate`, `check_doc`, `list_issues` and `plan` run. Success is
-   200 with `status`, `steps`, `plan` and `issues_truncated` only
-   (`status: proposed`); `create_events`, `write_standup_doc` and
+   200 with `status`, `steps`, `plan`, `approval_id` and `issues_truncated`
+   only (`status: proposed`); `create_events`, `write_standup_doc` and
    `save_plan` are `skipped`.
    Nothing is booked, written or saved, so a proposal that fails has
-   `may_have_applied: false` and can simply be sent again.
-2. **Confirm:** the same request plus `"confirm": true` and
-   `"approved_plan"`, the proposal's `plan` copied unchanged. The reads run
-   again, and the `plan` step books nothing unless the recomputed plan
-   equals `approved_plan` ([`plan`](#plan-approval-check)). Success is 200
-   with `status: ok`.
+   `may_have_applied: false` and can simply be sent again. A proposal does
+   save a pending approval (below), which is why it returns `approval_id`.
+2. **Confirm:** the same request plus `"confirm": true`, `"approval_id"`
+   (the proposal's) and `"approved_plan"`, the proposal's `plan` copied
+   unchanged. The approval is checked and used up first
+   ([`validate`](#approvals)). The reads then run again, and the `plan` step
+   books nothing unless the recomputed plan equals `approved_plan`
+   ([`plan`](#plan-approval-check)). Success is 200 with `status: ok`.
 
 So a 200 body's `status` is `proposed` or `ok`, and an error body's is
 `partial` or `failed`. A request that does not mean to book is never
-treated as a booking, and the reverse: `approved_plan` or `replay` without
-`confirm: true` is rejected in `validate` (below).
+treated as a booking, and the reverse: `approved_plan`, `approval_id` or
+`replay` without `confirm: true` is rejected in `validate` (below).
+
+**Breaking change (#116):** a confirm without `approval_id` is now a 422.
+Send the `approval_id` of the proposal with every confirm of focus-day and
+progress; a replay needs `replay.connection_ids` (below) and no approval.
+
+### Approvals
+
+A proposal's `approval_id` belongs to the user and the session that
+proposed it. It is used once, and it expires 30 minutes after the proposal.
+Confirming checks, in this order and before any provider is called
+(`src/ospsd_team4_product/approvals.py`):
+
+| Case                                                                                       | Code                  | HTTP | Message                                                      |
+| ------------------------------------------------------------------------------------------ | --------------------- | ---- | ------------------------------------------------------------ |
+| no approval with this id for the signed-in user (a random id, another user's, one already used, one of a session that signed out, or one cancelled by a disconnect) | `not_found`           | 404  | `This approval does not exist or was cancelled`              |
+| the approval is older than 30 minutes                                                      | `precondition_failed` | 412  | `This approval expired; propose again`                       |
+| the request or `approved_plan` is not what was proposed                                    | `precondition_failed` | 412  | `The request changed since you reviewed this plan`           |
+| a connection was reconnected (a new connection row) since the proposal                     | `precondition_failed` | 412  | `Your connections changed since you reviewed this plan`      |
+
+All four fail the `validate` step, are not retryable, and book nothing.
+`not_found` has no `details` and is identical for another user's id, a used
+id and a random one, so an id reveals nothing about other users. An edited
+request leaves the approval in place (confirm the proposal as it was);
+every other case ends it. Nothing is called on a provider.
+
+What cancels approvals:
+
+- `POST /auth/logout` cancels that session's approvals, and
+  `POST /auth/logout-all` all of the user's.
+- `DELETE /v1/connections/{provider}` cancels all of the user's approvals,
+  whichever provider it is.
+- Reconnecting a provider does not cancel them, but gives the connection a
+  new id, so confirming an older proposal is the 412 "connections changed".
+- A store failure while saving a proposal's approval is 500 `internal_error`
+  (retryable) on step `plan` (focus-day) or `validate` (progress); while
+  checking one, on `validate`. Nothing was booked.
+
+A confirm uses its approval up even if a later step fails (a calendar
+outage, say), so after a failure that is not a replay, propose again.
 
 ## Error body of `POST /v1/focus-day`
 
@@ -254,6 +334,7 @@ their HW1 meaning, and the product adds `error.step`, `error.retryable` and
 | `plan`        | The plan, or `null` if planning did not finish                          |
 | `created`     | Issue ID to event ID, for every event known to exist                    |
 | `doc`         | Always `null` on failure                                                |
+| `connection_ids` | The connection row id of each provider the run used (`trello`, `google_calendar`, `dropbox`), or `null` if the failure came before any provider was built (the approval and replay checks, a connection to reconnect). A replay sends them back as `replay.connection_ids` |
 | `issues_truncated` | `true` if `list_issues` returned 100 issues (older ones may be missing), `false` if fewer, `null` if `list_issues` did not run (F6) |
 | `failed_step` | The step that failed (same as `error.step`)                             |
 | `error`       | The fields above                                                        |
@@ -294,8 +375,15 @@ Rules:
   some issues unscheduled (`no_free_slot`) is not an error: it is 200 with
   `status: ok`.
 - To retry a confirmed run, send the same request with `"confirm": true`
-  and `replay: {"plan": ..., "created": ...}` copied from the failure body
-  (no `approved_plan`: the replayed plan is the approved one). On replay
+  and `replay: {"plan": ..., "created": ..., "connection_ids": ...}` copied
+  from the failure body (`connection_ids` is the body's top-level field; no
+  `approved_plan` or `approval_id`: the replayed plan is the approved one).
+  A replay runs only with the connections of the run it resumes: if
+  `replay.connection_ids` differs from the user's current connections (any
+  provider disconnected, or disconnected and connected again, even to the
+  same account), it is 412 `precondition_failed` on `validate`, `Your
+  connections changed since this run; propose the day again`, and nothing is
+  called. Propose and confirm the day again instead. On replay
   `check_doc`, `list_issues` and `plan` are `skipped`, existing events are
   kept, and only missing ones are created. A replay whose plan has blocks
   must name at least one event in `created`: replay skips the approval
@@ -368,6 +456,7 @@ Planner and path rules (`PlanInputError(field, message)`):
 | `replay.plan.blocks[i].issue_id`             | the same issue appears in two blocks            |
 | `replay.created`                             | names an issue with no block in `replay.plan`   |
 | `replay.created`                             | empty while `replay.plan` has blocks (nothing was booked: confirm again) |
+| `replay.connection_ids`                      | missing, or names a provider other than `trello`, `google_calendar` or `dropbox` |
 
 Approval rules (#90, [Propose and confirm](#propose-and-confirm)):
 
@@ -379,6 +468,8 @@ Approval rules (#90, [Propose and confirm](#propose-and-confirm)):
 | `approved_plan` | sent without `confirm: true`; the request would otherwise be a proposal that books nothing |
 | `approved_plan` | sent together with `replay`; `replay.plan` is the approved plan      |
 | `approved_plan.*` | not a plan (`blocks` and `unscheduled`, as in a response)          |
+| `approval_id`   | missing when `confirm` is true (and there is no `replay`), after `approved_plan` is present (#116) |
+| `approval_id`   | sent without `confirm: true`, or together with `replay`; not a UUID  |
 
 There is no "another user's day" check: a request names no user, so it can
 only read and write the signed-in user's own plan and doc (#109).
@@ -426,10 +517,12 @@ difference fails the step before the first write:
 
 Message: `The plan changed since you reviewed it`. `status` is `failed`,
 `created` is `{}`, and `plan` is the **recomputed** plan, which the caller
-shows the owner and, if approved, sends as the next `approved_plan`. Typical
-causes: an issue was added to or closed on the tracker after the proposal,
-or the caller edited a block (editing before approval is not supported
-yet). The comparison is on the exact strings, so `approved_plan` must be
+shows the owner. Its approval was used up, so the caller proposes again
+(getting a new `approval_id`) and, if the owner approves, confirms that
+proposal. Typical cause: an issue was added to or closed on the tracker
+after the proposal. A caller that edits a block of `approved_plan` is
+refused earlier, by the [approval check](#approvals) (412 on `validate`),
+because the request is no longer the proposed one. The comparison is on the exact strings, so `approved_plan` must be
 sent back as received: the same instant written differently (`Z` instead
 of `-05:00`) is a difference. The log line's `cause` is `plan_changed`.
 Replaying this body is rejected (`created` is empty), since that would book
@@ -632,10 +725,19 @@ and compares them with the approved actions before performing any writes.
 | Duplicate issue ID | `invalid_input` | 422 |
 | Remaining percentage outside 0–99 or not an integer | `invalid_input` | 422 |
 | Issue not in the approved plan | `invalid_input` | 422 |
-| Confirmation without actions | `invalid_input` | 422 |
+| Confirmation without actions, or without `approval_id` (#116) | `invalid_input` | 422 |
+| `approval_id` sent without `confirm: true` | `invalid_input` | 422 |
+| The approval is missing, belongs to someone else, was used, or was cancelled by a sign-out or a disconnect | `not_found` | 404 |
+| The approval expired, the request or `actions` changed, or a connection was reconnected | `precondition_failed` | 412 |
 | No approved plan for the signed-in user and day | `not_found` | 404 |
 | Confirmed actions differ from recomputed actions | `precondition_failed` | 412 |
 | A needed connection (Trello, Google Calendar) is missing, expired or revoked | `reconnect_required` ([above](#reconnect_required)) | 409 |
+
+A progress proposal returns `approval_id` next to its `actions`, and a
+confirm sends it back; the approval rules are the focus-day ones
+([Approvals](#approvals)), checked in `validate` before any provider call. A
+confirm uses its approval up, so retrying after a failed confirm means
+proposing again; the log makes the repeat safe.
 
 Validation failures listed above do not modify external providers or stored
 progress. These failures are not retryable without correcting the request
