@@ -168,21 +168,23 @@ Nothing here is confirmed live yet: see
 [evidence/trello-oauth.md](evidence/trello-oauth.md).
 
 - [ ] Sign in to Trello with the account that owns the workspace. In the
-      [Power-Up admin](https://trello.com/power-ups/admin), create a Power-Up
-      (any name, for example FocusDay) in that workspace. You must be an
-      admin of the Power-Up. Trello's client configuration page says
+      [apps admin](https://trello.com/apps/admin) (Power-Ups are now called
+      apps), create an app (any name, for example FocusDay) in that
+      workspace. You must be an admin of the app. Trello's client configuration page says
       Power-Up OAuth 2.0 clients are limited to members of the Power-Up's
       workspace: demo users must be members of it.
-- [ ] Open the Power-Up's **OAuth 2.0** tab and create the client
-      (confidential, authorization code with PKCE).
+- [ ] Open the app's **OAuth 2.0** tab and set **Client security type** to
+      **Confidential** (the default, Public, has no secret).
 - [ ] **Callback URL**: add `<PUBLIC_BASE_URL>/v1/connections/trello/callback`
       exactly, for example
       `https://ospsd-team4-product.onrender.com/v1/connections/trello/callback`.
-      Trello documents no localhost callback; for local runs use a public
-      HTTPS URL (a tunnel) as `PUBLIC_BASE_URL`.
-- [ ] **Scopes**: only `read:board:trello` and `offline_access`. (Add
-      `read:member:trello` only if the live check says `members/me` needs
-      it.)
+      For local runs also add
+      `http://127.0.0.1:8000/v1/connections/trello/callback`: Trello
+      accepts it (live check (d)), so no tunnel is needed.
+- [ ] **Scopes**: tick only **Read boards** (`read:board:trello`), then
+      **Save**. `offline_access` is not in the table: the service requests
+      it in the authorize URL. `read:member:trello` is not needed (live
+      check (f)).
 - [ ] Put the **client ID** and **client secret** in the environment group
       as `TRELLO_CLIENT_ID` and `TRELLO_CLIENT_SECRET` (step 5). Remove
       `TRELLO_API_KEY`, `TRELLO_TOKEN` and `TRELLO_LIST_ID` from it: startup

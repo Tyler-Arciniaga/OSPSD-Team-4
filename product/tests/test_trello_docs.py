@@ -13,13 +13,15 @@ def test_k1_the_evidence_file_answers_every_spike_question_with_the_date() -> No
     text = (DOCS / "evidence" / "trello-oauth.md").read_text(encoding="utf-8")
 
     assert "Date checked (documentation): 2026-11-30" in text
+    assert "Date checked (live): 2026-11-30 to 2026-12-01" in text
     for letter in "abcdefgh":
         row = re.search(rf"^\| \({letter}\) \|.*$", text, re.MULTILINE)
         assert row is not None, letter
-        # question | documentation | default | live check: all filled in
+        # question | documentation | default | live check: all filled in,
+        # and the live check answered
         cells = [cell.strip() for cell in row.group(0).strip("|").split("|")]
         assert len(cells) == 5 and all(cells), letter
-        assert cells[-1].startswith("pending"), letter
+        assert not cells[-1].startswith("pending"), letter
     assert "developer.atlassian.com/cloud/trello" in text
 
 
@@ -47,5 +49,5 @@ def test_k2_the_threat_model_records_the_trello_limitations() -> None:
     text = (DOCS / "DESIGN.md").read_text(encoding="utf-8")
     section = text.split("### Trello OAuth 2.0 limitations", 1)[1].split("\n## ", 1)[0]
 
-    for needle in ("`state`", "Revocation", "single use", "Power-Up", "new"):
+    for needle in ("`state`", "Revocation", "rotate", "Power-Up", "new"):
         assert needle in section
