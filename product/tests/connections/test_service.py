@@ -365,7 +365,7 @@ def test_mark_reconnect_required_drops_the_tokens_and_logs_no_token(
     with pytest.raises(ReconnectRequired) as raised:
         world.service.providers_for(ALICE, {"dropbox"})
     assert raised.value.reason == "revoked"
-    assert "security event: dropbox rejected the access token" in caplog.text
+    assert "security event: dropbox grant rejected during a call" in caplog.text
     assert access not in caplog.text
 
 

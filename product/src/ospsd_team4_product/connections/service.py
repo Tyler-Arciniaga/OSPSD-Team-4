@@ -104,12 +104,6 @@ class ConnectionService(Protocol):
         another `id`."""
         ...
 
-    def mark_reconnect_required(self, user_id: uuid.UUID, provider: Provider) -> None:
-        """Set the connection to `reconnect_required` and drop its tokens,
-        because the provider rejected them during an operation (#114). A
-        connection removed meanwhile is not recreated."""
-        ...
-
     def record(self, user_id: uuid.UUID, provider: Provider) -> ConnectionRecord | None:
         """The stored connection, for `GET /v1/connections` (never its tokens
         in a response), or None."""
@@ -206,16 +200,6 @@ class RepositoryConnectionService:
 
     def record(self, user_id: uuid.UUID, provider: Provider) -> ConnectionRecord | None:
         return self._repository.get(user_id, provider)
-
-    def mark_reconnect_required(self, user_id: uuid.UUID, provider: Provider) -> None:
-        self._repository.mark_reconnect_required(user_id, provider, self._now())
-        # Security event: never log tokens, only who and which provider.
-        logger.warning(
-            "security event: %s rejected the access token during an operation;"
-            " user %s must reconnect",
-            provider,
-            user_id,
-        )
 
     def status(self, user_id: uuid.UUID) -> dict[Provider, ConnectionStatus]:
         return {

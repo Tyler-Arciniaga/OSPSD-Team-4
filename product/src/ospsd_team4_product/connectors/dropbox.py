@@ -52,6 +52,7 @@ from ospsd_team4_product.connections.connector import (
     REFRESH_TIMEOUT,
     AccountIdentity,
     AuthorizationFailed,
+    ConnectionHooks,
     Provider,
     ProviderTemporarilyUnavailable,
     ReconnectReason,
@@ -294,8 +295,14 @@ class DropboxConnector:
         return self._revoke_access_token(access, expires_at)
 
     def build(
-        self, tokens: TokenSet, settings: Mapping[str, object]
+        self,
+        tokens: TokenSet,
+        settings: Mapping[str, object],
+        hooks: ConnectionHooks | None = None,
     ) -> DocumentStorage:
+        # `hooks` is ignored: the SDK client cannot refresh on its own, and a
+        # rejected token reaches StorageAdapter as ReconnectRequired, which
+        # marks the connection through its `on_reconnect_required` callback.
         dbx = self._dbx(tokens.access_token, tokens.access_expires_at)
         return _ReconnectOnAuthError(self._wrap(dbx))
 
