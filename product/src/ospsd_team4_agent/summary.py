@@ -61,7 +61,9 @@ def summarize_call(
         blocks = _dicts(plan.get("blocks")) if isinstance(plan, dict) else []
         ids = _ids([block.get("issue_id") for block in blocks])
         count = f"{len(blocks)} block{'' if len(blocks) == 1 else 's'}"
-        return f"Previewed focus day for {day}: {count}" + (
+        busy = args.get("busy") if isinstance(args, dict) else None
+        avoided = f", avoiding {len(busy)} busy time(s)" if busy else ""
+        return f"Previewed focus day for {day}: {count}{avoided}" + (
             f" ({ids})." if blocks else "."
         )
     if name == "propose_progress":
