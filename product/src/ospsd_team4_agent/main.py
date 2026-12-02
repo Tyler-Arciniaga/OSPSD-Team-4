@@ -183,7 +183,10 @@ async def confirm_review(
             or saved.approval_id != approval_id
         ):
             raise HTTPException(404, "No pending approval for this session.")
-        expected = saved.model_dump(mode="json", exclude={"approval_id"})
+        expected = saved.model_dump(
+            mode="json",
+            exclude={"approval_id", "doc_preview"},
+        )
         if "plan" in expected:
             expected["approved_plan"] = expected.pop("plan")
         if expected != body.model_dump(mode="json"):

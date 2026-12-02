@@ -78,11 +78,18 @@ def request_hash(
     return hashlib.sha256(canonical.encode()).digest()
 
 
-def _focus_day_hash(request: FocusDayRequest, plan: PlanModel) -> bytes:
+def _focus_day_hash(
+    request: FocusDayRequest,
+    plan: PlanModel,
+    doc_preview: str,
+) -> bytes:
     return request_hash(
         "focus_day",
         request.model_dump(mode="json", exclude=_FOCUS_DAY_EXCLUDED),
-        plan.model_dump(mode="json"),
+        {
+            "plan": plan.model_dump(mode="json"),
+            "doc_preview": doc_preview,
+        },
     )
 
 
@@ -119,10 +126,18 @@ class Approvals:
 
     # Propose
 
-    def record_focus_day(self, request: FocusDayRequest, plan: PlanModel) -> str:
-        """Save the approval for a focus-day proposal; raises StepError on
-        the `plan` step if the store fails."""
-        return self._record("focus_day", _focus_day_hash(request, plan), "plan")
+    def record_focus_day(
+        self,
+        request: FocusDayRequest,
+        plan: PlanModel,
+        doc_preview: str,
+    ) -> str:
+        """Save the approval for the exact plan and standup document."""
+        return self._record(
+            "focus_day",
+            _focus_day_hash(request, plan, doc_preview),
+            "plan",
+        )
 
     def record_progress(
         self, request: ProgressRequest, actions: list[ProgressAction]
@@ -150,14 +165,17 @@ class Approvals:
 
     # Confirm
 
-    def take_focus_day(self, request: FocusDayRequest) -> None:
-        """Use the confirm's approval; raises StepError (`validate`) unless it
-        is valid. The request must carry `approval_id` and `approved_plan`."""
+    def take_focus_day(
+        self,
+        request: FocusDayRequest,
+        doc_preview: str,
+    ) -> None:
+        """Verify and consume approval for the exact plan and document."""
         assert request.approval_id is not None and request.approved_plan is not None
         self._take(
             "focus_day",
             request.approval_id,
-            _focus_day_hash(request, request.approved_plan),
+            _focus_day_hash(request, request.approved_plan, doc_preview),
         )
 
     def take_progress(self, request: ProgressRequest) -> None:

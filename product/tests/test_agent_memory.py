@@ -118,6 +118,7 @@ def test_every_tool_result_carries_source_and_trust() -> None:
         proposed: dict[str, Any] = {"status": "proposed", "approval_id": approval}
         if request.url.path == "/v1/focus-day":
             proposed["plan"] = plan
+            proposed["doc_preview"] = "# Standup: Test User, 2026-12-01\n"
         else:
             proposed["actions"] = []
         return httpx.Response(200, json=proposed)

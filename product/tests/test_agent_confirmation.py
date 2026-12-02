@@ -43,6 +43,7 @@ def test_confirm_forwards_exact_proposal_once(
                             "proposal": {
                                 "day": body["day"],
                                 "plan": body["approved_plan"],
+                                "doc_preview": "# Standup: Test User, 2026-12-01\n",
                                 "approval_id": approval_id,
                             },
                         },

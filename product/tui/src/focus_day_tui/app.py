@@ -243,6 +243,7 @@ class FocusDayScreen(Screen[None]):
             yield Static("", id="steps")
             yield Static("", id="messages")
             yield Static("", id="doc")
+            yield Static("", id="doc-preview", markup=False)
         yield Footer()
 
     def _field(
@@ -282,7 +283,7 @@ class FocusDayScreen(Screen[None]):
         self.requested = False
         self.result_items = []
         self.result_day = None
-        for selector in ("#steps", "#unscheduled", "#doc"):
+        for selector in ("#steps", "#unscheduled", "#doc", "#doc-preview"):
             self.query_one(selector, Static).update("")
         self.query_one(ReconnectBanner).hide()
         self.show_planning_as()
@@ -345,6 +346,7 @@ class FocusDayScreen(Screen[None]):
         self.proposal = None
         self.result_items = []
         self.query_one("#unscheduled", Static).update("")
+        self.query_one("#doc-preview", Static).update("")
         self.show_messages([PROPOSAL_DROPPED])
         self.refresh_bindings()
 
@@ -444,6 +446,8 @@ class FocusDayScreen(Screen[None]):
         self, body: dict[str, Any], *, waiting: str, values: FormValues | None
     ) -> None:
         self.requested = True
+        self.proposal = None
+        self.query_one("#doc-preview", Static).update("")
         self.query_one(ReconnectBanner).hide()
         self.show_waiting(waiting)
         try:
@@ -530,6 +534,11 @@ class FocusDayScreen(Screen[None]):
         self.query_one("#doc", Static).update(
             f"Standup doc: [b]{escape(result.doc_path)}[/b]  (press c to copy)"
             if result.doc_path
+            else ""
+        )
+        self.query_one("#doc-preview", Static).update(
+            "Standup document preview:\n\n" + result.doc_preview
+            if result.status == "proposed" and result.doc_preview is not None
             else ""
         )
 
@@ -636,6 +645,7 @@ class FocusDayScreen(Screen[None]):
         self.workers.cancel_group(self, "request")
         # A confirm may still book: do not offer to book the same plan again.
         self.proposal = None
+        self.query_one("#doc-preview", Static).update("")
         self.show_waiting(None)
         self.show_messages([STOPPED_WAITING], "error")
 

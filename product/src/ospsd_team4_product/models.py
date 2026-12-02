@@ -168,6 +168,7 @@ class FocusDayProposal(BaseModel):
     status: Literal["proposed"]
     steps: list[StepModel]
     plan: PlanModel
+    doc_preview: str
     # Sent back with `confirm: true`; valid once, for 30 minutes, for this
     # session and these connections.
     approval_id: str

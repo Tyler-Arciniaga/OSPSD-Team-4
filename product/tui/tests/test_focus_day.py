@@ -6,8 +6,9 @@ from collections.abc import Callable
 from pathlib import Path
 
 import httpx
+from textual.content import Content
 from textual.pilot import Pilot
-from textual.widgets import Input
+from textual.widgets import Input, Static
 
 from focus_day_tui.app import (
     STOPPED_WAITING,
@@ -19,6 +20,7 @@ from tests.bodies import (
     APPROVAL_ID,
     CONNECTION_IDS,
     DAY,
+    DOC_PREVIEW,
     OK,
     PARTIAL,
     REPLAY_OK,
@@ -247,6 +249,10 @@ async def test_a_proposal_is_shown_and_nothing_is_booked(
         assert "13:00 ▚▚ 13:00–14:30 fix flaky idempotency test  proposed" in shown
         assert text(app, "#messages") == f"{PROPOSED}\n{BOOK_HINT}"
         assert text(app, "#doc") == ""
+        preview = app.screen.query_one("#doc-preview", Static).render()
+        assert isinstance(preview, Content)
+        assert str(preview) == f"Standup document preview:\n\n{DOC_PREVIEW}"
+        assert not preview.spans
         assert "book" in bindings(app)
     assert "confirm" not in api.posts[0]
     assert not (state_dir / "preferences.json").exists()
@@ -262,6 +268,7 @@ async def test_b_books_exactly_the_proposed_plan(
         fill(app)
         await submit_and_book(pilot)
         assert "Your focus day is booked." in text(app, "#messages")
+        assert text(app, "#doc-preview") == ""
         assert "book" not in bindings(app)
     proposal, confirm = api.posts
     assert confirm == proposal | {
@@ -288,7 +295,11 @@ async def test_a_changed_plan_is_shown_for_approval_again(
             plan=newer,
         ),
     )
-    api.reply(200, PROPOSAL | {"plan": newer, "approval_id": again})
+    replacement = "# Updated standup\n"
+    api.reply(
+        200,
+        PROPOSAL | {"plan": newer, "approval_id": again, "doc_preview": replacement},
+    )
     api.reply(200, OK | {"plan": newer})
     app = make_app()
     async with app.run_test(size=SIZE) as pilot:
@@ -297,6 +308,7 @@ async def test_a_changed_plan_is_shown_for_approval_again(
         messages = text(app, "#messages")
         assert PLAN_CHANGED in messages
         assert BOOK_HINT not in messages
+        assert text(app, "#doc-preview") == ""
         shown = text(app, "#timeline")
         assert "10:30 ▚▚ 10:30–12:00 update deployment docs  proposed" in shown
         assert "fix flaky idempotency test" not in shown
@@ -304,7 +316,10 @@ async def test_a_changed_plan_is_shown_for_approval_again(
         # new plan is proposed, and so approved, again.
         assert "book" not in bindings(app)
 
-        await submit_and_book(pilot)
+        await submit(pilot)
+        assert text(app, "#doc-preview").endswith(replacement)
+        await pilot.press("b")
+        await settle(pilot)
         assert "Your focus day is booked." in text(app, "#messages")
     assert api.posts[3]["approved_plan"] == newer
     assert api.posts[3]["approval_id"] == again
@@ -321,6 +336,7 @@ async def test_editing_the_form_drops_the_proposal(
         fill(app, block_minutes="45")
         await pilot.pause()
         assert text(app, "#messages") == PROPOSAL_DROPPED
+        assert text(app, "#doc-preview") == ""
         slots = text(app, "#timeline").splitlines()[:-1]  # all but the legend
         assert not any("proposed" in line for line in slots)
         assert "book" not in bindings(app)
@@ -402,6 +418,7 @@ async def test_while_waiting_a_loading_message_shows_and_esc_stops_waiting(
         await pilot.pause()
         assert not screen_of(app).query_one("#loading").display
         assert text(app, "#messages") == STOPPED_WAITING
+        assert text(app, "#doc-preview") == ""
         # The confirm may still book, so the same plan is not offered again.
         assert "book" not in bindings(app)
         release.set()
