@@ -310,6 +310,16 @@ CREATE TABLE agent_conversations (
 );
 """
 
+# 9. Operator overrides shared by all agent and product instances (#150).
+_AGENT_CONTROLS = """
+CREATE TABLE agent_controls (
+    name text PRIMARY KEY,
+    enabled boolean NOT NULL,
+    reason text,
+    updated_at timestamptz
+);
+"""
+
 # Migration N is MIGRATIONS[N - 1]. Append only.
 MIGRATIONS: tuple[LiteralString, ...] = (
     _STATE_TABLES,
@@ -320,4 +330,5 @@ MIGRATIONS: tuple[LiteralString, ...] = (
     _USER_KEYED_STATE,
     _PENDING_APPROVALS,
     _AGENT_CONVERSATIONS,
+    _AGENT_CONTROLS,
 )
