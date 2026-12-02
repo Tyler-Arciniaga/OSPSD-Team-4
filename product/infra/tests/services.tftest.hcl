@@ -245,3 +245,32 @@ run "rejects_a_bad_env_group_id" {
   }
   expect_failures = [var.secrets_env_group_id]
 }
+
+run "agent_is_optional" {
+  command = plan
+
+  assert {
+    condition     = length(render_web_service.agent) == 0
+    error_message = "Existing installations should not provision an agent until configured."
+  }
+}
+
+run "agent_runs_the_released_image_with_its_own_credentials" {
+  command = plan
+
+  variables {
+    agent_env_group_id = "evg-agent00001"
+    public_base_url    = "https://product.example.org"
+  }
+
+  assert {
+    condition = (
+      render_web_service.agent[0].runtime_source.image.digest == var.bootstrap_image_digest &&
+      render_web_service.agent[0].runtime_source.image.image_url == var.image_repo &&
+      render_web_service.agent[0].env_vars["ASGI_APP"].value == "ospsd_team4_agent.main:app" &&
+      render_web_service.agent[0].env_vars["PRODUCT_API_URL"].value == var.public_base_url &&
+      render_env_group_link.agent[0].env_group_id == var.agent_env_group_id
+    )
+    error_message = "The agent must use the release image, production API and agent environment group."
+  }
+}

@@ -554,3 +554,39 @@ This is a **breaking** change:
   the release smoke check](#the-release-smoke-check-in-production));
   without it only the signed-out and readiness checks run, which is what
   production runs.
+
+## Deploy the planning agent
+
+The TUI uses a second Render web service for natural-language questions. It runs
+the same image digest as the production product API with a different ASGI app.
+Its only secret is the Gemini API key. The product API handles Clerk sign-in
+and receives the signed-in user's session token from the agent.
+
+1. Merge these changes and let the normal production release finish once before
+   enabling the agent. Terraform bootstraps new services from a released digest.
+   Use a digest built with this version of the Dockerfile and agent health routes.
+2. Create a dedicated Render environment group containing `GEMINI_API_KEY`.
+   Set the **GitHub repository variable** `PRODUCT_AGENT_ENV_GROUP_ID` to its
+   group ID. Keep this variable set while the agent is provisioned. Clearing
+   it causes Terraform to propose removing the agent on the next apply.
+3. Run the product Terraform apply workflow with the team's usual settings.
+   Use the agent ID and URL from its summary to set `AGENT_SERVICE_ID` and
+   `AGENT_SERVICE_URL` in the **product-production GitHub environment**.
+4. Run the production product release workflow. It deploys the selected image
+   to both services, checks the agent's configuration and commit at `/readyz`,
+   and verifies that a signed-out conversation request returns 401. These
+   checks make no model calls. Disposable releases deploy only the product API.
+5. From `product/`, run the TUI, substituting the two deployed URLs:
+
+   ```sh
+   uv run --project tui --locked focus-day --api-url "$PRODUCT_URL" --agent-url "$AGENT_URL"
+   ```
+
+   Sign in and ask about a known issue to verify the full agent path. For the
+   booking smoke test, review and approve a test plan, then check the calendar
+   and standup document. Use a test account with the required providers linked.
+
+If the agent deploy fails after the product deploy succeeds, the release fails
+with the product already updated. Retry the release after correcting the error
+or roll back both services to a successful agent-compatible digest. Digests
+from before the agent startup support can still run the product alone.

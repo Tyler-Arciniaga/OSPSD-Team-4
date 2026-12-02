@@ -24,6 +24,19 @@ logger = logging.getLogger(__name__)
 app = FastAPI(title="OSPSD Team 4 Agent")
 
 
+@app.get("/healthz")
+def health() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+@app.get("/readyz")
+def ready() -> dict[str, str]:
+    settings = ("GEMINI_API_KEY", "GEMINI_MODEL", "PRODUCT_API_URL")
+    if not all(os.getenv(name) for name in settings):
+        raise HTTPException(503, "Agent configuration is incomplete.")
+    return {"status": "ready", "commit": os.getenv("GIT_SHA", "unknown")}
+
+
 class AgentRequest(BaseModel):
     question: str = Field(min_length=1, max_length=4000)
 

@@ -49,6 +49,7 @@ jobs:
       RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
       RENDER_OWNER_ID: ${{ vars.RENDER_OWNER_ID }}
       TF_VAR_disposable_enabled: ${{ inputs.disposable }}
+      TF_VAR_agent_env_group_id: ${{ vars.PRODUCT_AGENT_ENV_GROUP_ID }}
       TF_VAR_secrets_env_group_id: ${{ vars.PRODUCT_SECRETS_ENV_GROUP_ID }}
 
     steps:
@@ -128,6 +129,10 @@ jobs:
             echo "| Environment | RENDER_SERVICE_ID | SERVICE_URL |"
             echo "| --- | --- | --- |"
             echo "| product-production | \`$(terraform output -raw service_id)\` | $(terraform output -raw service_url) |"
+            if [ -n "$TF_VAR_agent_env_group_id" ]; then
+              echo
+              echo "Agent: set AGENT_SERVICE_ID to $(terraform output -raw agent_service_id) and AGENT_SERVICE_URL to $(terraform output -raw agent_service_url) in product-production."
+            fi
             if [ "$TF_VAR_disposable_enabled" = "true" ]; then
               echo "| product-disposable | \`$(terraform output -raw disposable_service_id)\` | $(terraform output -raw disposable_service_url) |"
             fi
