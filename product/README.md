@@ -14,6 +14,7 @@ storage is Team 3's Dropbox package, each chosen by configuration.
 
 | Document | What it covers |
 | --- | --- |
+| [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md) | New users: sign in, connect accounts and run a scenario on the deployed product |
 | [docs/AGENT_LEVEL3.md](docs/AGENT_LEVEL3.md) | Agent workflows, review controls, test evidence and the Gemini evaluation command |
 | [docs/DESIGN.md](docs/DESIGN.md) | Architecture, a real request trace, decisions, failure modes |
 | [docs/AGENT.md](docs/AGENT.md) | Level 3 model choice for workflow selection, estimates, progress reports and issue matching |
