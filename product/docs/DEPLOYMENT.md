@@ -282,9 +282,8 @@ What a human must have done before the Level 4.1 launch (#119): the
 accounts and secrets that per-user sign-in and connections need, in one
 checklist. It adds nothing to steps 1 to 7 above. It says which of them
 Level 4.1 depends on and what differs from a single-developer deployment.
-Record who did it, and when, in
-[evidence/level4-1-live.md](evidence/level4-1-live.md), whose "Prerequisites
-for graders" must hold before grading.
+The grader prerequisites it leads to (Google Calendar and Trello for
+accounts outside the team) are hand-tested in #158.
 
 ### Clerk: the development instance, on purpose
 
@@ -298,8 +297,6 @@ for graders" must hold before grading.
       from this one instance. The secret key is the instance's Backend API
       key (`sk_...`); the service uses it only to delete a Clerk user when
       an account is deleted.
-- [ ] Record in the live evidence that the instance is a development
-      instance.
 
 **Why not a Clerk production instance.** A Clerk production instance needs
 a domain the team owns, so that Clerk's DNS records can be added to it, and
@@ -334,8 +331,9 @@ user would be a new user, without the old plans and connections.
 - [ ] While it is still in Testing, add the five testers, the demo users
       and the graders as **test users**, and date the 7-day limit in
       [DESIGN.md](DESIGN.md#known-limitations-and-future-work).
-- [ ] Record the consent screen's status and the date in the live evidence
-      (a screenshot or a dated note).
+- [ ] Record the consent screen's status and the date in
+      [DESIGN.md](DESIGN.md#known-limitations-and-future-work) (done: "In
+      production", unverified, since 2026-12-01).
 
 ### Trello and Dropbox
 
@@ -346,7 +344,7 @@ user would be a new user, without the old plans and connections.
       ([evidence/trello-oauth.md](evidence/trello-oauth.md), "Writes need
       `write:board:trello`"). Every demo user and every grader must be able
       to connect: the app only accepts members of the Trello workspace
-      that owns it, so add them, and record it in the live evidence.
+      that owns it, so add them (checked in #158).
 - [ ] Dropbox: do [step 3](#3-dropbox-the-oauth-app), the **Scoped access**,
       **App folder** app (#114), with only `files.content.read` and
       `files.content.write`.
@@ -412,18 +410,17 @@ The script can also run signed in. With a smoke user's access token in
 run those checks. An access token lasts one hour, so a stored one would be
 stale by the next release; a signed-in release check would need a smoke
 user's refresh token kept as a release secret and a step that refreshes it,
-which the team has not built. Signed-in behaviour is checked by hand
-([evidence/level4-1-live.md](evidence/level4-1-live.md)) and in CI by the
-security suite (`tests/security`).
+which the team has not built. Signed-in behaviour is checked in CI by the
+security suite (`tests/security`) and by hand on the deployed service
+(#158).
 
 ### Check the setup
 
 - [ ] `cd product && uv run pytest tests/security -v` passes with
       `TEST_STATE_DB_URL` set (README, "Code Checks and Tests").
-- [ ] Fill in [evidence/level4-1-live.md](evidence/level4-1-live.md), then
-      [evidence/level4-1-first-run.md](evidence/level4-1-first-run.md).
+- [ ] Hand-test the deployed service and the TUI (#158).
       [evidence/level4-1-verification.md](evidence/level4-1-verification.md)
-      maps every Level 4.1 check to its test or evidence.
+      maps every Level 4.1 check to its test.
 
 ## State database
 

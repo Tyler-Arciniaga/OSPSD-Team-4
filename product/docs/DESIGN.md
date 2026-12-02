@@ -1271,9 +1271,7 @@ is a place where Trello's behaviour is new or undocumented.
   from then on do not expire after 7 days, and any Google account can
   connect. Tokens issued before that date can still expire 7 days after
   they were issued (the next request is a 409 `reconnect_required`), so
-  those connections were reconnected
-  ([evidence/level4-1-live.md](evidence/level4-1-live.md), "Prerequisites
-  for graders"). The app is **unverified**: `calendar.events` is a
+  those connections must be reconnected (#158). The app is **unverified**: `calendar.events` is a
   sensitive scope and the team did not submit it for Google's review. Users
   therefore see Google's "unverified app" screen and continue with
   **Advanced → Go to …**, and at most 100 users can ever grant the scope

@@ -16,8 +16,8 @@ Statuses:
   "Postgres only" tests skip on the in-memory store, which cannot survive a
   restart or encrypt.
 - **Deferred (Level 4.2)**: not part of Level 4.1.
-- **Pending (manual)**: needs the live service or a teammate's first run;
-  the evidence file is a template, not yet filled in.
+- **Hand-tested in #158**: needs the deployed service or a person, so it
+  is not a test here (see "Deployed product" below).
 
 How the suite checks, in every test:
 
@@ -103,44 +103,35 @@ and (for sign-in) no user row was created (`counts` in
 | X6 | A denial leaves the data unchanged (a denied confirm books nothing and saves no plan; a denied sign-in stores nothing) | `tests/security/test_secrets_abuse.py::test_a_write_denied_by_the_limit_changes_nothing`, `::test_sign_in_attempts_are_limited_per_ip_and_store_nothing` | Passing |
 | X7 | Tokens at rest are hashes (sessions) and ciphertext (provider tokens, Postgres only) | `tests/security/test_secrets_abuse.py::test_session_tokens_are_stored_only_as_hashes`, `::test_provider_tokens_are_stored_encrypted` | Passing |
 
-## Live run
+## Deployed product
 
-Recorded in [level4-1-live.md](level4-1-live.md) (a template until the team
-fills it in). The manual checks follow the HW3 Part II grading rubric, which
-graders run against the deployed product; the rubric section is in
-brackets. They replace #119's original live list, outside-tester walkthrough
-and setup dry run (scope change, 2026-12-01): the rubric asks for a teammate
-who did not build the client instead of someone outside the team, for no
-return visit, for an in-app disconnect instead of a revocation at the
-provider, and for one inspected log entry and model request instead of a
-full log search.
+Graders run the HW3 Part II rubric's checks against the deployed product
+themselves, and the rubric asks for no separate report. So instead of a
+scripted live run with an evidence file per check (#119's original plan,
+dropped on 2026-12-01), the team hand-tests the deployed service and the
+TUI against the rubric in #158:
 
-| # | Bullet | Test or evidence | Status |
-| --- | --- | --- | --- |
-| L1 | Each user connects their own provider accounts with narrow scopes; effects land in their own accounts [9.4] | [level4-1-live.md, Check 1](level4-1-live.md#check-1-each-user-connects-their-own-providers-94) | Pending (manual) |
-| L2 | A substitutes B's approval and connection IDs through the API: the documented denial and none of B's data; the control is A's own [9.3] | [level4-1-live.md, Check 2](level4-1-live.md#check-2-a-substitutes-bs-ids-through-the-api-93) | Pending (manual) |
-| L3 | Both services restart while a proposal awaits approval: still pending, nothing executed, no write replayed, sessions and connections still work [7.4, 9.4] | [level4-1-live.md, Check 3](level4-1-live.md#check-3-restart-with-a-proposal-awaiting-approval-74-94) | Pending (manual) |
-| L4 | A refreshed provider token still works after a restart [9.4] | [level4-1-live.md, Check 4](level4-1-live.md#check-4-a-refreshed-provider-token-works-after-a-restart-94) | Pending (manual) |
-| L5 | Disconnecting a provider stops new work and shows a reconnect path; no fallback to another credential [9.4] | [level4-1-live.md, Check 5](level4-1-live.md#check-5-disconnecting-a-provider-94) | Pending (manual) |
-| L6 | After sign-out, the old credential fails at both the API and the agent service [9.1] | [level4-1-live.md, Check 6](level4-1-live.md#check-6-sign-out-then-replay-at-the-api-and-the-agent-91) | Pending (manual) |
-| L7 | An actual log entry and a recorded model request hold no credential; none is in the repository or the client bundle [9.6] | [level4-1-live.md, Check 7](level4-1-live.md#check-7-no-credential-in-a-log-entry-or-a-model-request-96) | Pending (manual) |
+- the grader prerequisites (Google Calendar and Trello for accounts outside
+  the team);
+- the typical journeys (sign-in, connecting the three providers, approving
+  and declining a proposal, progress, one agent request, disconnecting);
+- two users (no cross-user access; sign-out ends the session);
+- a first run by a teammate who did not build the TUI, with where they got
+  stuck and what changed (rubric 6.1), recorded on the issue.
 
-## First-time user
-
-| # | Bullet | Test or evidence | Status |
-| --- | --- | --- | --- |
-| F1 | A teammate who did not build the client completes the fixed workflow and one natural-language request using only `GETTING_STARTED.md` [6.1] | [level4-1-first-run.md, Steps the tester took](level4-1-first-run.md#steps-the-tester-took) | Pending (manual) |
-| F2 | Where they got stuck, and what changed as a result [6.1] | [level4-1-first-run.md, What changed as a result](level4-1-first-run.md#what-changed-as-a-result) | Pending (manual) |
+Everything in the tables above is checked automatically on every pull
+request; #158 covers what only the deployed product can show. The agent
+service is not deployed yet (#157).
 
 ## Setup and records
 
 | # | Bullet | Test or evidence | Status |
 | --- | --- | --- | --- |
 | D1 | "Level 4.1 one-time setup" exists in DEPLOYMENT.md | [DEPLOYMENT.md, Level 4.1 one-time setup](../DEPLOYMENT.md#level-41-one-time-setup) | Documented |
-| D2 | Graders can connect: the Google Calendar consent screen is "In production" (or the 7-day limit is a dated known limitation), and a user outside the Trello workspace can connect | [level4-1-live.md, Prerequisites for graders](level4-1-live.md#prerequisites-for-graders); [DESIGN.md, known limitations](../DESIGN.md#known-limitations-and-future-work) | Consent screen "In production" (unverified) since 2026-12-01; screenshot and Trello access Pending (manual) |
+| D2 | Graders can connect: the Google Calendar consent screen is "In production" (or the 7-day limit is a dated known limitation), and a user outside the Trello workspace can connect | [DESIGN.md, known limitations](../DESIGN.md#known-limitations-and-future-work); #158 (grader prerequisites) | Consent screen "In production" (unverified) since 2026-12-01; Trello access for outside accounts hand-tested in #158 |
 | D3 | The launch uses the Clerk development instance, listed as a known limitation | [DESIGN.md, "Clerk development instance in production"](../DESIGN.md#known-limitations-and-future-work); [DEPLOYMENT.md](../DEPLOYMENT.md#clerk-the-development-instance-on-purpose) (decision 2026-11-29) | Documented |
 | D4 | `smoke_check.py` against production: how it authenticates | [DEPLOYMENT.md, The release smoke check in production](../DEPLOYMENT.md#the-release-smoke-check-in-production) (readiness and signed-out checks only; the signed-in mode is not wired into the release) | Documented |
-| D5 | #106's acceptance criteria can be checked from this issue's evidence | This table, with [level4-1-live.md](level4-1-live.md) and [level4-1-first-run.md](level4-1-first-run.md) | Pending (manual) until those two are filled in |
+| D5 | #106's acceptance criteria can be checked from this issue's evidence | This table (automated), with #158 (the deployed product) | Automated rows Passing; #158 open |
 
 ## Known gaps in the automated suite
 
@@ -157,4 +148,5 @@ full log search.
   connection is marked `reconnect_required` only by a rejected refresh or the
   connector's rejected-grant hook (P3).
 - **The restart is simulated** with a second app lifespan in the same
-  process; the live restart is L3.
+  process; a real restart of the deployed service is part of #158's
+  hand-testing.
