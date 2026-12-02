@@ -93,7 +93,16 @@
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "percentunit"
+          "unit": "percentunit",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
         },
         "overrides": []
       },
@@ -132,7 +141,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(increase(agent_runs_total{env=~\"$env\"}[$__range]))",
+          "expr": "sum(increase(agent_runs_total{env=~\"$env\"}[$__range])) or vector(0)",
           "legendFormat": "",
           "instant": true,
           "range": false
@@ -140,7 +149,16 @@
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "short"
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
         },
         "overrides": []
       },
@@ -187,7 +205,16 @@
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "s"
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
         },
         "overrides": []
       },
@@ -234,7 +261,16 @@
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "s"
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
         },
         "overrides": []
       },
@@ -273,7 +309,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(increase(agent_model_tokens_total{env=~\"$env\"}[$__range]))",
+          "expr": "sum(increase(agent_model_tokens_total{env=~\"$env\"}[$__range])) or vector(0)",
           "legendFormat": "",
           "instant": true,
           "range": false
@@ -281,7 +317,16 @@
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "short"
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
         },
         "overrides": []
       },
@@ -320,7 +365,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(agent_runs_active{env=~\"$env\"})",
+          "expr": "sum(agent_runs_active{env=~\"$env\"}) or vector(0)",
           "legendFormat": "",
           "instant": true,
           "range": false
@@ -328,7 +373,16 @@
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "short"
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
         },
         "overrides": []
       },
@@ -375,7 +429,16 @@
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "short"
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
         },
         "overrides": []
       },
@@ -422,7 +485,16 @@
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "s"
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
         },
         "overrides": []
       },
@@ -469,7 +541,16 @@
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "s"
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
         },
         "overrides": []
       },
@@ -516,7 +597,16 @@
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "s"
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
         },
         "overrides": []
       },
@@ -537,7 +627,7 @@
       "id": 12,
       "type": "stat",
       "title": "API unexpected errors (5xx)",
-      "description": "",
+      "description": "5xx responses out of all API requests. Red above 1%.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -555,7 +645,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(increase(focus_day_http_requests_total{env=~\"$env\", job=\"focus-day-api\", route!~\"/healthz|/readyz\", status=~\"5..\"}[$__range])) / sum(increase(focus_day_http_requests_total{env=~\"$env\", job=\"focus-day-api\", route!~\"/healthz|/readyz\"}[$__range]))",
+          "expr": "(sum(increase(focus_day_http_requests_total{env=~\"$env\", job=\"focus-day-api\", route!~\"/healthz|/readyz\", status=~\"5..\"}[$__range])) or vector(0)) / sum(increase(focus_day_http_requests_total{env=~\"$env\", job=\"focus-day-api\", route!~\"/healthz|/readyz\"}[$__range]))",
           "legendFormat": "",
           "instant": true,
           "range": false
@@ -563,7 +653,20 @@
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "percentunit"
+          "unit": "percentunit",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 0.01
+              }
+            ]
+          }
         },
         "overrides": []
       },
@@ -602,7 +705,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(increase(focus_day_http_requests_total{env=~\"$env\", status=\"429\"}[$__range]))",
+          "expr": "sum(increase(focus_day_http_requests_total{env=~\"$env\", status=\"429\"}[$__range])) or vector(0)",
           "legendFormat": "",
           "instant": true,
           "range": false
@@ -610,7 +713,16 @@
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "short"
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
         },
         "overrides": []
       },
