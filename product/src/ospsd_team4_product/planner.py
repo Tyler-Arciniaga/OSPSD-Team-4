@@ -27,6 +27,19 @@ _TIMESTAMP = re.compile(
     r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(Z|[+-][0-9]{2}:[0-9]{2})"
 )
 
+_MARKDOWN_LINK = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
+_HTML_TAG = re.compile(r"<[^>]*>")
+_URL = re.compile(r"(?:https?://|ftp://|www\.)[^\s<>]+", re.IGNORECASE)
+
+
+def sanitize_title(title: str) -> str:
+    """Remove links from provider titles while preserving readable text."""
+    title = _MARKDOWN_LINK.sub(r"\1", title)
+    title = _URL.sub("", title)
+    title = _HTML_TAG.sub("", title)
+    return " ".join(title.split()) or "Untitled issue"
+
+
 UnscheduledReason = Literal["no_free_slot"]
 
 
@@ -199,7 +212,7 @@ def plan_day(
                 blocks.append(
                     Block(
                         issue_id=issue.id,
-                        title=issue.title,
+                        title=sanitize_title(issue.title),
                         start=_format(gap_start, zone),
                         end=_format(block_end, zone),
                     )

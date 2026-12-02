@@ -153,7 +153,7 @@ class _Progress:
     def done(self, step: Step) -> None:
         self.statuses[step] = "ok"
 
-    def proposal(self, approval_id: str) -> Outcome:
+    def proposal(self, approval_id: str, doc_preview: str) -> Outcome:
         assert self.plan is not None
         return Outcome(
             200,
@@ -161,6 +161,7 @@ class _Progress:
                 status="proposed",
                 steps=[StepModel(name=s, status=v) for s, v in self.statuses.items()],
                 plan=PlanModel.of(self.plan),
+                doc_preview=doc_preview,
                 approval_id=approval_id,
                 issues_truncated=self.issues_truncated,
             ),
@@ -369,9 +370,16 @@ class FocusDay:
                 progress.done("list_issues")
                 progress.plan = self._plan(listed.issues, inputs)
                 if not inputs.confirm:
+                    doc_preview = render_doc(
+                        progress.plan,
+                        day=inputs.day,
+                        display_name=self._display_name,
+                        timezone=inputs.timezone,
+                    ).decode("utf-8")
+
                     approval_id = self._record_approval(PlanModel.of(progress.plan))
                     progress.done("plan")
-                    return progress.proposal(approval_id)
+                    return progress.proposal(approval_id, doc_preview)
                 _check_approved(progress.plan, inputs.approved_plan)
                 progress.done("plan")
             else:

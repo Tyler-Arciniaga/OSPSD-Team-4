@@ -308,9 +308,12 @@ def test_a_request_without_confirm_is_a_proposal(service: Service) -> None:
         "status",
         "steps",
         "plan",
+        "doc_preview",
         "approval_id",
         "issues_truncated",
     }
+    assert body["doc_preview"].startswith("# Standup:")
+    assert "demo-1" in body["doc_preview"]
     uuid.UUID(body["approval_id"])
 
 
