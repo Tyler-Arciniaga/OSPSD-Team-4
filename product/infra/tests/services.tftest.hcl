@@ -211,6 +211,33 @@ run "rejects_an_image_repo_with_a_tag" {
   expect_failures = [var.image_repo]
 }
 
+run "site_verification_is_unset_by_default" {
+  command = plan
+  assert {
+    condition     = !contains(keys(render_web_service.product.env_vars), "GOOGLE_SITE_VERIFICATION")
+    error_message = "GOOGLE_SITE_VERIFICATION must not be set until the team has the Search Console token."
+  }
+}
+
+run "site_verification_is_passed_when_given" {
+  command = plan
+  variables {
+    google_site_verification = "abc_DEF-123"
+  }
+  assert {
+    condition     = render_web_service.product.env_vars["GOOGLE_SITE_VERIFICATION"].value == "abc_DEF-123"
+    error_message = "A given Search Console token must reach the service."
+  }
+}
+
+run "rejects_a_bad_site_verification" {
+  command = plan
+  variables {
+    google_site_verification = "bad value\"><"
+  }
+  expect_failures = [var.google_site_verification]
+}
+
 run "rejects_a_bad_env_group_id" {
   command = plan
   variables {
