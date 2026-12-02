@@ -9,6 +9,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from scripts.agent_switch import main as switch
 
 from ospsd_team4_agent.main import app as agent_app
 from ospsd_team4_product.errors import AGENT_CONTROLS_UNAVAILABLE, AGENT_DISABLED
@@ -450,7 +451,19 @@ def test_global_disable_is_visible_on_a_second_postgres_app(
         store: StateStore = product_app.state.store
         assert store is not second_app.state.store
         assert second.get(CONTROLS, headers=session.headers).json()["agent"] is True
-        store.set_agent_control("agent", False, reason="maintenance")
+        app_support.connect_all(first.app, session.user_id, "tyler")
+        book_day(first, session.headers)
+        question = {"question": "Check status and preview progress."}
+        assert switch(["--disable", "agent", "--reason", "launch drill"]) == 0
+        blocked = agent.post(MESSAGES, headers=session.headers, json=question)
+        assert blocked.status_code == 503
+        assert blocked.json() == {"detail": AGENT_DISABLED}
+        assert second.get("/v1/me", headers=session.headers).status_code == 200
+        lookup = second.get(
+            "/v1/issue-status", headers=session.headers, params={"issue_id": "demo-1"}
+        )
+        assert lookup.status_code == 200
+        assert lookup.json()["status"] == "answered"
         assert second.get(CONTROLS, headers=session.headers).json()["agent"] is False
         denied = second.get(CONTEXT, headers=session.headers)
         assert denied.status_code == 503
@@ -465,17 +478,14 @@ def test_global_disable_is_visible_on_a_second_postgres_app(
         assert agent.get(CONVERSATION, headers=session.headers).json() == {
             "detail": AGENT_DISABLED
         }
-        assert [r.url.path for r in calls] == [CONTROLS]
+        assert [r.url.path for r in calls] == [CONTROLS, CONTROLS]
 
-        store.set_agent_control("agent", True)
+        assert switch(["--enable", "agent"]) == 0
         assert (
             second.put(CONTEXT, headers=session.headers, json=context).status_code
             == 204
         )
         assert agent.get(CONVERSATION, headers=session.headers).status_code == 200
-        app_support.connect_all(first.app, session.user_id, "tyler")
-        book_day(first, session.headers)
-        question = {"question": "Check status and preview progress."}
         tool_paths = {"/v1/progress", "/v1/issue-status"}
         store.set_agent_control("propose_progress", False)
         assert (

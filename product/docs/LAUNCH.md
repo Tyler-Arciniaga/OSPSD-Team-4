@@ -1,6 +1,6 @@
 # Level 5 readiness record
 
-This is the readiness record for HW3 Level 5 (issue #163). It follows one launch target from its declared load to a launch decision. Sections 10.1 to 10.4, the 10.5 rollout plan and the 10.7 launch decision are filled in. The 10.5 stop switch and its test, and 10.6, are filled in by later pull requests.
+This is the readiness record for HW3 Level 5 (issue #163). It follows one launch target from its declared load to a launch decision. Section 10.6 lists the outstanding recovery drills.
 
 ## Launch target
 
@@ -428,13 +428,34 @@ All of these must hold for the current cohort before Tyler advances.
 ### Stop action
 
 1. Stop advancing and tell the current cohort in the Discussions thread.
-2. If the agent misbehaves (bad proposals, Gemini quota exhausted), flip the agent kill switch so new agent runs are refused while reads keep working. Even with the switch on, users can still plan a focus day and check issue status by hand in the TUI's **Focus day** and **Status** tabs, which call the product API directly. The switch is from #150 and is not on `main` yet. It and its test are added to this section by a later pull request.
+2. If the agent misbehaves (bad proposals, Gemini quota exhausted), flip the agent kill switch so new agent runs are refused while reads keep working. Even with the switch on, users can still plan a focus day and check issue status by hand in the TUI's **Focus day** and **Status** tabs, which call the product API directly.
 3. If the product API itself is bad, roll back to the known-good release with `uv run python -m scripts.release known-good --repo Tyler-Arciniaga/OSPSD-Team-4 --environment product-production`. Then run **Release (product)** with that commit and digest, per [DEPLOYMENT.md, Roll back](DEPLOYMENT.md#roll-back). A rollback does not undo calendar events or docs that a faulty release created.
 4. Resume the rollout only after the gates hold again.
 
 ### Stop switch
 
-To do (see #150 and #163): the switch, and a test that shows agent runs refused while reads work. Owner: Turki, who is implementing it ([#168](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/pull/168)); send questions about the switch to Turki.
+PR #168 added the shared PostgreSQL control. Follow the
+[operator instructions](DEPLOYMENT.md#operate-the-agent-kill-switch).
+Check the flags with `--list`, pause with `--disable agent --reason "Investigating"`,
+and inspect work already admitted before using `--enable agent`. Check the flags
+again and verify a signed-in lookup before resuming rollout.
+
+The [two-instance drill](../tests/test_agent_kill_switch.py) ran on base
+`7ed3dd1` with disposable PostgreSQL 16.2, scripted Gemini and fake providers.
+The operator CLI entry point disabled and re-enabled the shared flag.
+
+| Phase | Observed result |
+| --- | --- |
+| Enabled | A signed-in user booked a test plan. The second instance reported the agent enabled. |
+| Paused | A new agent message returned 503 with “The agent is turned off. Use the Focus day or Status tabs.” Direct `/v1/me` and `/v1/issue-status` returned 200. The lookup answered for the saved plan. |
+| Resumed | The same question returned 200. With progress separately disabled, only lookup ran. Re-enabling progress restored the action preview without restarting either instance. |
+
+From `product/`, set `TEST_STATE_DB_URL` to a disposable test database.
+The fixture empties its tables. Run
+`uv run --locked pytest -q tests/test_agent_kill_switch.py tests/test_agent_switch.py`.
+All 13 tests passed with zero skips.
+A second run on macOS with a disposable Docker Compose database passed all 13 tests in 0.94 seconds with zero skips. This rehearsal exercised the API routes
+in process. Deployment and cohort advancement remain separate decisions.
 
 ## 10.6 Detection and recovery
 
