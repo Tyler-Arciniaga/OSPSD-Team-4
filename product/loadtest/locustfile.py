@@ -19,6 +19,10 @@ LOCUST_DECLARED_SECONDS, LOCUST_BURST_SECONDS, LOCUST_AFTER_SECONDS,
 LOCUST_DECLARED_USERS, LOCUST_BURST_USERS, LOCUST_BROWSE_EVERY,
 LOCUST_AGENT_EVERY, LOCUST_DIRECT_EVERY, LOCUST_CHECK_EVERY, LOCUST_REVIEW_SECONDS,
 LOCUST_API_A, LOCUST_API_B, LOCUST_AGENT, LOCUST_TOKENS.
+
+LOCUST_REQUEST_LOG names a CSV file that gets one row per request (time,
+stage, name, milliseconds, error). `python -m loadtest.summarize` turns it
+into percentiles per stage, with exact nearest-rank values.
 """
 
 import itertools
@@ -32,7 +36,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, cast
 
-from locust import HttpUser, LoadTestShape, constant, task
+from locust import HttpUser, LoadTestShape, constant, events, task
 from locust.clients import ResponseContextManager
 
 
@@ -79,6 +83,28 @@ FIRST_DAY = date(2027, 1, 4) + timedelta(days=random.randrange(0, 600))
 # Days for agent previews, far from the days booked directly.
 PREVIEW_DAY = date(2029, 1, 1)
 STAGE = "declared"
+
+
+REQUEST_LOG = os.environ.get("LOCUST_REQUEST_LOG")
+LOGGED: list[str] = []
+
+
+def log_request(
+    name: str, response_time: float, exception: object, **_: object
+) -> None:
+    failed = "" if exception is None else "1"
+    LOGGED.append(f'{time.time():.3f},{STAGE},"{name}",{response_time:.0f},{failed}\n')
+
+
+def save_log(**_: object) -> None:
+    if REQUEST_LOG:
+        with Path(REQUEST_LOG).open("w") as handle:
+            handle.write("time,stage,name,ms,error\n")
+            handle.writelines(LOGGED)
+
+
+events.request.add_listener(log_request)
+events.quitting.add_listener(save_log)
 
 
 class Stages(LoadTestShape):
