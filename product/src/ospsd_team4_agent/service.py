@@ -27,7 +27,7 @@ from ospsd_team4_agent.tools import (
     propose_focus_day,
     propose_progress,
 )
-from ospsd_team4_product import security_log
+from ospsd_team4_product import security_log, telemetry
 from ospsd_team4_product.models import (
     IssueStatusQuery,
     PlanModel,
@@ -273,13 +273,23 @@ async def _run(
                 contents=conversation,
             )
         except httpx.HTTPStatusError as exc:
+            telemetry.metrics().model_call(
+                model, f"http_{exc.response.status_code}", monotonic() - model_started
+            )
             if exc.response.status_code != 429 and not exc.response.is_server_error:
                 raise
             return AgentResult(
                 answer="The model is busy. Nothing was changed; try again in a minute.",
                 summary=INCOMPLETE,
             )
+        except Exception as exc:
+            outcome = "timeout" if isinstance(exc, httpx.TimeoutException) else "error"
+            telemetry.metrics().model_call(model, outcome, monotonic() - model_started)
+            raise
         prompt_tokens, output_tokens = token_counts(reply)
+        telemetry.metrics().model_call(
+            model, "ok", monotonic() - model_started, prompt_tokens, output_tokens
+        )
         total_prompt_tokens += prompt_tokens
         total_output_tokens += output_tokens
         logger.info(
@@ -340,6 +350,9 @@ async def _run(
                     "propose_focus_day",
                     "propose_progress",
                 }
+                telemetry.metrics().tool_call(
+                    name if known else "unknown", "error" not in result
+                )
                 logger.info(
                     "agent_tool turn=%d tool=%s accepted=%s elapsed_ms=%d",
                     turn_number,

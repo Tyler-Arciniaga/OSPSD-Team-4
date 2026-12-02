@@ -24,8 +24,9 @@ from ospsd_team4_agent.service import (
     ProgressProposal,
     run_agent,
 )
-from ospsd_team4_agent.summary import INCOMPLETE
+from ospsd_team4_agent.summary import DECLINED, INCOMPLETE
 from ospsd_team4_agent.tools import FocusDayOptions, focus_day_request
+from ospsd_team4_product import telemetry
 from ospsd_team4_product.errors import AGENT_CONTROLS_UNAVAILABLE, AGENT_DISABLED
 from ospsd_team4_product.models import PlanModel, ProgressAction
 
@@ -36,6 +37,26 @@ logger.setLevel(logging.INFO)
 logger.addHandler(logging.StreamHandler())
 
 app = FastAPI(title="OSPSD Team 4 Agent")
+telemetry.configure("focus-day-agent")
+app.add_middleware(telemetry.RequestMetricsMiddleware)
+
+PARTIAL = "Partially applied."
+
+
+def run_failure(exc: BaseException) -> str:
+    """The `outcome` label of an agent run that raised."""
+    if isinstance(exc, AgentBusy):
+        return "busy"
+    if isinstance(exc, HTTPException):
+        return "conflict" if exc.status_code == 409 else f"http_{exc.status_code}"
+    if isinstance(exc, httpx.TimeoutException):
+        return "timeout"
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"upstream_{exc.response.status_code}"
+    if isinstance(exc, httpx.HTTPError):
+        return "upstream_error"
+    return "error"
+
 
 DEFAULT_MAX_CONCURRENT_RUNS = 3
 # One task takes about 2 s at the 95th percentile (docs/LAUNCH.md, 10.2), so a
@@ -152,54 +173,68 @@ async def upstream_failure(request: Request, exc: httpx.HTTPError) -> JSONRespon
 
 @app.post("/v1/agent/messages", response_model_exclude_none=True)
 async def send_message(body: AgentRequest, request: Request) -> AgentResult:
-    async with (
-        product_client(request) as product,
-        run_slot(),
-        httpx.AsyncClient() as gemini,
-    ):
-        await read_controls(product)
-        api_key = os.getenv("GEMINI_API_KEY")
-        model = os.getenv("GEMINI_MODEL")
-        if not api_key or not model:
-            raise HTTPException(503, "Agent configuration is incomplete.")
-        state = await conversation.load(product)
-        if state.document.phase == "executing":
-            raise HTTPException(
-                409, "Check the execution outcome before starting another task."
-            )
-        state.document.phase = "thinking"
-        state.document.result = None
-        await conversation.save(product, state)
+    with telemetry.metrics().agent_run("message", run_failure) as run:
+        async with (
+            product_client(request) as product,
+            run_slot(),
+            httpx.AsyncClient() as gemini,
+        ):
+            await read_controls(product)
+            api_key = os.getenv("GEMINI_API_KEY")
+            model = os.getenv("GEMINI_MODEL")
+            if not api_key or not model:
+                raise HTTPException(503, "Agent configuration is incomplete.")
+            state = await conversation.load(product)
+            if state.document.phase == "executing":
+                raise HTTPException(
+                    409, "Check the execution outcome before starting another task."
+                )
+            state.document.phase = "thinking"
+            state.document.result = None
+            await conversation.save(product, state)
 
-        async def check_active() -> None:
-            if (await conversation.load(product)).revision != state.revision:
-                raise HTTPException(409, "The request was cancelled or superseded.")
+            async def check_active() -> None:
+                if (await conversation.load(product)).revision != state.revision:
+                    raise HTTPException(409, "The request was cancelled or superseded.")
 
-        async def check_tool(name: str) -> bool:
-            flags = await read_controls(product)
-            return flags.get(name, name not in TOOL_SOURCES)
+            async def check_tool(name: str) -> bool:
+                flags = await read_controls(product)
+                return flags.get(name, name not in TOOL_SOURCES)
 
-        try:
-            result = await run_agent(
-                body.question,
-                gemini_client=gemini,
-                product_client=product,
-                check_active=check_active,
-                check_tool=check_tool,
-                model=model,
-                api_key=api_key,
-                history=[
-                    (item.question, item.summary) for item in state.document.history
-                ],
-            )
-        except AgentLimit as exc:
-            logger.info("agent_stop reason=limit detail=%s", exc)
-            result = AgentResult(answer=str(exc), summary=INCOMPLETE)
-        except (ValueError, TypeError) as exc:
-            raise HTTPException(502, "The agent returned an invalid response.") from exc
-        state.document.remember(body.question, result)
-        await conversation.save(product, state)
-        return result
+            try:
+                result = await run_agent(
+                    body.question,
+                    gemini_client=gemini,
+                    product_client=product,
+                    check_active=check_active,
+                    check_tool=check_tool,
+                    model=model,
+                    api_key=api_key,
+                    history=[
+                        (item.question, item.summary) for item in state.document.history
+                    ],
+                )
+                run.outcome = (
+                    "proposed"
+                    if result.proposal is not None
+                    else "declined"
+                    if result.summary == DECLINED
+                    else "incomplete"
+                    if result.summary == INCOMPLETE
+                    else "answered"
+                )
+            except AgentLimit as exc:
+                logger.info("agent_stop reason=limit detail=%s", exc)
+                result = AgentResult(answer=str(exc), summary=INCOMPLETE)
+                run.outcome = "limit"
+            except (ValueError, TypeError) as exc:
+                run.outcome = "invalid_model_response"
+                raise HTTPException(
+                    502, "The agent returned an invalid response."
+                ) from exc
+            state.document.remember(body.question, result)
+            await conversation.save(product, state)
+            return result
 
 
 async def trello_connected(product: httpx.AsyncClient) -> bool:
@@ -312,15 +347,19 @@ async def confirm_review(
             except httpx.HTTPError, HTTPException:
                 logger.warning("Could not restore agent review after control check")
             raise
-        try:
-            result = await submit(product, approval_id, body)
-        except httpx.HTTPError, HTTPException:
-            state.document.result = AgentResult(
-                answer="Could not verify completion. Check the affected records before retrying."
+        with telemetry.metrics().agent_run("confirm", run_failure) as run:
+            try:
+                result = await submit(product, approval_id, body)
+            except httpx.HTTPError, HTTPException:
+                state.document.result = AgentResult(
+                    answer="Could not verify completion. Check the affected records before retrying."
+                )
+                state.document.phase = "finished"
+                await conversation.save(product, state)
+                raise
+            run.outcome = (
+                "partial" if result.answer.startswith(PARTIAL) else "completed"
             )
-            state.document.phase = "finished"
-            await conversation.save(product, state)
-            raise
         state.document.result = result
         state.document.phase = "finished"
         await conversation.save(product, state)
@@ -363,7 +402,7 @@ async def submit(
             and isinstance(step.get("name"), str)
         ]
         return AgentResult(
-            answer=f"Partially applied. Completed steps: {', '.join(completed)}. "
+            answer=f"{PARTIAL} Completed steps: {', '.join(completed)}. "
             f"Failed step: {outcome.get('failed_step')}. Check affected records before retrying."
         )
     if response.is_error:

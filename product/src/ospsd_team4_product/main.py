@@ -58,7 +58,7 @@ from issue_tracker_contract.errors import (
 from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from ospsd_team4_product import access_log, pages, public_pages
+from ospsd_team4_product import access_log, pages, public_pages, telemetry
 from ospsd_team4_product.adapters.calendar import CalendarAdapter
 from ospsd_team4_product.adapters.storage import StorageAdapter
 from ospsd_team4_product.adapters.tracker import TrackerAdapter
@@ -303,10 +303,13 @@ app = FastAPI(
     redoc_url="/redoc" if _DOCS else None,
     openapi_url="/openapi.json" if _DOCS else None,
 )
-# Outermost last: the request context, then headers, then the size limits.
+# Outermost last: request metrics, the request context, then headers, then
+# the size limits.
+telemetry.configure("focus-day-api")
 app.add_middleware(RequestLimits)
 app.add_middleware(SecurityHeaders)
 app.add_middleware(RequestContextMiddleware)
+app.add_middleware(telemetry.RequestMetricsMiddleware)
 app.include_router(auth_router)
 app.include_router(connections_router)
 app.include_router(trello_router)
