@@ -6,10 +6,119 @@ import pytest
 from fastapi import Request
 from fastapi.testclient import TestClient
 
+from ospsd_team4_agent import conversation
 from ospsd_team4_agent import main as api
 from ospsd_team4_agent import service as agent
 from ospsd_team4_product.main import app as product_app
 from tests import app_support
+
+
+@pytest.mark.parametrize("phase", ["review", "executing"])
+def test_stored_focus_day_without_document_requires_fresh_preview(
+    monkeypatch: pytest.MonkeyPatch, phase: str
+) -> None:
+    approval_id = str(uuid4())
+    plan: dict[str, object] = {"blocks": [], "unscheduled": []}
+    history = [{"question": "Which day?", "answer": "December 1."}]
+    saved = {
+        "revision": 3,
+        "document": {
+            "phase": phase,
+            "history": history,
+            "result": {
+                "answer": "Review the plan.",
+                "proposal": {
+                    "day": "2026-12-01",
+                    "plan": plan,
+                    "approval_id": approval_id,
+                },
+            },
+        },
+    }
+
+    def route(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET"
+        assert request.url.path == "/v1/agent-context"
+        return httpx.Response(200, json=saved)
+
+    def client(request: Request) -> httpx.AsyncClient:
+        return httpx.AsyncClient(
+            base_url="http://product", transport=httpx.MockTransport(route)
+        )
+
+    async def load() -> conversation.Snapshot:
+        async with httpx.AsyncClient(
+            base_url="http://product", transport=httpx.MockTransport(route)
+        ) as product:
+            return await conversation.load(product)
+
+    state = asyncio.run(load())
+    assert state.revision == 3
+    assert [item.model_dump() for item in state.document.history] == [
+        {"question": "Which day?", "summary": "Earlier exchange."}
+    ]
+    assert state.document.phase == ("finished" if phase == "review" else "executing")
+
+    monkeypatch.setattr(api, "product_client", client)
+    with TestClient(api.app) as interface:
+        resumed = interface.get("/v1/agent/conversation")
+        assert resumed.status_code == 200
+        if phase == "review":
+            assert resumed.json() == {
+                "answer": "This focus day preview is out of date. Request a fresh preview."
+            }
+        else:
+            assert resumed.json() == {
+                "answer": "Confirmation was submitted. Check your plan before any retry."
+            }
+        refused = interface.post(
+            f"/v1/agent/approvals/{approval_id}/confirm",
+            json={"day": "2026-12-01", "approved_plan": plan},
+        )
+        assert refused.status_code == 404
+
+
+def test_stored_progress_review_without_document_is_preserved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    result = {
+        "answer": "Review the changes.",
+        "proposal": {
+            "day": "2026-12-01",
+            "approval_id": str(uuid4()),
+            "reports": [{"issue_id": "demo-1", "remaining_percent": 25}],
+            "actions": [],
+        },
+    }
+
+    def client(request: Request) -> httpx.AsyncClient:
+        def route(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/v1/connections":
+                return httpx.Response(
+                    200,
+                    json={
+                        "connections": [{"provider": "trello", "status": "connected"}]
+                    },
+                )
+            assert request.url.path == "/v1/agent-context"
+            return httpx.Response(
+                200,
+                json={
+                    "revision": 1,
+                    "document": {"phase": "review", "result": result},
+                },
+            )
+
+        return httpx.AsyncClient(
+            base_url="http://product",
+            transport=httpx.MockTransport(route),
+        )
+
+    monkeypatch.setattr(api, "product_client", client)
+    with TestClient(api.app) as interface:
+        resumed = interface.get("/v1/agent/conversation")
+        assert resumed.status_code == 200
+        assert resumed.json() == result
 
 
 @pytest.mark.parametrize(
@@ -87,7 +196,12 @@ def test_review_survives_restart_and_cancel_or_repeat_is_safe(
     plan: dict[str, object] = {"blocks": [], "unscheduled": []}
     reviewed = {
         "answer": "Review",
-        "proposal": {"day": "2026-12-01", "plan": plan, "approval_id": approval_id},
+        "proposal": {
+            "day": "2026-12-01",
+            "plan": plan,
+            "approval_id": approval_id,
+            "doc_preview": "# Standup: Test User, 2026-12-01\n",
+        },
     }
     with TestClient(product_app) as first:
         session = app_support.sign_in(first.app)

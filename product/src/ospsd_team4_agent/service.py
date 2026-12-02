@@ -39,9 +39,10 @@ class ProgressArgs(FocusDayArgs):
 
 
 class FocusDayProposal(FocusDayArgs):
-    """The exact Focus Day plan returned for the signed-in user and requested day."""
+    """The exact Focus Day plan and document awaiting explicit review."""
 
     plan: PlanModel
+    doc_preview: str
     approval_id: UUID | None = None
 
 
@@ -321,6 +322,7 @@ async def _run(
                             {
                                 "day": args.day,
                                 "plan": result.get("plan"),
+                                "doc_preview": result.get("doc_preview"),
                                 "approval_id": result.get("approval_id"),
                             }
                         )

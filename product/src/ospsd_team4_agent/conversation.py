@@ -39,7 +39,22 @@ class Snapshot(BaseModel):
 async def load(product: httpx.AsyncClient) -> Snapshot:
     response = await product.get("/v1/agent-context")
     response.raise_for_status()
-    return Snapshot.model_validate(response.json())
+    payload = response.json()
+    document = payload.get("document") if isinstance(payload, dict) else None
+    result = document.get("result") if isinstance(document, dict) else None
+    proposal = result.get("proposal") if isinstance(result, dict) else None
+    if (
+        isinstance(document, dict)
+        and isinstance(proposal, dict)
+        and "plan" in proposal
+        and "doc_preview" not in proposal
+    ):
+        document["result"] = {
+            "answer": "This focus day preview is out of date. Request a fresh preview."
+        }
+        if document.get("phase") == "review":
+            document["phase"] = "finished"
+    return Snapshot.model_validate(payload)
 
 
 async def save(product: httpx.AsyncClient, state: Snapshot) -> None:

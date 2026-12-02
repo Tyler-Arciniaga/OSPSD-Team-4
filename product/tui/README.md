@@ -178,14 +178,16 @@ While the request runs, the bottom panel says `Planning your focus blocks…`;
 press `Esc` to stop waiting or `q` to quit.
 
 Submit only proposes a plan: nothing is booked yet. The timeline shows each
-proposed block (`▚▚`) and the panel says
+proposed block (`▚▚`). The panel shows the exact standup Markdown as plain
+text and says
 `Press b to book these blocks, or change the form and submit again.`
 Press `b` to book exactly that plan (the API's propose-then-confirm, see
 [ERRORS.md](../docs/ERRORS.md#propose-and-confirm)). Changing any field
 drops the proposal, so you never book a plan for a form you have since
 edited; submit again to see the new one. If the issues changed between the
 two steps, the API refuses to book, and the TUI shows the new plan for you
-to book with `b` instead.
+to review. Submit again for a fresh proposal before pressing `b`.
+The Agent tab also shows the standup Markdown when it proposes a focus day.
 
 When the booking finishes:
 

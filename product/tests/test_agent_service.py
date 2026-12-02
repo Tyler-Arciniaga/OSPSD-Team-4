@@ -205,6 +205,11 @@ def test_agent_returns_exact_focus_day_proposal_for_review(
     question = "Propose a focus day for me on December 1."
     answer = "I found one focus block for you."
     args = {"day": "2026-12-01"}
+    doc_preview = (
+        "# Standup: Test User, 2026-12-01\n\n"
+        "## Focus blocks\n"
+        "- 09:00-10:30 `demo-1` Draft the design doc\n"
+    )
     plan = {
         "blocks": [
             {
@@ -240,7 +245,11 @@ def test_agent_returns_exact_focus_day_proposal_for_review(
         assert body["day"] == args["day"]
         assert body["confirm"] is False
 
-        preview: dict[str, object] = {"status": "proposed", "plan": plan}
+        preview: dict[str, object] = {
+            "status": "proposed",
+            "plan": plan,
+            "doc_preview": doc_preview,
+        }
         if approval_id is not None:
             preview["approval_id"] = approval_id
         return httpx.Response(200, json=preview)
@@ -266,7 +275,11 @@ def test_agent_returns_exact_focus_day_proposal_for_review(
     assert result.answer == answer
     assert result.proposal is not None
 
-    expected: dict[str, object] = {**args, "plan": plan}
+    expected: dict[str, object] = {
+        **args,
+        "plan": plan,
+        "doc_preview": doc_preview,
+    }
     if approval_id is not None:
         expected["approval_id"] = approval_id
     assert result.proposal.model_dump(mode="json", exclude_none=True) == expected

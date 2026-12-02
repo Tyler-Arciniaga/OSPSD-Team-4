@@ -328,3 +328,26 @@ def test_non_positive_minutes_is_rejected(minutes: int) -> None:
 def test_invalid_input_is_rejected_even_with_no_issues() -> None:
     with pytest.raises(PlanInputError):
         plan([], busy_intervals=busy((at("11:00"), at("10:00"))))
+
+
+@pytest.mark.parametrize(
+    ("title", "expected"),
+    [
+        ("Review design document", "Review design document"),
+        ("Rotate API key docs", "Rotate API key docs"),
+        ("Share the plan https://example.com", "Share the plan"),
+        ("Review www.example.com", "Review"),
+        ("[Review design](https://example.com)", "Review design"),
+        ('<a href="https://example.com">Review</a>', "Review"),
+        ("https://example.com", "Untitled issue"),
+        ("Review HTTPS://example.com", "Review"),
+        ("Review <https://example.com>", "Review"),
+        ("Review h<b>tt</b>ps://example.com", "Review"),
+    ],
+)
+def test_plan_strips_links_from_tracker_titles(title: str, expected: str) -> None:
+    issue = PlanIssue(id="a", title=title)
+    result = plan([issue])
+
+    assert result.blocks[0].title == expected
+    assert issue.title == title

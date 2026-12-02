@@ -15,12 +15,13 @@ import httpx
 from textual.pilot import Pilot
 from textual.widgets import Input
 
+from focus_day_tui.agent_screen import AgentScreen
 from focus_day_tui.app import FocusDayApp, FocusDayScreen
 from focus_day_tui.client import SESSION_ENDED
 from focus_day_tui.signin_screen import SignInScreen
 from focus_day_tui.state import LastRun, LocalStateStore
 from focus_day_tui.status_screen import StatusScreen
-from tests.bodies import ANSWERED, DAY, OK, PARTIAL, PROPOSED
+from tests.bodies import ANSWERED, DAY, DOC_PREVIEW, OK, PARTIAL, PROPOSED
 from tests.conftest import USER_ID, FakeApi, settle
 from tests.fake_auth import FakeAuth
 
@@ -78,6 +79,7 @@ async def test_after_sign_out_the_next_account_cannot_book_the_proposal(
     async with app.run_test(size=SIZE) as pilot:
         screen = await propose(pilot)
         assert "book" in bindings(app)  # control
+        assert str(screen.query_one("#doc-preview").render())
 
         app.action_sign_out()
         await sign_in_through_the_screen(pilot)
@@ -87,6 +89,7 @@ async def test_after_sign_out_the_next_account_cannot_book_the_proposal(
         assert screen.proposal is None
         assert "book" not in bindings(app)
         assert str(screen.query_one("#steps").render()) == ""
+        assert str(screen.query_one("#doc-preview").render()) == ""
         assert "fix auth bug" not in str(screen.query_one("#timeline").render())
         await pilot.press("b")
         await settle(pilot)
@@ -296,3 +299,39 @@ async def test_after_sign_out_the_status_answer_is_gone(
         assert back is status
         assert status.card is None
         assert not status.query_one("#result").display
+
+
+async def test_after_sign_out_the_agent_document_preview_is_gone(
+    make_app: MakeApp, api: FakeApi
+) -> None:
+    auth = FakeAuth(user_id=OTHER).install(api)
+    api.reply(
+        200,
+        {
+            "answer": "Review the focus day.",
+            "proposal": {
+                "day": DAY,
+                "plan": PROPOSED["plan"],
+                "approval_id": PROPOSED["approval_id"],
+                "doc_preview": DOC_PREVIEW,
+            },
+        },
+    )
+    app = make_app(open_browser=auth.open_browser)
+    async with app.run_test(size=SIZE) as pilot:
+        await settle(pilot)
+        await pilot.press("escape", "a")
+        await settle(pilot)
+        screen = app.screen
+        assert isinstance(screen, AgentScreen)
+        await pilot.click("#agent-resume")
+        await settle(pilot)
+        preview = screen.query_one("#agent-doc-preview")
+        assert str(preview.render()) == DOC_PREVIEW
+        assert screen.pending is not None
+
+        app.action_sign_out()
+        await sign_in_through_the_screen(pilot)
+        assert app.account == OTHER
+        assert screen.pending is None
+        assert str(preview.render()) == ""

@@ -1,6 +1,6 @@
 # Level 5 readiness record
 
-This is the readiness record for HW3 Level 5 (issue #163). It follows one launch target from its declared load to a launch decision. Sections 10.3 to 10.7 are filled in by later pull requests.
+This is the readiness record for HW3 Level 5 (issue #163). It follows one launch target from its declared load to a launch decision. Section 10.4 is filled in. Sections 10.3 and 10.5 to 10.7 are filled in by later pull requests.
 
 ## Launch target
 
@@ -68,7 +68,7 @@ Failed live tasks, checked against the data with the command in [section 2](#2-m
 One agent task goes through these hops:
 
 1. The TUI sends `POST /v1/agent/messages` to the agent service ([main.py](../src/ospsd_team4_agent/main.py#L77-L116)). The agent holds no state of its own and forwards the user's bearer token.
-2. The agent loads and saves the conversation through the product API (`GET` and `PUT /v1/agent-context`, [conversation.py](../src/ospsd_team4_agent/conversation.py#L39-L54)). It also does a `GET` before each model call and each tool call, to check that the run was not cancelled (`check_active`, [main.py](../src/ospsd_team4_agent/main.py#L93-L95)).
+2. The agent loads and saves the conversation through the product API (`GET` and `PUT /v1/agent-context`, [conversation.py](../src/ospsd_team4_agent/conversation.py#L39-L69)). It also does a `GET` before each model call and each tool call, to check that the run was not cancelled (`check_active`, [main.py](../src/ospsd_team4_agent/main.py#L93-L95)).
 3. The agent calls Gemini `generateContent` ([gemini.py](../src/ospsd_team4_agent/gemini.py#L131)), up to 4 times per task.
 4. A tool call goes to the product API (`/v1/issue-status`, `/v1/focus-day` or `/v1/progress`).
 5. The product API calls Trello, Google Calendar or Dropbox with the user's own tokens, and reads and writes Postgres.
@@ -188,7 +188,7 @@ RPM is the limit that binds within a test, and RPD binds across a day. A 15-minu
 Code that enforces limits today:
 
 - **Per user:** the `api` and `write` limits in [`DEFAULT_LIMITS`](../src/ospsd_team4_product/ratelimit.py#L70), counted in Postgres so that every instance shares one count, and applied in [`current_user` and `write_user`](../src/ospsd_team4_product/auth/dependencies.py#L46-L62) through [`enforce`](../src/ospsd_team4_product/ratelimit.py#L186). Over the limit the user gets 429 `rate_limited` with `Retry-After`.
-- **Per agent run:** [`RUN_SECONDS`, `MAX_MODEL_INPUT_BYTES` and `MAX_TOOL_CALLS`](../src/ospsd_team4_agent/service.py#L60-L62), and the [4-turn loop](../src/ospsd_team4_agent/service.py#L229), which bound one task to at most 4 Gemini calls, 8 tool calls, 48,000 bytes of input and 50 s.
+- **Per agent run:** [`RUN_SECONDS`, `MAX_MODEL_INPUT_BYTES` and `MAX_TOOL_CALLS`](../src/ospsd_team4_agent/service.py#L61-L63), and the [4-turn loop](../src/ospsd_team4_agent/service.py#L230), which bound one task to at most 4 Gemini calls, 8 tool calls, 48,000 bytes of input and 50 s.
 - **Per Gemini call:** a [30 s timeout](../src/ospsd_team4_agent/gemini.py#L148) and [`maxOutputTokens` of 1,024](../src/ospsd_team4_agent/gemini.py#L137).
 - **Postgres:** [`POOL_MAX_SIZE = 5`](../src/ospsd_team4_product/store.py#L50) per instance.
 
@@ -216,9 +216,32 @@ Nothing yet limits how many agent runs happen at once. Today, when Gemini answer
 
 To do (see #163).
 
-## 10.4 Dependency failure behaves as predicted
+## 10.4 Dependency failures and recovery
 
-To do (see #163).
+| Dependency failure | What the user sees | How to detect it | How to recover |
+| --- | --- | --- | --- |
+| Gemini stalls before returning a tool call | The agent answers “Time limit reached. No changes were submitted.” Resuming the conversation shows the same answer. | The agent records a time-limit stop. In the controlled test, the product received zero workflow requests. | Retry the question once Gemini responds. If Gemini is rate-limiting requests, reduce traffic before retrying. |
+| Google Calendar fails while confirming a Focus Day | The booking reports partial completion and lists the events already created. | Check `failed_step`, `created`, `retryable`, and `may_have_applied` in the response. | When Calendar recovers, replay the returned plan with its created-event IDs and connection IDs so the product can finish the missing blocks. |
+| Postgres becomes unavailable | Operations that need a session or stored state can fail. The outcome of an interrupted confirmation may be uncertain. | Check product logs for database connection errors. Authentication store failures are recorded as `store_unavailable`. | Restore database connectivity and verify a signed-in read. For an interrupted write, inspect the plan and provider records before retrying. |
+| A provider token is revoked | The affected workflow asks the user to reconnect and reports HTTP 409 with `reconnect_required`. | Check the provider and reason in the error response. | Reconnect the affected account, inspect any partial result, and request a fresh preview before approving another change. |
+| A Render free service wakes from a cold start | The first request can be slow or time out while the product API or agent starts. | Check `/readyz` on each service, then try a signed-in read. | Once both services are ready, retry the read or preview. If a confirmation timed out, check its outcome before submitting another write. |
+
+### Controlled test results
+
+Both tests passed in 0.30 seconds on macOS with Python 3.14.7 and pytest 9.2.0. The test file was added locally on top of commit `8a7a18880b0efcba875fb62d2b27adf92b07d54d`. The tests exercised the application routes with fake dependencies and in-memory state.
+
+- **Gemini timeout.** We expected the user to receive a timeout answer before the agent dispatched a workflow. The test shortened the deadline to 0.1 seconds and delayed the model response beyond it. The agent returned HTTP 200 with the timeout answer and no proposal. Resuming showed the same answer. The test recorded one model request and zero product workflow requests.
+- **Calendar outage.** We expected the first event to survive a failure while creating the second. Confirmation returned HTTP 502 with `status: partial` at `create_events`. The response recorded `demo-1` as `fake-event-1`, and the standup document was still absent. Replay returned HTTP 200, preserved the first event ID, finished with exactly three calendar events, and wrote the document.
+
+The Postgres, revoked-token, and Render cold-start rows describe expected behavior and recovery steps. They were not exercised in this run.
+
+From `product/`, reproduce the two controlled failures with:
+
+```sh
+uv run --locked pytest -v tests/test_launch_dependency_failures.py
+```
+
+[Controlled tests](../tests/test_launch_dependency_failures.py) · [Earlier Calendar replay evidence](evidence/calendar-failure.md) · [Product error reference](ERRORS.md)
 
 ## 10.5 A release can be stopped
 

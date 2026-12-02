@@ -1,11 +1,14 @@
 import json
 from collections.abc import Callable
 
+import pytest
+from textual.content import Content
 from textual.pilot import Pilot
 from textual.widgets import Input, Static
 
 from focus_day_tui.agent_screen import PREVIEW_LABEL, AgentScreen
 from focus_day_tui.app import FocusDayApp, FocusDayScreen
+from tests.bodies import DOC_PREVIEW
 from tests.conftest import FakeApi, settle, signed_in
 
 
@@ -73,6 +76,7 @@ async def test_agent_screen_shows_exact_focus_day_preview(
             "answer": "Here is your proposed focus day.",
             "proposal": {
                 "day": "2026-12-01",
+                "doc_preview": DOC_PREVIEW,
                 "plan": {
                     "blocks": [
                         {
@@ -110,13 +114,41 @@ async def test_agent_screen_shows_exact_focus_day_preview(
         assert "Draft the design doc" in visible_text
         assert "09:00" in visible_text
         assert "10:30" in visible_text
+        preview = app.screen.query_one("#agent-doc-preview", Static).render()
+        assert isinstance(preview, Content)
+        assert str(preview) == DOC_PREVIEW
+        assert not preview.spans
         assert api.posts == []
         assert not app.screen.query_one("#agent-approve").display
 
+        replacement = "# Revised standup\n"
+        api.reply(
+            200,
+            {
+                "answer": "Revised proposal.",
+                "proposal": {
+                    "day": "2026-12-01",
+                    "plan": {"blocks": [], "unscheduled": []},
+                    "doc_preview": replacement,
+                },
+            },
+        )
+        await pilot.click("#agent-resume")
+        await settle(pilot)
+        widget = app.screen.query_one("#agent-doc-preview", Static)
+        assert str(widget.render()) == replacement
 
+        api.reply(200, {"answer": "Conversation cleared."})
+        await pilot.click("#agent-cancel")
+        await settle(pilot)
+        assert str(widget.render()) == ""
+
+
+@pytest.mark.parametrize("confirmation_status", [200, 412])
 async def test_approve_submits_the_exact_focus_day_proposal_once(
     make_app: Callable[..., FocusDayApp],
     api: FakeApi,
+    confirmation_status: int,
 ) -> None:
     approval_id = "1a59c168-9814-4391-83c3-6405793bb245"
     agent_url = "http://agent.test"
@@ -140,10 +172,16 @@ async def test_approve_submits_the_exact_focus_day_proposal_once(
                 "approval_id": approval_id,
                 "day": "2026-12-01",
                 "plan": plan,
+                "doc_preview": DOC_PREVIEW,
             },
         },
     )
-    api.reply(200, {"answer": "Your focus day is booked."})
+    api.reply(
+        confirmation_status,
+        {"answer": "Your focus day is booked."}
+        if confirmation_status == 200
+        else {"detail": "The proposal changed since you reviewed it."},
+    )
     app = make_app(agent_url=agent_url)
 
     async with app.run_test(size=(120, 40)) as pilot:
@@ -163,6 +201,8 @@ async def test_approve_submits_the_exact_focus_day_proposal_once(
 
         await pilot.click("#agent-approve")
         await settle(pilot)
+        assert str(app.screen.query_one("#agent-doc-preview", Static).render()) == ""
+        assert not app.screen.query_one("#agent-approve").display
 
         posts = [r for r in api.requests if r.method == "POST"]
         assert [r.url.path for r in posts] == ["/v1/agent/messages", confirm_path]
@@ -246,7 +286,12 @@ async def test_preview_label_is_shown_for_focus_day_and_progress_proposals(
 ) -> None:
     approval_id = "1a59c168-9814-4391-83c3-6405793bb245"
     plan: dict[str, object] = {"blocks": [], "unscheduled": []}
-    focus_day = {"approval_id": approval_id, "day": "2026-12-01", "plan": plan}
+    focus_day = {
+        "approval_id": approval_id,
+        "day": "2026-12-01",
+        "plan": plan,
+        "doc_preview": DOC_PREVIEW,
+    }
     progress = {
         "approval_id": approval_id,
         "day": "2026-12-01",
@@ -274,6 +319,7 @@ async def test_preview_label_is_not_shown_after_confirming_or_without_proposal(
         "approval_id": approval_id,
         "day": "2026-12-01",
         "plan": {"blocks": [], "unscheduled": []},
+        "doc_preview": DOC_PREVIEW,
     }
     api.reply(200, {"answer": "Preview ready.", "proposal": proposal})
     api.reply(200, {"answer": "Your focus day is booked."})
