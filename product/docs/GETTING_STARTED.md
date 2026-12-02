@@ -45,17 +45,21 @@ Section 7 uses a Trello list called **OSPSD-class-list** that every group can
 add cards to. Your group's Trello account must be a member of the board that
 holds it.
 
-> **TODO (Tyler):** how to request an invite to the board holding
-> OSPSD-class-list (board link / who to send your Trello username to).
+The list is on this board: <https://trello.com/b/IAnpbGRl/my-trello-board>.
+
+- **Graders** have already been added. Nothing to do.
+- **Sister teams:** email [ta2585@nyu.edu](mailto:ta2585@nyu.edu) to
+  request an invite. Include your group name and your group's Trello
+  username or email. Once you accept the invite, OSPSD-class-list appears
+  under **Choose list** in Focus Day.
 
 A free Trello workspace allows at most 10 members, so the class board can
 hold only a limited number of accounts. Use one Trello account per group.
 
 ### Support
 
-Our support channel is a GitHub Discussions thread.
-
-> **TODO (Tyler):** support link (the Discussions thread URL).
+Our support channel is a GitHub Discussions thread:
+<https://github.com/Tyler-Arciniaga/OSPSD-Team-4/discussions/175>.
 
 [Section 11](#11-getting-help) says what to include when you ask for help.
 
