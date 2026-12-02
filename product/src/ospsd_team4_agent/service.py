@@ -50,8 +50,9 @@ class FocusDayProposal(FocusDayArgs):
     doc_preview: str
     approval_id: UUID | None = None
     # Issues left out because a teammate planned them recently. Shown only:
-    # never sent back on confirm (the product recomputes them).
-    skipped_issues: list[SkippedIssueModel] = Field(default_factory=list)
+    # never sent back on confirm (the product recomputes them). None, not [],
+    # when absent, so a proposal saved before this field round-trips exactly.
+    skipped_issues: list[SkippedIssueModel] | None = None
 
 
 class ProgressProposal(ProgressArgs):
@@ -332,7 +333,7 @@ async def _run(
                                 "plan": result.get("plan"),
                                 "doc_preview": result.get("doc_preview"),
                                 "approval_id": result.get("approval_id"),
-                                "skipped_issues": result.get("skipped_issues") or [],
+                                "skipped_issues": result.get("skipped_issues"),
                             }
                         )
                 call_day: date | None = None
