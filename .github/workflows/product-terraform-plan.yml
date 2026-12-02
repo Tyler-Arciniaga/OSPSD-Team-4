@@ -35,6 +35,7 @@ jobs:
     env:
       TF_IN_AUTOMATION: "1"
       TF_INPUT: "0"
+      TF_VAR_agent_env_group_id: ${{ vars.PRODUCT_AGENT_ENV_GROUP_ID }}
       TF_VAR_secrets_env_group_id: ${{ vars.PRODUCT_SECRETS_ENV_GROUP_ID }}
       # Pull requests from forks get no secrets: format, validation and tests
       # only. The plan also needs the environment group ID.

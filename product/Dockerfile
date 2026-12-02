@@ -66,4 +66,4 @@ USER app
 EXPOSE 8000
 
 # The platform sets PORT; exec makes uvicorn PID 1 so it receives SIGTERM.
-CMD ["sh", "-c", "exec uvicorn ospsd_team4_product.main:app --host 0.0.0.0 --port \"${PORT}\" --proxy-headers --forwarded-allow-ips \"${FORWARDED_ALLOW_IPS}\""]
+CMD ["sh", "-c", "exec uvicorn \"${ASGI_APP:-ospsd_team4_product.main:app}\" --host 0.0.0.0 --port \"${PORT}\" --proxy-headers --forwarded-allow-ips \"${FORWARDED_ALLOW_IPS}\""]
