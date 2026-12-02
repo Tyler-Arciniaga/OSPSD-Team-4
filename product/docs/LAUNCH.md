@@ -1,6 +1,6 @@
 # Level 5 readiness record
 
-This is the readiness record for HW3 Level 5 (issue #163). It follows one launch target from its declared load to a launch decision. Section 10.4 is filled in. Sections 10.3 and 10.5 to 10.7 are filled in by later pull requests.
+This is the readiness record for HW3 Level 5 (issue #163). It follows one launch target from its declared load to a launch decision. Sections 10.1, 10.2, 10.4, the 10.5 rollout plan and the 10.7 launch decision are filled in. Section 10.3, the 10.5 stop switch and its test, and 10.6 are filled in by later pull requests.
 
 ## Launch target
 
@@ -247,7 +247,35 @@ uv run --locked pytest -v tests/test_launch_dependency_failures.py
 
 ## 10.5 A release can be stopped
 
-To do (see #163). This section will hold the rollout plan: how Tyler advances each cohort, the gates between cohorts, and the stop action.
+### Rollout plan
+
+Tyler (final release coordinator) is the only person who advances a cohort. The support channel is a GitHub Discussions thread.
+
+| Cohort | Who | How they get in | Advance when |
+| --- | --- | --- | --- |
+| 1 | Team 4, the 5 teammates | Already test users | The release candidate is deployed and the team has used it for at least one day |
+| 2 | Graders and sister teams, one shared Google account per sister team | Tyler adds each account as a Google test user and shares the sign-in instructions | The gates below hold for cohort 1 |
+| 3 | The class, each person signs in individually | Tyler announces the URL | The gates hold for cohort 2, and only while the Clerk (100 users) and Google (100 test users) caps leave room (see [10.7 risks](#remaining-risks)) |
+
+### Gates
+
+All of these must hold for the current cohort before Tyler advances.
+
+- Unexpected error rate is below the [10.1](#101-launch-criteria) target (fewer than 1 % 5xx or timeouts, 429s excluded), read from the product and agent logs on Render.
+- No correctness regression. Tyler spot-checks at least 5 completed agent tasks from the cohort (the proposal matches the request and nothing is written without approval). Tyler also re-runs `scripts/evaluate_agent.py` on the release candidate as in 10.1.
+- No sustained Gemini 429s in the agent logs over the last day of the cohort. The Gemini free tier is the tightest constraint (see [section 5](#5-the-tightest-constraint-and-the-code-that-enforces-it)).
+- No open support thread reports lost or wrong calendar or plan data.
+
+### Stop action
+
+1. Stop advancing and tell the current cohort in the Discussions thread.
+2. If the agent misbehaves (bad proposals, Gemini quota exhausted), flip the agent kill switch so new agent runs are refused while reads keep working. The switch is from #150 and is not on `main` yet. It and its test are added to this section by a later pull request.
+3. If the product API itself is bad, roll back to the known-good release with `uv run python -m scripts.release known-good --repo Tyler-Arciniaga/OSPSD-Team-4 --environment product-production`. Then run **Release (product)** with that commit and digest, per [DEPLOYMENT.md, Roll back](DEPLOYMENT.md#roll-back). A rollback does not undo calendar events or docs that a faulty release created.
+4. Resume the rollout only after the gates hold again.
+
+### Stop switch
+
+To do (see #150 and #163): the switch, and a test that shows agent runs refused while reads work.
 
 ## 10.6 Detection and recovery
 
@@ -255,4 +283,32 @@ To do (see #163).
 
 ## 10.7 Launch decision
 
-To do (see #163).
+### Decision
+
+**Ready with restrictions** for the release candidate.
+
+Restrictions:
+
+- Progressive rollout only, per [10.5](#105-a-release-can-be-stopped). The class cohort waits until the gates hold for graders and sister teams.
+- At most the declared load (10 active users). The Gemini free tier cannot serve the burst (see [10.2 section 3](#3-demand-at-the-declared-load-against-the-limits)).
+- Sister teams share one Google account each, to stay under the Clerk and Google 100-user caps.
+- Users must be members of the Trello workspace.
+- The agent kill switch (#150) must be on `main` before the class cohort.
+
+The release candidate commit is recorded when Turki tags the review prerelease. The 10.3 load test results may change this decision.
+
+### Remaining risks
+
+| Risk | User impact | Mitigation | Owner | Follow-up date |
+| --- | --- | --- | --- | --- |
+| Gemini free-tier quota (15 RPM, 500 RPD) | Agent answers fail with 429 under bursts or heavy days; no clear message or `Retry-After` yet (10.2 section 5 gap) | Concurrency cap `AGENT_MAX_CONCURRENT_RUNS` (10.3); gate on Gemini 429s; paid Tier 1 as fallback | Tyler | 2026-12-09 |
+| Render free-plan cold starts (#162) | First request after idle is slow or times out | Wake both services first (#162); retry once `/readyz` is ready | Tyler | 2026-12-09 |
+| Free Postgres expires 30 days after creation and has no backups | All plans, sessions and connections lost at expiry or on failure | Check creation date; `pg_dump` backup runbook (10.6); upgrade or recreate before expiry, per the renewal note in [DEPLOYMENT.md](DEPLOYMENT.md) | Chan | 2026-12-09 |
+| Clerk development instance: 100-user cap and per-IP sign-in limit | Sign-in refused past 100 users, or for many users behind one IP (e.g. a classroom network) | Shared account per sister team; move to a Clerk production instance before the class cohort grows | Tyler | 2026-12-09 |
+| Trello OAuth restricted to the workspace | Users outside the Trello workspace cannot connect Trello | Add cohort members to the workspace before they start | Tyler | 2026-12-09 |
+| Google unverified-app screen and 100-user cap | Users see a warning screen; new users refused past 100 | Shared account per sister team; Google verification if the class cohort needs more | Tyler | 2026-12-09 |
+| Dropbox production review after 50 linked users | New Dropbox connections refused past 50 users | Stay under 50 linked users; apply for production review before the class cohort | Tyler | 2026-12-09 |
+
+### Release
+
+To do (see #163): Turki tags the review prerelease on the release candidate, a teammate verifies a fresh checkout, Tyler publishes the final release.
