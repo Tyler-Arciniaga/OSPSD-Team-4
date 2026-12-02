@@ -16,6 +16,7 @@ from ospsd_team4_agent.controls import tool_unavailable
 from ospsd_team4_agent.gemini import ask_gemini
 from ospsd_team4_agent.summary import (
     DECLINED,
+    INCOMPLETE,
     summarize_call,
     summarize_exchange,
 )
@@ -44,6 +45,7 @@ class FocusDayProposal(FocusDayArgs):
 
     plan: PlanModel
     doc_preview: str
+    calendar_titles: dict[str, str] | None = None
     approval_id: UUID | None = None
 
 
@@ -218,12 +220,20 @@ async def _run(
 
         if check_active:
             await check_active()
-        reply = await ask_gemini(
-            gemini_client,
-            model=model,
-            api_key=api_key,
-            contents=conversation,
-        )
+        try:
+            reply = await ask_gemini(
+                gemini_client,
+                model=model,
+                api_key=api_key,
+                contents=conversation,
+            )
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code != 429 and not exc.response.is_server_error:
+                raise
+            return AgentResult(
+                answer="The model is busy. Nothing was changed; try again in a minute.",
+                summary=INCOMPLETE,
+            )
         if is_safety_block(reply):
             # The actor is unknown here: the agent holds only the forwarded token.
             security_log.emit(
@@ -302,6 +312,7 @@ async def _run(
                                 "day": args.day,
                                 "plan": result.get("plan"),
                                 "doc_preview": result.get("doc_preview"),
+                                "calendar_titles": result.get("calendar_titles"),
                                 "approval_id": result.get("approval_id"),
                             }
                         )
@@ -316,7 +327,9 @@ async def _run(
                         call_day = None
                 outcomes.append(summarize_call(name, call_args, result, call_day))
                 feedback = {
-                    key: value for key, value in result.items() if key != "approval_id"
+                    key: value
+                    for key, value in result.items()
+                    if key not in {"approval_id", "calendar_titles"}
                 }
                 response = {
                     "name": name,

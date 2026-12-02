@@ -218,7 +218,7 @@ async def confirm_review(
             raise HTTPException(404, "No pending approval for this session.")
         expected = saved.model_dump(
             mode="json",
-            exclude={"approval_id", "doc_preview"},
+            exclude={"approval_id", "doc_preview", "calendar_titles"},
         )
         if "plan" in expected:
             expected["approved_plan"] = expected.pop("plan")
@@ -238,13 +238,13 @@ async def confirm_review(
         try:
             if not (await read_controls(product))[tool]:
                 raise HTTPException(503, tool_unavailable(tool))
-        except (httpx.HTTPError, HTTPException):
+        except httpx.HTTPError, HTTPException:
             # Nothing was submitted. Restore the review only if the product
             # still permits context writes and this revision still owns it.
             state.document.phase = "review"
             try:
                 await conversation.save(product, state)
-            except (httpx.HTTPError, HTTPException):
+            except httpx.HTTPError, HTTPException:
                 logger.warning("Could not restore agent review after control check")
             raise
         try:
