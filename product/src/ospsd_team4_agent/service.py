@@ -137,6 +137,24 @@ def is_safety_block(reply: dict[str, object]) -> bool:
     return False
 
 
+def token_counts(reply: dict[str, object]) -> tuple[int, int]:
+    """Prompt and output tokens from `usageMetadata`; missing counts are 0.
+
+    Output tokens include `thoughtsTokenCount`, which Gemini bills as output.
+    """
+    usage = reply.get("usageMetadata")
+    if not isinstance(usage, dict):
+        return 0, 0
+
+    def count(key: str) -> int:
+        value = usage.get(key)
+        return value if isinstance(value, int) else 0
+
+    return count("promptTokenCount"), count("candidatesTokenCount") + count(
+        "thoughtsTokenCount"
+    )
+
+
 def get_model_turn(reply: dict[str, object]) -> dict[str, object]:
     """Extract Gemini's first response so the agent can inspect its parts."""
     candidates = reply.get("candidates")
@@ -205,6 +223,8 @@ async def _run(
     outcomes: list[str] = []
     calls = 0
     input_bytes = 0
+    total_prompt_tokens = 0
+    total_output_tokens = 0
     started = monotonic()
     for turn_number in range(1, 5):
         input_bytes += len(json.dumps(conversation).encode())
@@ -213,11 +233,22 @@ async def _run(
 
         if check_active:
             await check_active()
+        model_started = monotonic()
         reply = await ask_gemini(
             gemini_client,
             model=model,
             api_key=api_key,
             contents=conversation,
+        )
+        prompt_tokens, output_tokens = token_counts(reply)
+        total_prompt_tokens += prompt_tokens
+        total_output_tokens += output_tokens
+        logger.info(
+            "agent_model turn=%d prompt_tokens=%d output_tokens=%d elapsed_ms=%d",
+            turn_number,
+            prompt_tokens,
+            output_tokens,
+            int((monotonic() - model_started) * 1000),
         )
         if is_safety_block(reply):
             # The actor is unknown here: the agent holds only the forwarded token.
@@ -324,9 +355,13 @@ async def _run(
             conversation.append({"role": "user", "parts": tool_responses})
         elif answer_parts:
             logger.info(
-                "agent_stop reason=answer turns=%d calls=%d elapsed_ms=%d",
+                "agent_stop reason=answer turns=%d calls=%d model_calls=%d "
+                "prompt_tokens=%d output_tokens=%d elapsed_ms=%d",
                 turn_number,
                 calls,
+                turn_number,
+                total_prompt_tokens,
+                total_output_tokens,
                 int((monotonic() - started) * 1000),
             )
             answer, counts = redact("\n".join(answer_parts))

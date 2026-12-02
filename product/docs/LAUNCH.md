@@ -1,0 +1,231 @@
+# Level 5 readiness record
+
+This is the readiness record for HW3 Level 5 (issue #163). It follows one launch target from its declared load to a launch decision. Sections 10.3 to 10.7 are filled in by later pull requests.
+
+## Launch target
+
+### Audience
+
+The launch is progressive. Tyler decides when to move to the next cohort.
+
+1. **Team 4.**
+2. **Graders and sister teams.** Each sister team shares one Google account. This keeps us under the Clerk development instance's 100-user cap and under Google's 100-test-user cap for an unverified app.
+3. **The class**, each person signing in individually.
+
+How a cohort is advanced and stopped is in [10.5](#105-a-release-can-be-stopped).
+
+### Declared load
+
+The load test uses **10 simulated users for 15 minutes**. Each user does three things.
+
+| Activity | Rate per user | Requests |
+| --- | --- | --- |
+| Browse | One request every 10 s, rotating through `GET /v1/me`, `GET /v1/connections` and `GET /v1/issue-status` | 6 per minute |
+| Agent task | One task every 3 minutes (`POST /v1/agent/messages`) | See [the trace](#1-the-request-path-per-journey) |
+| Direct focus day | One `POST /v1/focus-day` propose and one confirm every 5 minutes, each time for a different day | 0.4 per minute |
+
+Resulting rates:
+
+- Users' clients send about **1.1 requests per second**: 1.0 browse, 0.07 direct focus day and 0.06 agent.
+- The product API sees about **1.5 requests per second** (87 per minute), because each agent task makes about 7 product API requests of its own.
+- The agent service receives **3.3 tasks per minute** (10 users, one task per 3 minutes).
+- Over 15 minutes that is about 900 browse requests, 50 agent tasks, 30 propose and confirm pairs and 1,310 product API requests.
+
+Traffic mix at the product API. The agent split is an assumption: half of the tasks are lookups, a quarter are focus-day previews and a quarter are progress previews.
+
+| Request | Per minute | Share |
+| --- | ---: | ---: |
+| `GET /v1/me` (browse) | 20.0 | 22.9 % |
+| `GET /v1/connections` (browse) | 20.0 | 22.9 % |
+| `GET /v1/issue-status` (browse 20.0, agent lookups 1.7) | 21.7 | 24.8 % |
+| `GET /v1/agent-context` (agent) | 13.3 | 15.3 % |
+| `PUT /v1/agent-context` (agent) | 6.7 | 7.6 % |
+| `POST /v1/focus-day` (direct propose 2.0, confirm 2.0, agent preview 0.8) | 4.8 | 5.5 % |
+| `POST /v1/progress` (agent preview) | 0.8 | 1.0 % |
+| **Total** | **87.3** | **100 %** |
+
+The test runs for 15 minutes at this load. It is followed by a burst stage with 3 times the users (30) arriving at once. The burst is tested in [10.3](#103-declared-load-tested).
+
+## 10.1 Launch criteria
+
+Each target is a number, a window and a method. Status is updated when 10.3 runs.
+
+| Metric | Target | Justification | How measured | Status |
+| --- | --- | --- | --- | --- |
+| API latency, ordinary requests (`/v1/me`, `/v1/connections`, `/v1/issue-status`, `/v1/agent-context`) | p95 at most 500 ms, p99 at most 1.5 s, over the 15-minute declared stage. Cold starts on Render's free plan are excluded and reported separately (#162). | User need. The TUI shows these in screens a person is waiting on, and 0.5 s feels immediate. A request makes 3 to 15 short Postgres statements ([trace](#1-the-request-path-per-journey)), so tens of milliseconds are expected. | Locust, per operation, against the local compose stack. | To measure in 10.3 |
+| Agent task completion time, excluding human approval | p95 at most 10 s, over the declared stage. Every run is bounded by `RUN_SECONDS = 50`. | Measured model-side p95 is 2.36 s for a whole task ([below](#2-measured-model-usage-per-task)). Add about 7 product requests at the 0.5 s API target (3.5 s at most if they were all sequential and all at p95) for 5.9 s, and leave about 40 % for Gemini variance. | Locust, time from `POST /v1/agent/messages` to its response. | To measure in 10.3 |
+| Unexpected error rate | Fewer than 1 % of requests at the declared load (13 of 1,310) are 5xx or time out, excluding 429s. | User need: a signed-in user should rarely see a failure that is not their own doing. At the declared load every per-user limit has more than 10 times headroom, so any failure is unexpected. | Locust failure count, with 429 responses recorded as their own result. | To measure in 10.3 |
+| 429 rejections | Reported separately. At the declared load, 0 `rate_limited`, which means no user is near their own limit. Under the burst, a 429 is acceptable if it has a clear message and a `Retry-After` header. | Capacity estimate: per-user demand is about 9 requests per minute against 120 ([below](#3-demand-at-the-declared-load-against-the-limits)). The burst exceeds what the free Gemini quota can serve, so refusing early is the intended behavior. | Locust counts `rate_limited` and, from 10.3, `agent_busy` as their own results, and checks the header and message. | To measure in 10.3. Known gap: today a Gemini 429 reaches the user without `Retry-After` or a clear message ([below](#5-the-tightest-constraint-and-the-code-that-enforces-it)). |
+| Task correctness | 100 % of the 20 live agent evaluation cases pass on a run with no Gemini 429s (20 of 20), and 4 of 4 scripted scenarios pass. | Measured: all 4 scripted scenarios passed, and every one of the 20 live trial IDs has a passing run, with two separate 11 of 11 runs after the routing fix ([AGENT_LEVEL3.md](AGENT_LEVEL3.md#results)). Of the 32 tasks in which Gemini answered every call, 31 passed. The target is not lower than this. | `scripts/evaluate_agent.py` (`--live` for Gemini), as in [AGENT_LEVEL3.md](AGENT_LEVEL3.md#running-the-evaluation). | Met at Level 3. Re-run on the release candidate. |
+| Isolation and approval | 0 cross-user reads and 0 confirms without a valid approval, during and after the load. | The rubric's section 9 checks must hold under load, not only in a quiet test. | Locust assertions, plus `tests/security/` re-run against the same stack. | To measure in 10.3 |
+
+Failed live tasks, checked against the data with the command in [section 2](#2-measured-model-usage-per-task): 13 of the 44 logged tasks failed. 12 of them contain a Gemini 429 and no passing task does, so those failures were the free-tier quota. The 13th is trial `progress-4`, where Gemini looked up the issue before proposing progress. It got all four answers (HTTP 200) and failed on the unneeded lookup. The routing instruction was changed, and the trial passed afterward.
+
+## 10.2 Capacity across the request path
+
+### 1. The request path per journey
+
+One agent task goes through these hops:
+
+1. The TUI sends `POST /v1/agent/messages` to the agent service ([main.py](../src/ospsd_team4_agent/main.py#L77-L116)). The agent holds no state of its own and forwards the user's bearer token.
+2. The agent loads and saves the conversation through the product API (`GET` and `PUT /v1/agent-context`, [conversation.py](../src/ospsd_team4_agent/conversation.py#L39-L54)). It also does a `GET` before each model call and each tool call, to check that the run was not cancelled (`check_active`, [main.py](../src/ospsd_team4_agent/main.py#L93-L95)).
+3. The agent calls Gemini `generateContent` ([gemini.py](../src/ospsd_team4_agent/gemini.py#L131)), up to 4 times per task.
+4. A tool call goes to the product API (`/v1/issue-status`, `/v1/focus-day` or `/v1/progress`).
+5. The product API calls Trello, Google Calendar or Dropbox with the user's own tokens, and reads and writes Postgres.
+
+Counts per journey, read from the code. A task with `T` model calls and `C` tool calls makes `3 + T + 2C` product API requests: one load and one save at the start, one `check_active` per model call and per tool call, one tool request and one final save. Every product API request counts against the `api` scope (120 per minute per user). A request that goes through `write_user` also counts against `write` (20 per minute per user): `PUT /v1/agent-context`, `POST /v1/focus-day` and `POST /v1/progress`, whether they propose or confirm ([dependencies.py](../src/ospsd_team4_product/auth/dependencies.py#L46-L62)).
+
+| Journey | Model calls | Product API requests (`api` / `write`) | Trello | Calendar | Dropbox | Postgres statements (each its own pooled transaction) |
+| --- | ---: | --- | ---: | ---: | ---: | --- |
+| Agent lookup (`get_issue_status`) | 2 | 7 (7 / 2) | 1 | 0 | 0 | 26 to 28 |
+| Agent focus-day preview | 2 | 7 (7 / 3) | 1 | 0 | 1 | about 36 |
+| Agent progress preview | 2 | 7 (7 / 3) | 0 | 0 | 0 | about 33 |
+| Direct focus-day propose | 0 | 1 (1 / 1) | 1 | 0 | 1 | about 16 |
+| Focus-day confirm | 0 | 1 (1 / 1) | 1 | one per block, about 3 | about 3 | about 17, plus one extra connection |
+| Browse: `/v1/me` | 0 | 1 (1 / 0) | 0 | 0 | 0 | about 15 |
+| Browse: `/v1/connections` | 0 | 1 (1 / 0) | 0 | 0 | 0 | about 14 |
+| Browse: `/v1/issue-status` | 0 | 1 (1 / 0) | 1 | 0 | 0 | 6 to 8 |
+
+How the columns were counted:
+
+- **Model calls** are the typical two: one that chooses a tool and one that writes the answer. The measured mean over all tasks is 2.09 and the maximum is 4 ([below](#2-measured-model-usage-per-task)). A task that needs more tool calls makes more requests by the formula above.
+- **Product API requests** use `T = 2` and `C = 1`. That is 4 `GET /v1/agent-context`, 2 `PUT /v1/agent-context` and the tool request. Measured over the 44 evaluation tasks the tool requests average 1.1 per task, so 7 is the typical count.
+- **Postgres statements.**
+  - Every authenticated `/v1/*` request starts with a session lookup and an `api` counter upsert (2 statements). A write route adds a `write` counter upsert (3). The session's `last_used_at` is also updated, at most once a minute per session ([auth/store.py](../src/ospsd_team4_product/auth/store.py#L339-L365)).
+  - `GET /v1/agent-context` adds 1 read, and `PUT` adds 1 write.
+  - Each connection read is one statement. `GET /v1/connections` reads each of 3 providers once for its record and 3 more times for `status()`, so 12 reads. `GET /v1/me` adds the account read.
+  - Building the providers for an operation reads each needed connection 3 times (`_build`, [connections/service.py](../src/ospsd_team4_product/connections/service.py#L201-L211)): 3 for issue-status, 6 for progress, 9 for focus day. A token refresh adds a locked transaction, but only when a token is about to expire.
+  - Issue-status adds 3 reads when an approved plan exists (plans, progress log, remaining percent) and 1 when it does not.
+  - A proposal saves its approval (`create_approval`, one transaction with a delete and an insert). A confirm uses it up (`take_approval`, one transaction).
+  - Focus-day confirm saves the plan (`save_plan`, one transaction: the plan row, a delete, and one insert per block) and takes a per-user advisory lock on its own connection outside the pool ([store.py](../src/ospsd_team4_product/store.py#L631-L660)).
+  - The agent journeys add 4 context reads (3 statements each) and 2 saves (4 each) to the tool request's own count.
+- **Calendar and Dropbox on confirm** depend on the data. Calendar gets one `create` per planned block. The eval fixtures plan 3. Dropbox gets a metadata check, then a `replace` that falls back to a `create` for a new document, so 2 to 3 calls.
+- A preview is read-only for Calendar: the agent sends no busy intervals, so the planner makes no Calendar call.
+- Counts are approximate where noted. They are not instrumented. 10.3 will check them against Postgres and request logs on the compose stack.
+
+### 2. Measured model usage per task
+
+Level 3 evaluation logs are the only measured Gemini data so far: 5 files, `product/docs/evidence/agent-gemini-*.jsonl`, run sequentially with model `gemini-3.5-flash-lite` on the free tier. Reproduce the numbers from `product/`:
+
+```sh
+uv run python -m scripts.agent_usage docs/evidence/agent-gemini-*.jsonl
+```
+
+Result over all 5 files (44 tasks, 92 model calls):
+
+| Measure | Value |
+| --- | --- |
+| Tasks, successes | 44, 31 |
+| Model calls per task | mean 2.09, max 4 |
+| Input tokens per task | mean 1,318, max 3,081 |
+| Output tokens per task | mean 85, max 174 |
+| Task elapsed time | p50 1.36 s, p95 2.36 s, max 2.50 s |
+| Model call latency (92 calls) | p50 0.92 s, p95 2.16 s |
+| Gemini 429 turns | 12 |
+| Product requests by path | `/v1/issue-status` 35, `/v1/progress` 8, `/v1/focus-day` 5 |
+
+The script prints the same figures per scenario (focus, lookup, injected lookup, progress). Percentiles use the nearest-rank method. A turn with a 429 has no usage, so it counts as 0 tokens but still counts as a model call and as latency.
+
+**Logging in the agent.** From this change, the agent logs token counts for every Gemini call, so the numbers above can be re-measured from real runs without the evaluation harness. Example lines:
+
+```
+agent_model turn=1 prompt_tokens=976 output_tokens=28 elapsed_ms=640
+agent_stop reason=answer turns=2 calls=1 model_calls=2 prompt_tokens=1551 output_tokens=121 elapsed_ms=1900
+```
+
+Counts come from Gemini's `usageMetadata`. A missing count is logged as 0. `thoughtsTokenCount` is added to the output tokens, since Gemini bills thinking tokens as output. The logs hold only numbers, never prompt or model text.
+
+**Approximate cost if we moved to the paid tier** (at $0.30 per 1M input tokens and $2.50 per 1M output tokens). The free tier costs $0.
+
+| | Input | Output | Total |
+| --- | ---: | ---: | ---: |
+| Mean task (1,318 in, 85 out) | $0.00040 | $0.00021 | **about $0.0006** |
+| Largest task (3,081 in, 174 out) | $0.00092 | $0.00044 | about $0.0014 |
+| One 15-minute declared-load test (50 tasks) | | | about $0.03 |
+
+### 3. Demand at the declared load against the limits
+
+Declared load: 3.3 tasks per minute and 87 product API requests per minute. Burst: 30 users start a task at once. Per-task figures come from [sections 1](#1-the-request-path-per-journey) and [2](#2-measured-model-usage-per-task).
+
+| Resource | Limit | Demand at declared load | Demand in the burst (30 tasks at once) | Verdict |
+| --- | --- | --- | --- | --- |
+| Gemini requests per minute | `TODO(Tyler): RPM from AI Studio` | 3.3 x 2.09 = **7 per minute** | 30 x 2.09 = **63 calls** within a few seconds | Quota binds. See [section 4](#4-gemini-free-tier-limits). |
+| Gemini tokens per minute | `TODO(Tyler): TPM from AI Studio` | 3.3 x 1,318 = 4.4k input and 0.3k output per minute | 30 x 1,318 = 39.5k input tokens at once | Unknown until the limit is read. |
+| Gemini requests per day | `TODO(Tyler): RPD from AI Studio` | About 105 calls per 15-minute test | Same order again | Unknown until the limit is read. A day of use by the class also counts. |
+| Trello | 100 requests per 10 s per token (as stated in #163) | 26 per minute for all users, about 2.7 per minute per user (their own token) | One or two requests per user | Far below. |
+| Google Calendar | 600 requests per minute per user (as stated in #163) | Only on confirm: about 3 per block, 6 to 10 per minute for all users | One user's confirms only | Far below. A shared Google account per sister team puts several people on one user's limit, but still far below. |
+| Dropbox | No fixed number published | About 9 per minute for all users | One or two per user | Not a constraint at this load. |
+| Postgres pool | `POOL_MAX_SIZE = 5` connections per instance ([store.py](../src/ospsd_team4_product/store.py#L50)) | 890 statements per minute, 15 per second. At an assumed 10 ms each: about 0.15 connections busy on average | About 30 tasks x 15 statements per second at the same assumed 10 ms: 4 to 5 connections busy | Declared load is fine. The burst can fill the pool and queue statements. Statement time is an assumption that 10.3 measures. |
+| Render free plan | 1 instance each for the product, the agent and the database | Mostly idle | Same instance serves all 30 | Cold start after idle (#162), not a throughput limit here. |
+| Per-user limits | `api` 120 per minute, `write` 20 per minute | About 9 `api` and 1.2 `write` per user per minute | 7 `api` and 2 to 3 `write` per user in the burst | More than 10 times headroom. Not a constraint. |
+
+Little's law, L = λ·W (average work in flight = arrival rate x time in the system):
+
+- **Agent tasks in flight.** λ = 3.3 tasks per minute = 0.056 per second. W is about 2 s (the measured task p95 is 2.36 s). L = 0.056 x 2 = **about 0.1 task** in flight on average. If every task took the 10 s p95 target, L would be 0.6. If every task hit the 50 s bound, L would be 2.8.
+- **Product API requests in flight.** λ = 1.46 per second. Taking an assumed mean of 0.2 s per request (to be measured in 10.3): L = **about 0.3 request**.
+- **Postgres connections in use.** λ = 15 statements per second, assumed 10 ms each: L = **about 0.15**.
+
+All of these are far below one instance's capacity. Concurrency is not the bottleneck at the declared load. The Gemini free-tier quota is, because it counts requests and tokens per minute and per day, whatever the concurrency.
+
+### 4. Gemini free-tier limits
+
+Google does not publish the free-tier limits. They are visible only in the AI Studio console for our project. Fill these in from the console.
+
+| Limit | Value | Declared load needs | Burst needs |
+| --- | --- | --- | --- |
+| Requests per minute (RPM) | `TODO(Tyler): RPM from AI Studio` | 7 | 63 |
+| Tokens per minute (TPM) | `TODO(Tyler): TPM from AI Studio` | 4.7k (4.4k input, 0.3k output) | 42k |
+| Requests per day (RPD) | `TODO(Tyler): RPD from AI Studio` | About 105 per test run | |
+
+**Evidence that the quota binds.** In the sequential Level 3 evaluation, **12 of 92 model calls (13 %)** were answered with HTTP 429. That run had one task at a time, with no concurrency at all. No other part of the path rejected a request.
+
+### 5. The tightest constraint, and the code that enforces it
+
+**The tightest constraint is the Gemini free-tier quota.** It was the only limit hit in measured runs, and the burst needs 63 calls where the sequential evaluation already hit it.
+
+Code that enforces limits today:
+
+- **Per user:** the `api` and `write` limits in [`DEFAULT_LIMITS`](../src/ospsd_team4_product/ratelimit.py#L70), counted in Postgres so that every instance shares one count, and applied in [`current_user` and `write_user`](../src/ospsd_team4_product/auth/dependencies.py#L46-L62) through [`enforce`](../src/ospsd_team4_product/ratelimit.py#L186). Over the limit the user gets 429 `rate_limited` with `Retry-After`.
+- **Per agent run:** [`RUN_SECONDS`, `MAX_MODEL_INPUT_BYTES` and `MAX_TOOL_CALLS`](../src/ospsd_team4_agent/service.py#L60-L62), and the [4-turn loop](../src/ospsd_team4_agent/service.py#L229), which bound one task to at most 4 Gemini calls, 8 tool calls, 48,000 bytes of input and 50 s.
+- **Per Gemini call:** a [30 s timeout](../src/ospsd_team4_agent/gemini.py#L148) and [`maxOutputTokens` of 1,024](../src/ospsd_team4_agent/gemini.py#L137).
+- **Postgres:** [`POOL_MAX_SIZE = 5`](../src/ospsd_team4_product/store.py#L50) per instance.
+
+Nothing yet limits how many agent runs happen at once. Today, when Gemini answers 429, `ask_gemini` raises an HTTP error and the agent's [`upstream_failure` handler](../src/ospsd_team4_agent/main.py#L64-L74) passes any 4xx status through. The user gets HTTP 429 with the text "The upstream request did not complete successfully." and no `Retry-After`. That does not meet the 10.1 target for a clear 429, and it is a known gap. A Gemini 5xx becomes 502 and a timeout becomes 504.
+
+**The agent concurrency cap is added in 10.3** as `AGENT_MAX_CONCURRENT_RUNS`. Proposed default: **3**. The reasoning:
+
+- Declared load needs 0.1 runs in flight on average, and 0.6 if every run took 10 s.
+- In the worst case a run holds its slot for the whole `RUN_SECONDS = 50`. A cap of 3 still finishes 3 x 60 / 50 = **3.6 tasks per minute** then, which is above the declared 3.3. A cap of 2 would not (2.4).
+- Beyond 3, extra runs add Gemini and Postgres load that the free quota cannot serve anyway. In the 30-user burst it admits 3 tasks, which is about 6 Gemini calls, and refuses 27 at once with a clear message.
+- The cap limits concurrent runs, not requests per minute. It reduces the burst but does not guarantee the free-tier RPM. The Gemini 429 handling above still matters.
+
+### 6. Limitations
+
+- The 44 tasks are a small sample, run one at a time, on the free tier, with 12 of them cut short by 429s.
+- Evaluation latency (`elapsed_s`, `latency_s`) covers the model and local fake providers. It excludes real Trello, Calendar and Dropbox latency, the network between our Render services, and cold starts.
+- The evaluation logs predate the new token logging. The numbers come from `usageMetadata` recorded by the evaluation harness, not from the agent's own logs.
+- The product API request and Postgres counts come from reading the code. They are approximate where they depend on data (plan size, whether a plan exists, token refresh) and are not yet instrumented.
+- The agent split (50 % lookups, 25 % each preview) and the 10 ms statement time are assumptions. The browse rotation and the 5-minute direct focus day are choices, made to give enough samples in 15 minutes.
+- Tokens per task depend on prompt size. The system instruction has grown since these logs were recorded, so recent tasks use more input tokens.
+- Gemini's quota limits are `TODO(Tyler)` until read from the console.
+- Third-party limits (Trello, Calendar) are taken from the issue text and not re-verified here.
+
+## 10.3 Declared load tested
+
+To do (see #163).
+
+## 10.4 Dependency failure behaves as predicted
+
+To do (see #163).
+
+## 10.5 A release can be stopped
+
+To do (see #163). This section will hold the rollout plan: how Tyler advances each cohort, the gates between cohorts, and the stop action.
+
+## 10.6 Detection and recovery
+
+To do (see #163).
+
+## 10.7 Launch decision
+
+To do (see #163).

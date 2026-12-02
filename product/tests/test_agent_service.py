@@ -369,3 +369,67 @@ def test_clean_answer_emits_no_security_event(
         result, _ = _scripted_run(reply)
     assert result.answer == "demo-1 is on track."
     assert [r for r in caplog.records if r.name == SECURITY_LOGGER] == []
+
+
+def _model_reply(part: dict[str, object], usage: dict[str, int]) -> dict[str, object]:
+    content = {"role": "model", "parts": [part]}
+    return {"candidates": [{"content": content}], "usageMetadata": usage}
+
+
+def test_model_calls_log_token_counts_and_totals(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    call: dict[str, object] = {
+        "functionCall": {"name": "get_issue_status", "args": {"title": "x"}}
+    }
+    replies = iter(
+        [
+            _model_reply(call, {"promptTokenCount": 100, "candidatesTokenCount": 10}),
+            _model_reply(
+                {"text": "secret answer"},
+                {
+                    "promptTokenCount": 200,
+                    "candidatesTokenCount": 20,
+                    "thoughtsTokenCount": 5,
+                },
+            ),
+        ]
+    )
+
+    def fake_gemini(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=next(replies))
+
+    def fake_product_api(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"status": "no_approved_plan"})
+
+    async def run() -> AgentResult:
+        async with (
+            httpx.AsyncClient(transport=httpx.MockTransport(fake_gemini)) as gemini,
+            httpx.AsyncClient(
+                base_url="http://product",
+                transport=httpx.MockTransport(fake_product_api),
+            ) as product,
+        ):
+            return await run_agent(
+                "Where is it?",
+                gemini_client=gemini,
+                product_client=product,
+                model="test-model",
+                api_key="test-key",
+            )
+
+    with caplog.at_level(logging.INFO, logger="ospsd_team4_agent.service"):
+        asyncio.run(run())
+
+    lines = [r.getMessage() for r in caplog.records]
+    model_lines = [line for line in lines if line.startswith("agent_model ")]
+    assert len(model_lines) == 2
+    assert model_lines[0].startswith(
+        "agent_model turn=1 prompt_tokens=100 output_tokens=10 "
+    )
+    assert model_lines[1].startswith(
+        "agent_model turn=2 prompt_tokens=200 output_tokens=25 "
+    )
+    (stop,) = [line for line in lines if line.startswith("agent_stop ")]
+    assert "model_calls=2 prompt_tokens=300 output_tokens=35 " in stop
+    assert not any("secret" in line for line in lines)
