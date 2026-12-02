@@ -1265,14 +1265,20 @@ is a place where Trello's behaviour is new or undocumented.
   atomic across external providers.
 - Team 5's Google app runs in Testing mode, whose refresh tokens can expire
   after 7 days. The token must be renewed before demos and grading.
-  **Level 4.1 (#119): the service's own Google Calendar OAuth client has the
-  same limit while its consent screen is in Testing.** Each user's refresh
-  token then expires 7 days after they connect, and their next request is a
-  409 `reconnect_required` until they reconnect. Setting the consent screen
-  to "In production" removes it. The status at launch, and its date, are
-  recorded in [evidence/level4-1-live.md](evidence/level4-1-live.md); until
-  that shows "In production", treat the limit as in force, with only the
-  Google accounts added as test users able to connect at all
+  **Level 4.1 (#119): the service's own Google Calendar OAuth client had the
+  same limit while its consent screen was in Testing.** Its consent screen
+  has been **"In production" since 2026-12-01**, so refresh tokens issued
+  from then on do not expire after 7 days, and any Google account can
+  connect. Tokens issued before that date can still expire 7 days after
+  they were issued (the next request is a 409 `reconnect_required`), so
+  those connections were reconnected
+  ([evidence/level4-1-live.md](evidence/level4-1-live.md), "Prerequisites
+  for graders"). The app is **unverified**: `calendar.events` is a
+  sensitive scope and the team did not submit it for Google's review. Users
+  therefore see Google's "unverified app" screen and continue with
+  **Advanced → Go to …**, and at most 100 users can ever grant the scope
+  (Google's lifetime user cap for unverified apps). Verification would
+  remove both and is the path if the product grows past a course project
   ([DEPLOYMENT.md](DEPLOYMENT.md#google-calendar)).
 - The storage contract has no folder operation and does not promise that
   `create` makes missing parent folders, so the doc is written at the root

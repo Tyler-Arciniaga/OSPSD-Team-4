@@ -33,7 +33,7 @@ hold before the run (and before grading):
 
 | | |
 | --- | --- |
-| Google Calendar consent screen | TODO ("In production", with the date and a screenshot. In "Testing" only listed test users can connect, and their refresh tokens expire after 7 days: [DESIGN.md](../DESIGN.md#known-limitations-and-future-work)) |
+| Google Calendar consent screen | **In production since 2026-12-01** (user type External; unverified). Google lists the app as "requires verification" because `calendar.events` is a sensitive scope; the team did not submit it for review. Users see Google's "unverified app" screen and continue with **Advanced → Go to …**; at most 100 users can ever grant the scope (the lifetime user cap). Connections made while the screen was in Testing were reconnected: TODO (who, date). Screenshot of the Audience page: TODO |
 | Trello connect for a user outside the team's workspace | TODO (works / does not: the Trello app only accepts members of its owning workspace, [DEPLOYMENT.md](../DEPLOYMENT.md#4-trello-the-oauth-20-client); record how graders get access) |
 
 Shell variables used below (never printed):
