@@ -3,8 +3,9 @@
 Focus Day plans focus blocks for the cards on your Trello list around your
 busy times. After you approve a plan, it books the blocks in your Google
 Calendar and writes a standup note to your Dropbox. You use it from a
-terminal app called `focus-day`. The app has an **Agent** tab where you can
-type plain-English requests.
+terminal app called `focus-day`. You mainly use its **Agent** tab: type what
+you want in plain English, review the preview, and approve it. Screens for
+doing the same things by hand are there as a fallback.
 
 This guide takes you from nothing to three things:
 
@@ -201,11 +202,34 @@ Switching keeps your saved plans.
 
 ## 8. Sample tasks
 
+Focus Day is agent-first: type what you want on the **Agent** tab (`a`),
+review the preview, and approve it. Each task below starts with the agent.
+The screens (`f`, `s`) are the manual fallback, if the agent is unavailable
+or you want to fill in every detail yourself.
+
 Do these on your group's own list first.
 
 ### A. Plan a focus day
 
-**With the form:**
+**With the agent:**
+
+1. Press `a` for the **Agent** tab.
+2. Type a request that names a busy time, and press `Enter`. For example:
+
+   ```text
+   Plan my focus day for tomorrow. I'm busy from noon to 2pm, so nothing then.
+   ```
+
+   You can also name your working hours (`I work 9 to 5`) or a block length
+   (`45-minute blocks`). Times are read in New York time.
+3. Read the preview. It starts with `Preview: nothing has been booked or
+   changed yet.` and shows the blocks and the standup note. Check that no
+   block overlaps your busy time.
+4. Press the **Approve focus day** button.
+
+If the agent asks for a date, answer with `YYYY-MM-DD`.
+
+**With the form (manual fallback):**
 
 1. Press `f` for the **Focus day** screen. It says `Planning as <your name>`.
 2. Fill in:
@@ -215,39 +239,34 @@ Do these on your group's own list first.
      for the default.
    - **Time zone**: your own, for example `America/New_York`.
    - **Busy**: press **+ add busy time** for each meeting and enter its
-     start and end as `HH:MM`. Focus Day does not read your calendar, so
-     list your meetings here.
+     start and end as `HH:MM`, for example `12:00` to `14:00`. Focus Day does
+     not read your calendar, so list your meetings here.
 3. Press **Submit**. Nothing is booked yet. The timeline shows the proposed
    blocks (`▚▚`) and the standup note as plain text. The panel says
    `Press b to book these blocks, or change the form and submit again.`
 4. Press `b` to book exactly that plan. If a text box has focus, press `Esc`
    first, or the `b` is typed into the box.
 
-**What you should see:** the timeline shows each booked block (`██`) with its
+On this screen, the timeline then shows each booked block (`██`) with its
 time and card title. The step list shows `✓ Read your issues`,
 `✓ Planned your day`, `✓ Booked calendar blocks` and `✓ Wrote standup doc`.
 Cards that did not fit are listed under `Not scheduled (no free slot)`. Press
 `c` to copy the standup note's path.
 
-**Check the results:**
+**Check the results (either way):**
 
 - In Google Calendar, on that day, there are events titled
-  `Focus: <card title>`.
+  `Focus: <card title>`, and none during your busy time.
 - In your Dropbox app folder (under `Apps`) there is `standup-<day>.md`.
-
-**With the agent instead:**
-
-1. Press `a` for the **Agent** tab.
-2. Type `Plan my focus day for tomorrow` and press `Enter`.
-3. Read the preview. It starts with `Preview: nothing has been booked or
-   changed yet.` and shows the blocks and the standup note.
-4. Press the **Approve focus day** button.
-
-If the agent asks for a date, answer with `YYYY-MM-DD`.
 
 ### B. Ask an issue's status
 
-**With the Status screen:**
+**With the agent:** on the Agent tab, type
+`When am I working on <card title>?`. The agent answers with the card's
+block, its owner and how much is left. If several cards match, it lists them
+so you can pick one.
+
+**With the Status screen (manual fallback):**
 
 1. Press `Esc` if a text box has focus, then `s`.
 2. In **Ask about an issue**, type part of a card title (any case), or
@@ -267,17 +286,13 @@ and how much is left, plus a timeline.
 
 Set **Day** to the day you planned, or you will see `Not scheduled today`.
 
-**With the agent:** on the Agent tab, type `When am I working on <card
-title>?`.
-
 **On the class list**, also ask about another group's card. You should see
 that group's plan for it and its owner's name.
 
 ### C. Report progress
 
-Progress is reported from the **Agent** tab only. The terminal app has no
-Progress screen. Do this after you have booked a day (task A), and name that
-day.
+Progress is reported from the **Agent** tab only. There is no manual screen
+for it. Do this after you have booked a day (task A), and name that day.
 
 1. Press `a`.
 2. Type, for example, `On 2026-12-04 I'm 75% done with <card title>`. To say
@@ -305,13 +320,16 @@ example the day after tomorrow.
    example `[Team 2] Try the class list`.
 2. In Focus Day, press `n`, press **Choose list** on the Trello row, and pick
    OSPSD-class-list.
-3. Press `f`, set **Day** to the day after tomorrow, press **Submit**, then
-   `b` (or use the agent, then **Approve focus day**).
-4. Press `s` and ask about another group's card by its title. You see that
-   group's plan and its owner.
+3. Press `a` and type, for example,
+   `Plan my focus day for the day after tomorrow. I have a meeting from 10 to 11am.`
+   Review the preview, then press **Approve focus day** (or use the `f`
+   screen, **Submit**, then `b`).
+4. On the Agent tab, ask about another group's card by its title, for
+   example `When is [Team 3] Write release notes scheduled?`. You see that
+   group's plan and its owner. (Manual: press `s` and type the title.)
 5. Once another group has planned some cards, plan again for a new day. Their
-   recently planned cards appear under `Skipped (a teammate planned it
-   recently):`.
+   recently planned cards are listed as skipped, with the planner's name
+   (`Skipped (a teammate planned it recently):` on the `f` screen).
 6. When done, switch back to your group's list the same way.
 
 ## 9. If something goes wrong
