@@ -269,13 +269,13 @@ All of these must hold for the current cohort before Tyler advances.
 ### Stop action
 
 1. Stop advancing and tell the current cohort in the Discussions thread.
-2. If the agent misbehaves (bad proposals, Gemini quota exhausted), flip the agent kill switch so new agent runs are refused while reads keep working. The switch is from #150 and is not on `main` yet. It and its test are added to this section by a later pull request.
+2. If the agent misbehaves (bad proposals, Gemini quota exhausted), flip the agent kill switch so new agent runs are refused while reads keep working. Even with the switch on, users can still plan a focus day and check issue status by hand in the TUI's **Focus day** and **Status** tabs, which call the product API directly. The switch is from #150 and is not on `main` yet. It and its test are added to this section by a later pull request.
 3. If the product API itself is bad, roll back to the known-good release with `uv run python -m scripts.release known-good --repo Tyler-Arciniaga/OSPSD-Team-4 --environment product-production`. Then run **Release (product)** with that commit and digest, per [DEPLOYMENT.md, Roll back](DEPLOYMENT.md#roll-back). A rollback does not undo calendar events or docs that a faulty release created.
 4. Resume the rollout only after the gates hold again.
 
 ### Stop switch
 
-To do (see #150 and #163): the switch, and a test that shows agent runs refused while reads work.
+To do (see #150 and #163): the switch, and a test that shows agent runs refused while reads work. Owner: Turki, who is implementing it ([#168](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/pull/168)); send questions about the switch to Turki.
 
 ## 10.6 Detection and recovery
 
@@ -301,13 +301,13 @@ The release candidate commit is recorded when Turki tags the review prerelease. 
 
 | Risk | User impact | Mitigation | Owner | Follow-up date |
 | --- | --- | --- | --- | --- |
-| Gemini free-tier quota (15 RPM, 500 RPD) | Agent answers fail with 429 under bursts or heavy days; no clear message or `Retry-After` yet (10.2 section 5 gap) | Concurrency cap `AGENT_MAX_CONCURRENT_RUNS` (10.3); gate on Gemini 429s; paid Tier 1 as fallback | Tyler | 2026-12-09 |
+| Gemini free-tier quota (15 RPM, 500 RPD) | Agent answers fail with 429 under bursts or heavy days; no clear message or `Retry-After` yet (10.2 section 5 gap) | Concurrency cap `AGENT_MAX_CONCURRENT_RUNS` (10.3); gate on Gemini 429s; paid Tier 1 as fallback | Chan | 2026-12-09 |
 | Render free-plan cold starts (#162) | First request after idle is slow or times out | Wake both services first (#162); retry once `/readyz` is ready | Tyler | 2026-12-09 |
-| Free Postgres expires 30 days after creation and has no backups | All plans, sessions and connections lost at expiry or on failure | Check creation date; `pg_dump` backup runbook (10.6); upgrade or recreate before expiry, per the renewal note in [DEPLOYMENT.md](DEPLOYMENT.md) | Chan | 2026-12-09 |
+| Free Postgres expires 30 days after creation and has no backups | All plans, sessions and connections lost at expiry or on failure | Check creation date; `pg_dump` backup runbook (10.6); upgrade or recreate before expiry, per the renewal note in [DEPLOYMENT.md](DEPLOYMENT.md) | Tyler | 2026-12-09 |
 | Clerk development instance: 100-user cap and per-IP sign-in limit | Sign-in refused past 100 users, or for many users behind one IP (e.g. a classroom network) | Shared account per sister team; move to a Clerk production instance before the class cohort grows | Tyler | 2026-12-09 |
-| Trello OAuth restricted to the workspace | Users outside the Trello workspace cannot connect Trello | Add cohort members to the workspace before they start | Tyler | 2026-12-09 |
-| Google unverified-app screen and 100-user cap | Users see a warning screen; new users refused past 100 | Shared account per sister team; Google verification if the class cohort needs more | Tyler | 2026-12-09 |
-| Dropbox production review after 50 linked users | New Dropbox connections refused past 50 users | Stay under 50 linked users; apply for production review before the class cohort | Tyler | 2026-12-09 |
+| Trello OAuth restricted to the workspace | Users outside the Trello workspace cannot connect Trello | Add cohort members to the workspace before they start | Joseph and Vanchi | 2026-12-09 |
+| Google unverified-app screen and 100-user cap | Users see a warning screen; new users refused past 100 | Shared account per sister team; Google verification if the class cohort needs more | Joseph and Vanchi | 2026-12-09 |
+| Dropbox production review after 50 linked users | New Dropbox connections refused past 50 users | Stay under 50 linked users; apply for production review before the class cohort | Turki | 2026-12-09 |
 
 ### Release
 
