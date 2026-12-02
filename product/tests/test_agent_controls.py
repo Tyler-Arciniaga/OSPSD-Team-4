@@ -54,7 +54,9 @@ def test_stored_focus_day_without_document_requires_fresh_preview(
 
     state = asyncio.run(load())
     assert state.revision == 3
-    assert [item.model_dump() for item in state.document.history] == history
+    assert [item.model_dump() for item in state.document.history] == [
+        {"question": "Which day?", "summary": "Earlier exchange."}
+    ]
     assert state.document.phase == ("finished" if phase == "review" else "executing")
 
     monkeypatch.setattr(api, "product_client", client)
@@ -90,12 +92,26 @@ def test_stored_progress_review_without_document_is_preserved(
     }
 
     def client(request: Request) -> httpx.AsyncClient:
-        response = httpx.Response(
-            200, json={"revision": 1, "document": {"phase": "review", "result": result}}
-        )
+        def route(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/v1/connections":
+                return httpx.Response(
+                    200,
+                    json={
+                        "connections": [{"provider": "trello", "status": "connected"}]
+                    },
+                )
+            assert request.url.path == "/v1/agent-context"
+            return httpx.Response(
+                200,
+                json={
+                    "revision": 1,
+                    "document": {"phase": "review", "result": result},
+                },
+            )
+
         return httpx.AsyncClient(
             base_url="http://product",
-            transport=httpx.MockTransport(lambda _: response),
+            transport=httpx.MockTransport(route),
         )
 
     monkeypatch.setattr(api, "product_client", client)
