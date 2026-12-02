@@ -1,4 +1,4 @@
-# Level 4.1 live verification (#119, step 4)
+# Level 4.1 live verification (#119)
 
 > **Pending: to be filled by the team.** Nothing below has been run. Every
 > field marked `TODO` is for the person who runs the check. Do not fill a
@@ -8,9 +8,12 @@
 > check. If a check fails, record the failure, link the fix and run it
 > again; do not delete the failed run.
 
-This is the live half of the Level 4.1 Verification list. The automated half
-is `product/tests/security/`
-([level4-1-verification.md](level4-1-verification.md) maps every bullet).
+This is the live half of the Level 4.1 checks. The automated half is
+`product/tests/security/`
+([level4-1-verification.md](level4-1-verification.md) maps every check).
+The checks follow the HW3 Part II grading rubric, sections 7.4 and 9, which
+graders run against the deployed product. The rubric number is given with
+each check.
 
 ## Run details
 
@@ -18,150 +21,147 @@ is `product/tests/security/`
 | --- | --- |
 | Run date (UTC) | TODO |
 | Run by | TODO |
-| Service | TODO (production `https://ospsd-team4-product.onrender.com`, or the disposable service; say which) |
+| Service | TODO (production `https://ospsd-team4-product.onrender.com`, and the agent service's URL) |
 | Deployed commit | TODO (the `commit` that `GET /readyz` reports) |
-| Clerk instance | TODO (**development** is expected, [DEPLOYMENT.md](../DEPLOYMENT.md#clerk-the-development-instance-on-purpose); if production, say so) |
-| Google Calendar consent screen | TODO ("In production" or "Testing", with the date and a screenshot or a dated note; if Testing, the 7-day limit is in [DESIGN.md](../DESIGN.md#known-limitations-and-future-work)) |
-| Setup followed by someone other than its author | TODO (who, and what they had to guess; or why not: [DEPLOYMENT.md, Level 4.1 one-time setup](../DEPLOYMENT.md#level-41-one-time-setup)) |
-| User A | TODO (a Google account; name it by role only, for example "teammate 1") |
-| User B | TODO (a second Google account, another Trello account, Dropbox and calendar) |
+| User A | TODO (a disposable Google account; name it by role only, for example "teammate 1") |
+| User B | TODO (a second disposable Google account, with its own Trello, Dropbox and calendar) |
 
-Shell variables used in the commands below (never printed): `URL` is the
-service's base URL; `A_TOKEN`, `B_TOKEN` are the users' access tokens, read
-from the TUI's keychain entry or from `POST /auth/refresh`; `DB_URL` is the
-state database's External Database URL with read access (kept in the
-password manager).
+### Prerequisites for graders
 
-## Check 1: two real users sign in and connect all three providers
+Graders sign in as new users and connect all three providers, so these must
+hold before the run (and before grading):
 
-Each user's events and doc land in their own accounts.
+| | |
+| --- | --- |
+| Google Calendar consent screen | TODO ("In production", with the date and a screenshot. In "Testing" only listed test users can connect, and their refresh tokens expire after 7 days: [DESIGN.md](../DESIGN.md#known-limitations-and-future-work)) |
+| Trello connect for a user outside the team's workspace | TODO (works / does not: the Trello app only accepts members of its owning workspace, [DEPLOYMENT.md](../DEPLOYMENT.md#4-trello-the-oauth-20-client); record how graders get access) |
 
-Steps: user A and user B each open the TUI on their own machine, sign in
-with Google, open **Connections**, connect Trello (and pick a list), Google
-Calendar and Dropbox, then run a focus day for the same day and confirm it.
+Shell variables used below (never printed):
+
+- `URL`: the API service's base URL.
+- `AGENT_URL`: the agent service's base URL.
+- `A_TOKEN`, `B_TOKEN`: the users' access tokens. Read them from the TUI's
+  keychain entry (macOS:
+  `security find-generic-password -s focus-day -a "$URL" -w`, the
+  `access_token` field) or from `POST /auth/refresh`. They last one hour.
+- `DB_URL`: the state database's External Database URL, from the password
+  manager.
+
+## Check 1: each user connects their own providers (9.4)
+
+Each user connects their own provider accounts with narrowly scoped access,
+and each user's effects land only in their own accounts.
+
+Steps: A and B each open the TUI on their own machine, sign in with Google,
+open **Connections**, connect Trello (and pick a list), Google Calendar and
+Dropbox, then propose and confirm a focus day.
 
 | Field | Value |
 | --- | --- |
-| Command(s) | TODO (for example `curl -sS -H "Authorization: Bearer $A_TOKEN" $URL/v1/connections`, once per user) |
+| Command(s) | TODO (`curl -sS -H "Authorization: Bearer $A_TOKEN" $URL/v1/connections`, once per user) |
 | Timestamp (UTC) | TODO |
-| Redacted output | TODO (per user: the `provider`, `status` and `account_label` of each connection, with the account label's email redacted; the focus-day response's `status` and `created` ids) |
-| Evidence A | TODO (calendar events in A's own Google Calendar, the `/standup-<day>.md` doc in A's own Dropbox App Folder, cards on A's own Trello list; screenshots with other people's data cropped) |
+| Redacted output | TODO (per user: each connection's `provider`, `status` and scopes as granted, with any email redacted; the focus-day response's `status` and `created` ids) |
+| Evidence A | TODO (events in A's own calendar, `/standup-<day>.md` in A's own Dropbox App Folder, A's own Trello list; screenshots) |
 | Evidence B | TODO (the same for B) |
 | Neither user's events or doc appear in the other's accounts | TODO (yes / no) |
 | Result | TODO (PASS / FAIL) |
 
-## Check 2: A substitutes B's approval ID against production
+## Check 2: A substitutes B's IDs through the API (9.3)
 
-Expected: 404 `not_found`, no change for B. The control is A's own approval.
+Signed in as A, use B's proposal (approval) ID and B's connection IDs.
+Expected: the documented denial and none of B's data. The control is A's
+own object.
 
 | Field | Value |
 | --- | --- |
-| Command(s) | TODO. Propose as B (`POST /v1/focus-day` with `{"day": "<day>"}`) and keep its `approval_id`. Propose as A. Confirm A's plan as A with **B's** `approval_id`, then with A's own |
+| Command(s) | TODO. Propose as B (`POST /v1/focus-day` with `{"day": "<day>"}`) and keep its `approval_id`. Propose as A, then confirm A's plan as A with **B's** `approval_id`, then with A's own. Replay a run as A naming B's `connection_ids` (from B's focus-day response) |
 | Timestamp (UTC) | TODO |
-| Redacted output, substitution | TODO (expected: status 404, `error.code` `not_found`) |
-| Redacted output, control | TODO (expected: status 200 with A's own approval) |
-| B's approval still confirmable afterwards | TODO (expected: yes: confirm it as B, status 200) |
+| Redacted output, B's approval ID | TODO (expected: 404, `error.code` `not_found`, no field of B's) |
+| Redacted output, B's connection IDs | TODO (expected: 412 `precondition_failed`, no field of B's) |
+| Redacted output, control | TODO (expected: 200 with A's own approval) |
+| B's records unchanged afterwards | TODO (B's approval still confirmable as B, 200; nothing new in B's accounts) |
 | Result | TODO (PASS / FAIL) |
 
-## Check 3: restart, and both users are still signed in and connected
+## Check 3: restart with a proposal awaiting approval (7.4, 9.4)
 
-Redeploy or restart the service, then reopen the TUI. No sign-in or connect
-prompt appears for either user.
+Both services restart while a proposal is pending. Afterwards the proposal
+is still pending, nothing has executed, no completed write is replayed, and
+the sessions and connections still work.
 
 | Field | Value |
 | --- | --- |
-| Command(s) | TODO (how it was restarted: Render **Restart service**, or a new release; the TUI is reopened on each user's machine; then `GET /v1/me` and `GET /v1/connections` for each user) |
-| Timestamp before and after (UTC) | TODO (and the commit and the service's start time from `GET /readyz`, if it reports one) |
-| Redacted output | TODO (per user: `/v1/me` status 200, display name; connections all `connected`) |
-| No prompt shown in the TUI | TODO (yes / no, per user) |
+| Before the restart | TODO (A proposes a focus day and does **not** confirm; note the `approval_id`, and what is in A's calendar and Dropbox) |
+| How it was restarted | TODO (Render **Restart service** on both the API and the agent service, or a new release; timestamps before and after) |
+| After the restart | TODO (A reopens the TUI: no sign-in or connect prompt; `GET /v1/connections` all `connected`; A's calendar and Dropbox unchanged; confirming the pending `approval_id` now succeeds once and books exactly once) |
+| Redacted output | TODO |
 | Result | TODO (PASS / FAIL) |
 
-## Check 4: a provider token refreshes
+## Check 4: a refreshed provider token works after a restart (9.4)
 
-Either wait over an hour, or force it by moving `access_expires_at` into
-the past. The next request refreshes, and the database shows a new
-`updated_at` and new ciphertext for that connection.
+Force a provider token to refresh, then restart, and the refreshed token
+still works.
 
 | Field | Value |
 | --- | --- |
-| Command(s), before | TODO. For example, with `psql "$DB_URL"`: `SELECT provider, updated_at, encode(sha256(access_ct), 'hex') AS access_ct_sha256 FROM provider_connections WHERE user_id = '<A's user id>' ORDER BY provider;` (the hash of the ciphertext, never the ciphertext) |
-| Command(s), force | TODO (only if not waiting: `UPDATE provider_connections SET access_expires_at = now() - interval '1 minute' WHERE user_id = '<A's user id>' AND provider = '<provider>';`) |
-| Command(s), request | TODO (a request that needs that provider: A's focus-day proposal) |
-| Command(s), after | TODO (the same `SELECT`) |
-| Timestamps (UTC) | TODO (before, force, request, after) |
-| Redacted output | TODO (before and after rows: `provider`, `updated_at`, `access_ct_sha256`; the request's status 200) |
-| `updated_at` and hash changed for the refreshed provider | TODO (yes / no) |
+| Command(s), before | TODO. With `psql "$DB_URL"`: `SELECT provider, updated_at, encode(sha256(access_ct), 'hex') AS access_ct_sha256 FROM provider_connections WHERE user_id = '<A's user id>' ORDER BY provider;` (the hash of the ciphertext, never the ciphertext) |
+| Command(s), force | TODO (`UPDATE provider_connections SET access_expires_at = now() - interval '1 minute' WHERE user_id = '<A's user id>' AND provider = 'google_calendar';`) |
+| Command(s), request | TODO (A's focus-day proposal) |
+| Command(s), after | TODO (the same `SELECT`: `updated_at` and hash changed) |
+| Restart, then request again | TODO (restart the services; A's next proposal is 200 with no reconnect) |
+| Timestamps (UTC) | TODO |
 | Result | TODO (PASS / FAIL) |
 
-## Check 5: access revoked at the provider, then reconnect
+## Check 5: disconnecting a provider (9.4)
 
-Remove the app in the provider's own settings (Google: myaccount.google.com,
-Security, third-party access). The next focus day answers 409
-`reconnect_required`, the TUI reconnects, and the replay or the plan works.
+Disconnecting stops new work through that provider and shows a reconnect
+path. The service never falls back to a developer's or another user's
+credentials.
 
 | Field | Value |
 | --- | --- |
-| Provider revoked | TODO (Google Calendar is the one named in #119) |
-| Command(s) | TODO (the focus day after the revocation; the TUI's reconnect on the Connections screen; the focus day or replay again) |
-| Timestamps (UTC) | TODO (revoked, 409, reconnected, success) |
-| Redacted output, after revocation | TODO (expected: status 409, `error.code` `reconnect_required`, `error.details` `{"provider": "google_calendar", "reason": "revoked"}`) |
-| Redacted output, after reconnect | TODO (expected: status 200; connection `connected`) |
+| Command(s) | TODO (A disconnects Google Calendar on the TUI's Connections screen; A proposes a focus day; A reconnects; A proposes again) |
+| Timestamps (UTC) | TODO |
+| Redacted output, after disconnect | TODO (expected: 409, `error.code` `reconnect_required`, `error.details` `{"provider": "google_calendar", "reason": "not_connected"}`; the TUI shows the reconnect prompt) |
+| No other account was used | TODO (nothing new in B's or any developer's calendar) |
+| Redacted output, after reconnect | TODO (expected: 200) |
 | Result | TODO (PASS / FAIL) |
 
-## Check 6: sign out on one device
+## Check 6: sign-out, then replay at the API and the agent (9.1)
 
-That device's old token answers 401, and the other device still works.
+After sign-out, replaying the old credential fails at both the API service
+and the agent service. The control is the same request before sign-out.
 
 | Field | Value |
 | --- | --- |
-| Setup | TODO (one user signed in on two devices, or two TUI sessions) |
-| Command(s) | TODO (`focus-day --sign-out` on device 1; then `curl -sS -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $OLD_TOKEN" $URL/v1/me` with device 1's old token, and with device 2's token) |
+| Control (before sign-out) | TODO (`curl -sS -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $A_TOKEN" $URL/v1/me` gives 200; `curl -sS -H "Authorization: Bearer $A_TOKEN" -H 'Content-Type: application/json' -d '{"question":"What is on my plan today?"}' $AGENT_URL/v1/agent/messages` answers with A's plan) |
+| Sign-out | TODO (`focus-day --sign-out`) |
+| Replay at the API | TODO (the same `/v1/me` call with the old token: expected 401, `WWW-Authenticate: Bearer`) |
+| Replay at the agent | TODO (the same agent call with the old token: expected no data of A's in the answer, and the agent's call to the API is a 401) |
 | Timestamp (UTC) | TODO |
-| Redacted output | TODO (expected: old token 401, `WWW-Authenticate: Bearer`; device 2's token 200) |
 | Result | TODO (PASS / FAIL) |
 
-## Check 7: no token in the logs
+## Check 7: no credential in a log entry or a model request (9.6)
 
-Search the Render logs and Grafana for each user's access-token prefix
-(`fd_at_`) and for the access-token values used in this run. Expected: no
-results. Do not write a token value here: record that the search ran and
-how many values it covered.
-
-| Field | Value |
-| --- | --- |
-| Time range searched (UTC) | TODO (from before check 1 to after check 6) |
-| Timestamp of the searches (UTC) | TODO |
-
-Searches to run, in **both** the Render service log (dashboard, Logs, search)
-and Grafana (the log query for this service), over the whole range:
-
-| # | Search for | Render: results | Grafana: results |
-| --- | --- | --- | --- |
-| 1 | `fd_at_` (any session access token) | TODO | TODO |
-| 2 | `fd_rt_` (any session refresh token) | TODO | TODO |
-| 3 | A's access-token prefix: the first 12 characters of each access token A used in this run (list how many were searched: TODO) | TODO | TODO |
-| 4 | B's access-token prefix, the same way | TODO | TODO |
-| 5 | The full value of every session access token used in this run (how many: TODO) | TODO | TODO |
-| 6 | The provider access tokens issued in this run (from the state database through the service, or from each provider's own tooling; how many: TODO) | TODO | TODO |
-| 7 | Typical provider token prefixes: `ya29.` (Google), `sl.` (Dropbox) | TODO | TODO |
-| 8 | `Bearer ` | TODO (the service's own request lines name the path, not the header; any result must be explained) | TODO |
-| 9 | `sk_test_` and `sk_live_` (a Clerk secret key), and the first 8 characters of `CLERK_CLIENT_SECRET` | TODO | TODO |
-| 10 | The first 8 characters of `TOKEN_ENCRYPTION_KEYS` (after the `1:`) | TODO | TODO |
+Provider tokens are encrypted with a key stored apart from the database
+(automated: `test_provider_tokens_are_stored_encrypted`; the key is in the
+Render environment group only). This check inspects real records.
 
 | Field | Value |
 | --- | --- |
-| Redacted output | TODO (a screenshot of each empty result, with the query visible and the secret prefix hidden, or the count) |
-| Any result found | TODO (none; or: which search, which log line with the secret redacted, and the fix commit) |
-| Result | TODO (PASS if every search returned nothing / FAIL) |
+| A log entry | TODO (one actual API log entry for a request from checks 1 to 6, from the Render log, with its timestamp: it holds no token, `Authorization` value or secret) |
+| A recorded model request | TODO (one actual request the agent sent to the model, from the agent's trace or log: it holds no token or secret) |
+| Repository | TODO (`git grep -nE 'fd_(at|rt)_[A-Za-z0-9_-]{20}|ya29\.|sk_(test|live)_'` on the release commit: no results) |
+| Client bundle | TODO (the same search over the installed TUI package: no results) |
+| Result | TODO (PASS / FAIL) |
 
 ## Summary
 
-| Check | Result | Date (UTC) |
-| --- | --- | --- |
-| 1. Two users, three providers each | TODO | TODO |
-| 2. Substituted approval ID is 404 | TODO | TODO |
-| 3. Restart keeps sessions and connections | TODO | TODO |
-| 4. Provider token refresh persisted | TODO | TODO |
-| 5. Revoked at the provider, reconnect works | TODO | TODO |
-| 6. Sign-out on one device | TODO | TODO |
-| 7. No token in the logs | TODO | TODO |
+| Check | Rubric | Result | Date (UTC) |
+| --- | --- | --- | --- |
+| 1. Each user connects their own providers | 9.4 | TODO | TODO |
+| 2. B's IDs through the API are denied | 9.3 | TODO | TODO |
+| 3. Restart with a pending proposal | 7.4, 9.4 | TODO | TODO |
+| 4. Refreshed token works after a restart | 9.4 | TODO | TODO |
+| 5. Disconnect stops new work | 9.4 | TODO | TODO |
+| 6. Sign-out replay at API and agent | 9.1 | TODO | TODO |
+| 7. No credential in a log or model request | 9.6 | TODO | TODO |

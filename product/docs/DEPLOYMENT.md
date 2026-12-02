@@ -283,9 +283,8 @@ accounts and secrets that per-user sign-in and connections need, in one
 checklist. It adds nothing to steps 1 to 7 above. It says which of them
 Level 4.1 depends on and what differs from a single-developer deployment.
 Record who did it, and when, in
-[evidence/level4-1-live.md](evidence/level4-1-live.md). A teammate other
-than its author should follow the list on the disposable service and note
-what they had to guess, or record why not.
+[evidence/level4-1-live.md](evidence/level4-1-live.md), whose "Prerequisites
+for graders" must hold before grading.
 
 ### Clerk: the development instance, on purpose
 
@@ -332,8 +331,8 @@ user would be a new user, without the old plans and connections.
 - [ ] **Set the consent screen to "In production" before launch.** In
       **Testing**, Google expires every refresh token after 7 days, so each
       user would reconnect weekly (409 `reconnect_required`).
-- [ ] While it is still in Testing, add the five testers and the outside
-      tester (#119) as **test users**, and date the 7-day limit in
+- [ ] While it is still in Testing, add the five testers, the demo users
+      and the graders as **test users**, and date the 7-day limit in
       [DESIGN.md](DESIGN.md#known-limitations-and-future-work).
 - [ ] Record the consent screen's status and the date in the live evidence
       (a screenshot or a dated note).
@@ -345,8 +344,9 @@ user would be a new user, without the old plans and connections.
       `read:board:trello`. That is an accepted exception to least
       privilege: deleting a completed card needs it
       ([evidence/trello-oauth.md](evidence/trello-oauth.md), "Writes need
-      `write:board:trello`"). Every demo user and the outside tester must
-      belong to the Trello workspace that owns the app.
+      `write:board:trello`"). Every demo user and every grader must be able
+      to connect: the app only accepts members of the Trello workspace
+      that owns it, so add them, and record it in the live evidence.
 - [ ] Dropbox: do [step 3](#3-dropbox-the-oauth-app), the **Scoped access**,
       **App folder** app (#114), with only `files.content.read` and
       `files.content.write`.
@@ -421,9 +421,9 @@ security suite (`tests/security`).
 - [ ] `cd product && uv run pytest tests/security -v` passes with
       `TEST_STATE_DB_URL` set (README, "Code Checks and Tests").
 - [ ] Fill in [evidence/level4-1-live.md](evidence/level4-1-live.md), then
-      [evidence/level4-1-outside-tester.md](evidence/level4-1-outside-tester.md).
+      [evidence/level4-1-first-run.md](evidence/level4-1-first-run.md).
       [evidence/level4-1-verification.md](evidence/level4-1-verification.md)
-      maps every Level 4.1 Verification bullet to its test or evidence.
+      maps every Level 4.1 check to its test or evidence.
 
 ## State database
 

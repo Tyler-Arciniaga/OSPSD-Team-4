@@ -16,7 +16,7 @@ Statuses:
   "Postgres only" tests skip on the in-memory store, which cannot survive a
   restart or encrypt.
 - **Deferred (Level 4.2)**: not part of Level 4.1.
-- **Pending (manual)**: needs the live service or a person outside the team;
+- **Pending (manual)**: needs the live service or a teammate's first run;
   the evidence file is a template, not yet filled in.
 
 How the suite checks, in every test:
@@ -106,36 +106,41 @@ and (for sign-in) no user row was created (`counts` in
 ## Live run
 
 Recorded in [level4-1-live.md](level4-1-live.md) (a template until the team
-fills it in).
+fills it in). The manual checks follow the HW3 Part II grading rubric, which
+graders run against the deployed product; the rubric section is in
+brackets. They replace #119's original live list, outside-tester walkthrough
+and setup dry run (scope change, 2026-12-01): the rubric asks for a teammate
+who did not build the client instead of someone outside the team, for no
+return visit, for an in-app disconnect instead of a revocation at the
+provider, and for one inspected log entry and model request instead of a
+full log search.
 
 | # | Bullet | Test or evidence | Status |
 | --- | --- | --- | --- |
-| L1 | Two real users sign in and connect all three providers; their events and docs land in their own accounts | [level4-1-live.md, Check 1](level4-1-live.md#check-1-two-real-users-sign-in-and-connect-all-three-providers) | Pending (manual) |
-| L2 | A substitutes B's approval ID against production: 404; the control is A's own | [level4-1-live.md, Check 2](level4-1-live.md#check-2-a-substitutes-bs-approval-id-against-production) | Pending (manual) |
-| L3 | Both services restart (redeploy or restart, reopen the TUI): both users still signed in and connected, no prompts | [level4-1-live.md, Check 3](level4-1-live.md#check-3-restart-and-both-users-are-still-signed-in-and-connected) | Pending (manual) |
-| L4 | A provider token refreshes: new `updated_at` and ciphertext in the database | [level4-1-live.md, Check 4](level4-1-live.md#check-4-a-provider-token-refreshes) | Pending (manual) |
-| L5 | Provider access is revoked: 409 `reconnect_required`, the user reconnects, the plan works | [level4-1-live.md, Check 5](level4-1-live.md#check-5-access-revoked-at-the-provider-then-reconnect) | Pending (manual) |
-| L6 | Sign-out on one device: its old token is 401, the other device works | [level4-1-live.md, Check 6](level4-1-live.md#check-6-sign-out-on-one-device) | Pending (manual) |
-| L7 | The Render logs and Grafana hold no token (each user's `fd_at_` prefix and the access-token values used in the run) | [level4-1-live.md, Check 7](level4-1-live.md#check-7-no-token-in-the-logs) | Pending (manual) |
+| L1 | Each user connects their own provider accounts with narrow scopes; effects land in their own accounts [9.4] | [level4-1-live.md, Check 1](level4-1-live.md#check-1-each-user-connects-their-own-providers-94) | Pending (manual) |
+| L2 | A substitutes B's approval and connection IDs through the API: the documented denial and none of B's data; the control is A's own [9.3] | [level4-1-live.md, Check 2](level4-1-live.md#check-2-a-substitutes-bs-ids-through-the-api-93) | Pending (manual) |
+| L3 | Both services restart while a proposal awaits approval: still pending, nothing executed, no write replayed, sessions and connections still work [7.4, 9.4] | [level4-1-live.md, Check 3](level4-1-live.md#check-3-restart-with-a-proposal-awaiting-approval-74-94) | Pending (manual) |
+| L4 | A refreshed provider token still works after a restart [9.4] | [level4-1-live.md, Check 4](level4-1-live.md#check-4-a-refreshed-provider-token-works-after-a-restart-94) | Pending (manual) |
+| L5 | Disconnecting a provider stops new work and shows a reconnect path; no fallback to another credential [9.4] | [level4-1-live.md, Check 5](level4-1-live.md#check-5-disconnecting-a-provider-94) | Pending (manual) |
+| L6 | After sign-out, the old credential fails at both the API and the agent service [9.1] | [level4-1-live.md, Check 6](level4-1-live.md#check-6-sign-out-then-replay-at-the-api-and-the-agent-91) | Pending (manual) |
+| L7 | An actual log entry and a recorded model request hold no credential; none is in the repository or the client bundle [9.6] | [level4-1-live.md, Check 7](level4-1-live.md#check-7-no-credential-in-a-log-entry-or-a-model-request-96) | Pending (manual) |
 
-## Outside tester
-
-| # | Bullet | Test or evidence | Status |
-| --- | --- | --- | --- |
-| O1 | Someone outside the team creates an account, connects all three providers and completes a scenario, using only `GETTING_STARTED.md` | [level4-1-outside-tester.md, Steps the tester took](level4-1-outside-tester.md#steps-the-tester-took) | Pending (manual) |
-| O2 | They return later and are still signed in and connected | [level4-1-outside-tester.md, Return visit](level4-1-outside-tester.md#return-visit) | Pending (manual) |
-| O3 | They disconnect a provider | [level4-1-outside-tester.md, Disconnecting a provider](level4-1-outside-tester.md#disconnecting-a-provider) | Pending (manual) |
-| O4 | Every confusing or broken step links to a fix commit or is listed as remaining | [level4-1-outside-tester.md, What we changed](level4-1-outside-tester.md#what-we-changed) | Pending (manual) |
-
-## Setup and records required by #119
+## First-time user
 
 | # | Bullet | Test or evidence | Status |
 | --- | --- | --- | --- |
-| D1 | "Level 4.1 one-time setup" exists in DEPLOYMENT.md, and a teammate other than its author follows it on the disposable service (or records why not) | [DEPLOYMENT.md, Level 4.1 one-time setup](../DEPLOYMENT.md#level-41-one-time-setup); the follow-through is recorded in [level4-1-live.md, Run details](level4-1-live.md#run-details) | Section written; follow-through Pending (manual) |
-| D2 | The Clerk instance used in production is recorded; if development, it is a known limitation | [level4-1-live.md, Run details](level4-1-live.md#run-details); [DESIGN.md, "Clerk development instance in production"](../DESIGN.md#known-limitations-and-future-work); [DEPLOYMENT.md](../DEPLOYMENT.md#clerk-the-development-instance-on-purpose). Launch is on the development instance (decision 2026-11-29) | Limitation recorded; instance in use Pending (manual) |
-| D3 | Google Calendar's consent screen is "In production" before launch, or the 7-day limit is a dated known limitation | [level4-1-live.md, Run details](level4-1-live.md#run-details); [DESIGN.md, known limitations](../DESIGN.md#known-limitations-and-future-work) (the 7-day limit, with the Level 4.1 note) | Limitation recorded; consent screen status Pending (manual) |
+| F1 | A teammate who did not build the client completes the fixed workflow and one natural-language request using only `GETTING_STARTED.md` [6.1] | [level4-1-first-run.md, Steps the tester took](level4-1-first-run.md#steps-the-tester-took) | Pending (manual) |
+| F2 | Where they got stuck, and what changed as a result [6.1] | [level4-1-first-run.md, What changed as a result](level4-1-first-run.md#what-changed-as-a-result) | Pending (manual) |
+
+## Setup and records
+
+| # | Bullet | Test or evidence | Status |
+| --- | --- | --- | --- |
+| D1 | "Level 4.1 one-time setup" exists in DEPLOYMENT.md | [DEPLOYMENT.md, Level 4.1 one-time setup](../DEPLOYMENT.md#level-41-one-time-setup) | Documented |
+| D2 | Graders can connect: the Google Calendar consent screen is "In production" (or the 7-day limit is a dated known limitation), and a user outside the Trello workspace can connect | [level4-1-live.md, Prerequisites for graders](level4-1-live.md#prerequisites-for-graders); [DESIGN.md, known limitations](../DESIGN.md#known-limitations-and-future-work) | Limitation recorded; status Pending (manual) |
+| D3 | The launch uses the Clerk development instance, listed as a known limitation | [DESIGN.md, "Clerk development instance in production"](../DESIGN.md#known-limitations-and-future-work); [DEPLOYMENT.md](../DEPLOYMENT.md#clerk-the-development-instance-on-purpose) (decision 2026-11-29) | Documented |
 | D4 | `smoke_check.py` against production: how it authenticates | [DEPLOYMENT.md, The release smoke check in production](../DEPLOYMENT.md#the-release-smoke-check-in-production) (readiness and signed-out checks only; the signed-in mode is not wired into the release) | Documented |
-| D5 | #106's acceptance criteria can be checked from this issue's evidence | This table, with [level4-1-live.md](level4-1-live.md) and [level4-1-outside-tester.md](level4-1-outside-tester.md) | Pending (manual) until those two are filled in |
+| D5 | #106's acceptance criteria can be checked from this issue's evidence | This table, with [level4-1-live.md](level4-1-live.md) and [level4-1-first-run.md](level4-1-first-run.md) | Pending (manual) until those two are filled in |
 
 ## Known gaps in the automated suite
 
