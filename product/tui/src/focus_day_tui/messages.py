@@ -9,6 +9,7 @@ from focus_day_tui.client import (
     ApiError,
     FocusDayResult,
     RequestFailure,
+    Skipped,
     Step,
     needs_trello_list,
 )
@@ -346,3 +347,18 @@ def status_failure_lines(
         timeout=timeout,
         unplaced_details=unplaced_details,
     )
+
+
+SKIPPED_HEADING = "Skipped (a teammate planned it recently):"
+SKIPPED_NOTE = "{count} issue(s) skipped: a teammate planned them; see the list."
+
+
+def skipped_lines(skipped: tuple[Skipped, ...]) -> list[str]:
+    """One line per issue left out because a teammate planned it, naming who
+    and for which day; nothing when none was skipped."""
+    if not skipped:
+        return []
+    return [SKIPPED_HEADING] + [
+        f"  {item.title} ({item.issue_id}): {item.owner}, {item.day}"
+        for item in skipped
+    ]
