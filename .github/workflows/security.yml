@@ -33,7 +33,7 @@ jobs:
           python-version: "3.14.8"
 
       - name: Run Semgrep
-        run: uvx semgrep==1.187.0 --config p/python --error product/src app
+        run: uvx semgrep==1.187.0 --config p/python --error product/src product/tui/src app
 
   # Gitleaks CLI over the full commit history (fetch-depth: 0). Uses the
   # open-source CLI binary directly rather than gitleaks-action, which
