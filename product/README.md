@@ -361,6 +361,12 @@ check against the app in process. The sign-in tests (`tests/auth/`) use a
 fake Clerk (a test RSA key, its JWKS and a token endpoint behind
 `httpx.MockTransport`) and run on both the in-memory and the Postgres store.
 
+The security suite (`tests/security/`, #119) is the Level 4.1 Verification
+list as tests, one module per heading, with two users on the real app and
+a log and response-body secret scan on every test. Run it alone with
+`uv run pytest tests/security -v`; [docs/evidence/level4-1-verification.md](docs/evidence/level4-1-verification.md)
+maps each bullet to its test or evidence.
+
 Progress tests (`tests/test_progress.py`) cover read-only proposals,
 confirmed actions, input validation, approval mismatches, identical
 retries, partial provider failures, recovery, missing external resources
