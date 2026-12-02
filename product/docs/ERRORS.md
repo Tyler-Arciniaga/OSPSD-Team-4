@@ -263,15 +263,17 @@ callers), so they pass through unchanged.
 
 1. **Propose:** the request without `confirm` (or with `"confirm": false`).
    Only `validate`, `check_doc`, `list_issues` and `plan` run. Success is
-   200 with `status`, `steps`, `plan`, `approval_id` and `issues_truncated`
-   only (`status: proposed`); `create_events`, `write_standup_doc` and
-   `save_plan` are `skipped`.
+   200 with `status: proposed`, `steps`, `plan`, `doc_preview`, `approval_id`
+   and `issues_truncated`. The write steps are `skipped`. The `doc_preview`
+   string contains the exact standup Markdown to review with the plan.
    Nothing is booked, written or saved, so a proposal that fails has
    `may_have_applied: false` and can simply be sent again. A proposal does
    save a pending approval (below), which is why it returns `approval_id`.
 2. **Confirm:** the same request plus `"confirm": true`, `"approval_id"`
    (the proposal's) and `"approved_plan"`, the proposal's `plan` copied
-   unchanged. The approval is checked and used up first
+   unchanged. The client omits `doc_preview` from confirmation. The service
+   independently checks the standup content against the recorded approval.
+   The approval is checked and used up first
    ([`validate`](#approvals)). The reads then run again, and the `plan` step
    books nothing unless the recomputed plan equals `approved_plan`
    ([`plan`](#plan-approval-check)). Success is 200 with `status: ok`.
