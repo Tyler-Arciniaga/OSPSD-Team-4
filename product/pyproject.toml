@@ -62,6 +62,9 @@ dev = [
     "pytest>=9.1.1",
     "ruff>=0.16.10",
 ]
+loadtest = [
+    "locust>=2.48.0",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -81,6 +84,11 @@ strict = true
 # calls it, and nothing else does.
 [[tool.mypy.overrides]]
 module = "ospsd_team4_product.connectors.google_calendar"
+disallow_untyped_calls = false
+
+# Locust is only partly typed. Only the load test calls it (loadtest/).
+[[tool.mypy.overrides]]
+module = "loadtest.locustfile"
 disallow_untyped_calls = false
 
 # The Dropbox SDK ships no type information. Only connectors/dropbox.py
