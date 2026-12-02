@@ -601,6 +601,21 @@ and receives the signed-in user's session token from the agent.
    booking smoke test, review and approve a test plan, then check the calendar
    and standup document. Use a test account with the required providers linked.
 
+**Cold starts.** Both services are on Render's free plan, which spins a
+service down after about 15 minutes without traffic and takes up to a minute
+to start it again. The agent calls the product API with httpx's default
+5-second timeout, so the first agent request after an idle period can fail
+(503 or 504) while either service is still starting. Wake both before a
+demo or test, and retry a request that failed this way:
+
+```sh
+curl -sS https://ospsd-team4-product.onrender.com/readyz
+curl -sS https://ospsd-team4-product-agent.onrender.com/readyz
+```
+
+Both answer `{"status":"ready",...}` once they are up. A paid plan, or a
+longer timeout on the agent's product client, would remove the retry.
+
 If the agent deploy fails after the product deploy succeeds, the release fails
 with the product already updated. Retry the release after correcting the error
 or roll back both services to a successful agent-compatible digest. Digests

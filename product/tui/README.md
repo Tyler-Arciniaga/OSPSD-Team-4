@@ -86,6 +86,7 @@ Launch options:
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `--api-url URL` | `$FOCUS_DAY_API_URL`, else `http://localhost:8000` | Where the product API runs |
+| `--agent-url URL` | `$FOCUS_DAY_AGENT_URL`, else `http://localhost:8003` | Where the agent service runs (the Agent screen) |
 | `--timeout SECONDS` | `60` | How long to wait for each request |
 | `--store-token-in-file` | off | Keep your sign-in in `~/.config/focus-day/credentials.json` instead of the system keychain ([details](#no-keychain-linux)) |
 | `--sign-out` | | End this device's sessions and delete its stored sign-ins (keychain and file), then exit without opening the screen |
@@ -93,6 +94,25 @@ Launch options:
 
 A bad option (for example `--timeout soon`) prints the usage and exits with
 code 2 before the screen opens.
+
+#### Using the deployed service
+
+No local API is needed: point focus-day at the deployed product and agent.
+Both run on Render's free plan, which spins a service down after about 15
+minutes without traffic, so wake them first (each can take up to a minute):
+
+```sh
+export FOCUS_DAY_API_URL=https://ospsd-team4-product.onrender.com
+export FOCUS_DAY_AGENT_URL=https://ospsd-team4-product-agent.onrender.com
+curl -sS "$FOCUS_DAY_API_URL/readyz"; echo
+curl -sS "$FOCUS_DAY_AGENT_URL/readyz"; echo
+uv run focus-day
+```
+
+Wait until both print `"status":"ready"`. If an Agent request fails with a
+503 or 504 after the app sat idle, a service spun down: run the two `curl`
+commands again and resend the request. See
+[DEPLOYMENT.md, Cold starts](../docs/DEPLOYMENT.md#deploy-the-planning-agent).
 
 ### 4. Connect your accounts
 
