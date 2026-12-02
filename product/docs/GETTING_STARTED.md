@@ -181,13 +181,19 @@ Switching keeps your saved plans.
 3. **On the class list, start each card title with your group name**, for
    example `[Team 2] Write release notes`. Then everyone can find cards by
    title in issue status.
-4. **On the class list, only report progress on, or mark done, your own
-   group's cards.** Reporting 0% remaining (100% done) deletes the card from
-   Trello for everyone. Do not edit or delete other groups' cards in Trello
-   directly.
-5. **A card another group planned in the last 7 days is skipped in your
-   focus day.** That is expected, and it is one of the behaviors to look at.
-   Your own earlier plans never cause a skip.
+4. **You can report progress only on cards in your own booked plan.** Focus
+   Day refuses a report on any other card (`not in your approved plan for
+   this day`), so you cannot mark another group's planned card done through
+   the app. Reporting 0% remaining (100% done) deletes the card from Trello
+   for everyone, so on the class list plan and finish only your own group's
+   cards. Do not edit or delete other groups' cards in Trello directly:
+   Trello itself lets any board member do that.
+5. **A card another group planned recently is skipped in your focus day.**
+   "Recently" means another group has it planned for a day no more than 7
+   days before the day you are planning, or any later day. That is expected,
+   and it is one of the behaviors to look at. Your own earlier plans never
+   cause a skip. Once that window passes, the card can be planned (and
+   finished) by anyone on the list.
 
 ## 8. Sample tasks
 
@@ -280,7 +286,9 @@ day.
 - 75% done records 25% remaining. The next plan gives that card a shorter
   block.
 - 0% remaining (finished) renames the calendar block to `Done: <card title>`
-  and **deletes the card from Trello**. Do this only on your own cards.
+  and **deletes the card from Trello**. You can report only on cards in
+  your own booked plan for that day; on the class list, keep to your own
+  group's cards.
 
 If the agent asks for the date or the card, answer and continue.
 
