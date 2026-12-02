@@ -160,7 +160,8 @@ through, not one account's login.
 - [ ] **Permissions**: tick only `files.content.read` and
       `files.content.write`, and submit. (`account_info.read`, the default
       permission every app has, is used only to show which account is
-      connected.)
+      connected. The service requests it with the other two: Dropbox
+      limits a token to the scopes the authorize URL lists.)
 - [ ] **Redirect URIs**: add `<PUBLIC_BASE_URL>/v1/connections/dropbox/callback`
       exactly, for example
       `https://ospsd-team4-product.onrender.com/v1/connections/dropbox/callback`.
