@@ -396,3 +396,4 @@ Other checks:
 | Image and startup checks, as in a release | `product/scripts/disposable_env.sh` (from the repository root) | Docker |
 | Terraform | `cd infra && terraform init -backend=false && terraform validate && terraform test` | Terraform 1.17.1 |
 | Dropbox live round trip | `uv run python scripts/dropbox_roundtrip.py` | Dropbox test credentials ([evidence](docs/evidence/dropbox-roundtrip.md)) |
+| Security scanning (`.github/workflows/security.yml`) | `uvx semgrep --config p/python --error product/src app` and `gitleaks detect --source . --redact --verbose` (from the repository root) | `uv` and `gitleaks` |
