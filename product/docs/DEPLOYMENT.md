@@ -36,7 +36,7 @@ HW2 image (accepted).
 
 | | Production (`ospsd-team4-product`) | Disposable (`ospsd-team4-product-disposable`) |
 | --- | --- | --- |
-| Connectors | The real Trello (#112) and Google Calendar (#113) connectors, and the fake Dropbox connector until `DROPBOX_CONNECTOR` is switched to the real one (#114); each user connects their own accounts | The fake connectors |
+| Connectors | The real Trello (#112), Google Calendar (#113) and Dropbox (#114) connectors; each user connects their own accounts | The fake connectors |
 | Credentials | The linked environment group | None; not linked to the group |
 | Smoke check | Ready on the commit; signed-out `POST /v1/focus-day`, `GET /v1/connections` and `GET /v1/me` get 401 `unauthenticated` | The same |
 | Created by | Always | `disposable` ticked on the apply workflow |
@@ -297,6 +297,20 @@ delete `TRELLO_TOKEN`, `TRELLO_LIST_ID` and `DROPBOX_REFRESH_TOKEN` (the
 `CALENDAR_TOKEN_FILE` service variables with the `*_CONNECTOR` ones.
 Since #113 production also needs `GOOGLE_CALENDAR_CLIENT_ID` and
 `GOOGLE_CALENDAR_CLIENT_SECRET` in the environment group.
+
+**Changing an existing service's variables (free plan).** Terraform can
+create a free Render service but not update one: provider 1.9.1 sends
+`maintenance_mode` on every update, and Render refuses it for free plans
+("maintenance mode can only be configured for non-free tier services",
+[render-oss/terraform-provider-render#80](https://github.com/render-oss/terraform-provider-render/issues/80)).
+Image changes are unaffected (releases deploy through the Render API). To
+change a variable Terraform sets on an existing service:
+
+1. Set it by hand on the service's **Environment** page in Render (the
+   service restarts on the same image) and check `/readyz`.
+2. Make the same change in `product/infra/main.tf` in a PR, so the next plan
+   shows no change to that service. A plan that would update
+   `render_web_service.product` fails at apply.
 
 ## Level 4.1 one-time setup
 

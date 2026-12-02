@@ -38,6 +38,17 @@ run "production_starts_on_the_bootstrap_digest_with_the_connectors" {
     error_message = "Production must use the per-user Google Calendar connector."
   }
   assert {
+    condition     = render_web_service.product.env_vars["DROPBOX_CONNECTOR"].value == "ospsd_team4_product.connectors.dropbox:DropboxConnector"
+    error_message = "Production must use the per-user Dropbox connector (Team 3's package)."
+  }
+  assert {
+    condition = alltrue([
+      for name in ["DROPBOX_APP_KEY", "DROPBOX_APP_SECRET"] :
+      contains(output.required_secrets.env_vars, name) && !contains(keys(render_web_service.product.env_vars), name)
+    ])
+    error_message = "The Dropbox app's key and secret must come from the env group, set by hand, never from Terraform."
+  }
+  assert {
     condition = alltrue([
       for name in var.refused_variables :
       !contains(keys(render_web_service.product.env_vars), name) && !contains(output.required_secrets.env_vars, name)
