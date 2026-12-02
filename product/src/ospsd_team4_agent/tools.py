@@ -1,11 +1,13 @@
 """Tools the agent can use to call the product API."""
 
-from datetime import date
+from datetime import date, datetime, time
+from zoneinfo import ZoneInfo
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from ospsd_team4_product.models import FocusDayRequest, IssueStatusQuery
+from ospsd_team4_product.config import MAX_MINUTES
+from ospsd_team4_product.models import ClockTime, FocusDayRequest, IssueStatusQuery
 
 
 async def get_issue_status(
@@ -38,6 +40,73 @@ class ProgressReportInput(BaseModel):
     remaining_percent: int = Field(strict=True, ge=0, le=99)
 
 
+class ClockRange(BaseModel):
+    """A same-day span in the user's local time, as 24-hour HH:MM."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    start: ClockTime
+    end: ClockTime
+
+    @model_validator(mode="after")
+    def _ordered(self) -> ClockRange:
+        if self.start >= self.end:
+            raise ValueError("start must be before end")
+        return self
+
+
+class FocusDayOptions(BaseModel):
+    """Optional planner inputs. Absent fields keep the product's defaults."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    busy: list[ClockRange] | None = Field(default=None, max_length=20)
+    working_window: ClockRange | None = None
+    default_minutes: int | None = Field(default=None, ge=1, le=MAX_MINUTES)
+
+    def is_set(self) -> bool:
+        return any(
+            value is not None
+            for value in (self.busy, self.working_window, self.default_minutes)
+        )
+
+
+def _timestamp(day: date, clock: str, zone: ZoneInfo) -> str:
+    hour, minute = clock.split(":")
+    local = datetime.combine(day, time(int(hour), int(minute)), tzinfo=zone)
+    return local.isoformat()
+
+
+def focus_day_request(
+    day: date,
+    options: FocusDayOptions,
+    timezone: str | None,
+) -> FocusDayRequest:
+    """The product request for a day and options.
+
+    Propose and confirm both build it here, so the product sees the same
+    fields and accepts the approval. Busy times become RFC 3339 timestamps
+    with an offset from `day` in `timezone`.
+    """
+    fields: dict[str, object] = {"day": day.isoformat()}
+    if options.is_set() and timezone is not None:
+        fields["timezone"] = timezone
+        zone = ZoneInfo(timezone)
+        if options.busy:
+            fields["busy"] = [
+                {
+                    "start": _timestamp(day, span.start, zone),
+                    "end": _timestamp(day, span.end, zone),
+                }
+                for span in options.busy
+            ]
+    if options.working_window is not None:
+        fields["working_window"] = options.working_window.model_dump()
+    if options.default_minutes is not None:
+        fields["default_minutes"] = options.default_minutes
+    return FocusDayRequest.model_validate(fields)
+
+
 async def _post_preview(
     client: httpx.AsyncClient,
     path: str,
@@ -59,9 +128,11 @@ async def propose_focus_day(
     client: httpx.AsyncClient,
     *,
     day: date,
+    options: FocusDayOptions | None = None,
+    timezone: str | None = None,
 ) -> dict[str, object]:
     """Preview a focus-day plan for the signed-in user."""
-    request = FocusDayRequest(day=day.isoformat())
+    request = focus_day_request(day, options or FocusDayOptions(), timezone)
     return await _post_preview(
         client,
         "/v1/focus-day",

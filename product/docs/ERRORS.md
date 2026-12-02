@@ -263,8 +263,8 @@ callers), so they pass through unchanged.
 
 1. **Propose:** the request without `confirm` (or with `"confirm": false`).
    Only `validate`, `check_doc`, `list_issues` and `plan` run. Success is
-   200 with `status: proposed`, `steps`, `plan`, `doc_preview`, `approval_id`
-   and `issues_truncated`. The write steps are `skipped`. The `doc_preview`
+   200 with `status: proposed`, `steps`, `plan`, `doc_preview`, `approval_id`,
+   `issues_truncated` and `skipped_issues`. The write steps are `skipped`. The `doc_preview`
    string contains the exact standup Markdown to review with the plan.
    Nothing is booked, written or saved, so a proposal that fails has
    `may_have_applied: false` and can simply be sent again. A proposal does
@@ -339,6 +339,7 @@ their HW1 meaning, and the product adds `error.step`, `error.retryable` and
 | `doc`         | Always `null` on failure                                                |
 | `connection_ids` | The connection row id of each provider the run used (`trello`, `google_calendar`, `dropbox`), or `null` if the failure came before any provider was built (the approval and replay checks, a connection to reconnect). A replay sends them back as `replay.connection_ids` |
 | `issues_truncated` | `true` if `list_issues` returned 100 issues (older ones may be missing), `false` if fewer, `null` if `list_issues` did not run (F6) |
+| `skipped_issues` | The issues left out because another user planned them recently (see below), `[]` if none, `null` if `list_issues` did not run |
 | `failed_step` | The step that failed (same as `error.step`)                             |
 | `error`       | The fields above                                                        |
 
@@ -360,6 +361,7 @@ Example (calendar outage on block 2 of 3, HTTP 502):
   "created": {"demo-1": "fake-event-1"},
   "doc": null,
   "issues_truncated": false,
+  "skipped_issues": [],
   "failed_step": "create_events",
   "error": {
     "code": "provider_error",
@@ -538,6 +540,31 @@ a plan nobody approved.
 
 Repeating the same confirm gives the same 412 until the request or the
 tracker changes, so it is not retryable.
+
+### Skipped issues (`skipped_issues`)
+
+Also in `plan`: after `list_issues` and before the planner, every listed
+issue that another user has a saved plan for on or after the request `day`
+minus `CLAIM_WINDOW_DAYS` (default 7) is left out, and reported rather than
+dropped silently. The caller's own plans never count. One entry per issue,
+in the tracker's order, for the other user's newest plan:
+
+```json
+"skipped_issues": [
+  {"issue_id": "demo-2", "title": "Review the partner integration",
+   "owner": "bob", "day": "2026-11-17"}
+]
+```
+
+`owner` is a display name, never a user ID. A skipped issue is in neither
+`blocks` nor `unscheduled`. `[]` means nothing was skipped; `null` means
+`list_issues` did not run (a validation or `check_doc` failure, or a replay,
+which does not read the tracker). If the claim lookup cannot read the state
+store, the step fails with 500 `internal_error`, retryable (the same as the
+remaining-work read), and `skipped_issues` is `null`. If another user claims
+an issue after the proposal, the confirm's recomputed plan differs and fails
+with the 412 above. The 7-day window is an estimate; see
+[DESIGN.md](DESIGN.md#a-recent-plan-is-a-claim).
 
 ## `create_events` (calendar)
 
@@ -860,6 +887,7 @@ exits before serving requests. Messages name the variable, never its value.
 | `TOKEN_ENCRYPTION_KEYS keys must be 32 bytes`                     | a key is not 32 bytes (AES-256)                              |
 | `DEFAULT_WORKING_WINDOW must have the form HH:MM-HH:MM with start before end` | bad default window                               |
 | `DEFAULT_MINUTES must be a whole number from 1 to 1440`           | bad default block length                                     |
+| `CLAIM_WINDOW_DAYS must be a whole number from 1 to 365`          | bad claim window                                             |
 | `DEFAULT_TIMEZONE must be an IANA time zone name`                 | bad default zone                                             |
 | `Missing required configuration: STATE_DB_URL`                    | `STATE_DB_URL` is unset or empty                             |
 | `STATE_DB_URL must be a postgresql:// URL (or memory:// for the in-memory store)` | the value is not a `postgresql://` or `postgres://` URL with a host, nor exactly `memory://` |

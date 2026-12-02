@@ -14,6 +14,7 @@ storage is Team 3's Dropbox package, each chosen by configuration.
 
 | Document | What it covers |
 | --- | --- |
+| [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md) | New users: sign in, connect accounts and run a scenario on the deployed product |
 | [docs/AGENT_LEVEL3.md](docs/AGENT_LEVEL3.md) | Agent workflows, review controls, test evidence and the Gemini evaluation command |
 | [docs/DESIGN.md](docs/DESIGN.md) | Architecture, a real request trace, decisions, failure modes |
 | [docs/AGENT.md](docs/AGENT.md) | Level 3 model choice for workflow selection, estimates, progress reports and issue matching |
@@ -60,6 +61,7 @@ a log line naming the variable, never its value (see
 | `STATE_DB_URL` | yes | The state database every instance shares: a `postgresql://user:password@host:port/database` URL, or `memory://` for the in-memory store (one process only, for tests and the disposable service). Holds a password: treat it as a secret ([DESIGN.md, State store](docs/DESIGN.md#state-store)) |
 | `DEFAULT_WORKING_WINDOW` | no, default `09:00-17:00` | Used when a request has no `working_window` |
 | `DEFAULT_MINUTES` | no, default `90` | Block length when a request has no `default_minutes` (1 to 1440) |
+| `CLAIM_WINDOW_DAYS` | no, default `7` | How long another user's approved plan keeps an issue out of focus-day proposals, counted back from the request's `day` (1 to 365). An estimate that may change with real usage ([DESIGN.md](docs/DESIGN.md#a-recent-plan-is-a-claim)) |
 | `DEFAULT_TIMEZONE` | no, default `America/New_York` | Used when a request has no `timezone` |
 | `GIT_SHA` | no | The commit `/readyz` reports (the image sets it) |
 | `PUBLIC_BASE_URL` | yes | This service's public URL, e.g. `https://<service>.onrender.com`. Must be `https://`, except `http://localhost` or `http://127.0.0.1` for local runs. Clerk redirects to `<PUBLIC_BASE_URL>/auth/callback` |
@@ -164,7 +166,9 @@ jq -c --argjson body "$BODY" \
 ```
 
 (`jq` only copies the plan into the second body; pasting it by hand works
-too.) Without a needed connection, focus-day, issue-status and progress
+too.) Issues a teammate planned within the last `CLAIM_WINDOW_DAYS` days are
+left out of the plan and listed in `skipped_issues` with their owner.
+Without a needed connection, focus-day, issue-status and progress
 return 409 `reconnect_required` before any provider call
 ([ERRORS.md](docs/ERRORS.md#reconnect_required)).
 

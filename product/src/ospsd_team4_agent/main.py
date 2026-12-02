@@ -14,10 +14,12 @@ from ospsd_team4_agent.service import (
     AgentLimit,
     AgentResult,
     FocusDayArgs,
+    FocusDayProposal,
     ProgressArgs,
     run_agent,
 )
 from ospsd_team4_agent.summary import INCOMPLETE
+from ospsd_team4_agent.tools import FocusDayOptions, focus_day_request
 from ospsd_team4_product.models import PlanModel, ProgressAction
 
 logger = logging.getLogger(__name__)
@@ -44,6 +46,7 @@ class AgentRequest(BaseModel):
 
 class FocusDayConfirmation(FocusDayArgs):
     approved_plan: PlanModel
+    timezone: str | None = None
 
 
 class ProgressConfirmation(ProgressArgs):
@@ -183,9 +186,21 @@ async def confirm_review(
             or saved.approval_id != approval_id
         ):
             raise HTTPException(404, "No pending approval for this session.")
+        if isinstance(body, FocusDayConfirmation) and isinstance(
+            saved, FocusDayProposal
+        ):
+            # The saved proposal is the record of what was reviewed. A client
+            # that omits the options (e.g. an older TUI) confirms with them.
+            body = body.model_copy(
+                update={
+                    name: getattr(saved, name)
+                    for name in (*FocusDayOptions.model_fields, "timezone")
+                    if name not in body.model_fields_set
+                }
+            )
         expected = saved.model_dump(
             mode="json",
-            exclude={"approval_id", "doc_preview"},
+            exclude={"approval_id", "doc_preview", "skipped_issues"},
         )
         if "plan" in expected:
             expected["approved_plan"] = expected.pop("plan")
@@ -217,7 +232,18 @@ async def submit(
 ) -> AgentResult:
     progress = isinstance(body, ProgressConfirmation)
     path = "/v1/progress" if progress else "/v1/focus-day"
-    payload = body.model_dump(mode="json")
+    if isinstance(body, FocusDayConfirmation):
+        request = focus_day_request(
+            body.day,
+            FocusDayOptions.model_validate(
+                body.model_dump(include=set(FocusDayOptions.model_fields))
+            ),
+            body.timezone,
+        )
+        payload = request.model_dump(mode="json", exclude_unset=True)
+        payload["approved_plan"] = body.approved_plan.model_dump(mode="json")
+    else:
+        payload = body.model_dump(mode="json")
     payload.update(confirm=True, approval_id=str(approval_id))
 
     response = await product.post(path, json=payload)

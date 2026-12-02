@@ -12,29 +12,39 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ospsd_team4_agent.checks import redact
-from ospsd_team4_agent.gemini import ask_gemini
+from ospsd_team4_agent.gemini import agent_timezone, ask_gemini
 from ospsd_team4_agent.summary import (
     DECLINED,
     summarize_call,
     summarize_exchange,
 )
 from ospsd_team4_agent.tools import (
+    FocusDayOptions,
     ProgressReportInput,
     get_issue_status,
     propose_focus_day,
     propose_progress,
 )
 from ospsd_team4_product import security_log
-from ospsd_team4_product.models import IssueStatusQuery, PlanModel, ProgressAction
+from ospsd_team4_product.models import (
+    IssueStatusQuery,
+    PlanModel,
+    ProgressAction,
+    SkippedIssueModel,
+)
 
 
-class FocusDayArgs(BaseModel):
+class DayArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     day: date
 
 
-class ProgressArgs(FocusDayArgs):
+class FocusDayArgs(DayArgs, FocusDayOptions):
+    pass
+
+
+class ProgressArgs(DayArgs):
     reports: list[ProgressReportInput] = Field(min_length=1)
 
 
@@ -44,6 +54,13 @@ class FocusDayProposal(FocusDayArgs):
     plan: PlanModel
     doc_preview: str
     approval_id: UUID | None = None
+    # The zone the busy times and window were read in. Set only when options
+    # are, so a proposal without options (or saved before them) is unchanged.
+    timezone: str | None = None
+    # Issues left out because a teammate planned them recently. Shown only:
+    # never sent back on confirm (the product recomputes them). None, not [],
+    # when absent, so a proposal saved before this field round-trips exactly.
+    skipped_issues: list[SkippedIssueModel] | None = None
 
 
 class ProgressProposal(ProgressArgs):
@@ -104,7 +121,14 @@ async def run_tool_call(
 
         if name == "propose_focus_day":
             plan = FocusDayArgs.model_validate(args)
-            return await propose_focus_day(client, day=plan.day)
+            return await propose_focus_day(
+                client,
+                day=plan.day,
+                options=FocusDayOptions.model_validate(
+                    plan.model_dump(include=set(FocusDayOptions.model_fields))
+                ),
+                timezone=agent_timezone(),
+            )
 
         if name == "propose_progress":
             progress = ProgressArgs.model_validate(args)
@@ -136,6 +160,24 @@ def is_safety_block(reply: dict[str, object]) -> bool:
         first = candidates[0]
         return isinstance(first, dict) and first.get("finishReason") in BLOCKED_FINISH
     return False
+
+
+def token_counts(reply: dict[str, object]) -> tuple[int, int]:
+    """Prompt and output tokens from `usageMetadata`; missing counts are 0.
+
+    Output tokens include `thoughtsTokenCount`, which Gemini bills as output.
+    """
+    usage = reply.get("usageMetadata")
+    if not isinstance(usage, dict):
+        return 0, 0
+
+    def count(key: str) -> int:
+        value = usage.get(key)
+        return value if isinstance(value, int) else 0
+
+    return count("promptTokenCount"), count("candidatesTokenCount") + count(
+        "thoughtsTokenCount"
+    )
 
 
 def get_model_turn(reply: dict[str, object]) -> dict[str, object]:
@@ -206,6 +248,8 @@ async def _run(
     outcomes: list[str] = []
     calls = 0
     input_bytes = 0
+    total_prompt_tokens = 0
+    total_output_tokens = 0
     started = monotonic()
     for turn_number in range(1, 5):
         input_bytes += len(json.dumps(conversation).encode())
@@ -214,11 +258,22 @@ async def _run(
 
         if check_active:
             await check_active()
+        model_started = monotonic()
         reply = await ask_gemini(
             gemini_client,
             model=model,
             api_key=api_key,
             contents=conversation,
+        )
+        prompt_tokens, output_tokens = token_counts(reply)
+        total_prompt_tokens += prompt_tokens
+        total_output_tokens += output_tokens
+        logger.info(
+            "agent_model turn=%d prompt_tokens=%d output_tokens=%d elapsed_ms=%d",
+            turn_number,
+            prompt_tokens,
+            output_tokens,
+            int((monotonic() - model_started) * 1000),
         )
         if is_safety_block(reply):
             # The actor is unknown here: the agent holds only the forwarded token.
@@ -287,19 +342,27 @@ async def _run(
                     proposal = None
                     if result.get("status") == "proposed":
                         args = FocusDayArgs.model_validate(call.get("args"))
+                        options = args.model_dump(
+                            include=set(FocusDayOptions.model_fields)
+                        )
                         proposal = FocusDayProposal.model_validate(
                             {
                                 "day": args.day,
+                                **options,
+                                "timezone": (
+                                    agent_timezone() if args.is_set() else None
+                                ),
                                 "plan": result.get("plan"),
                                 "doc_preview": result.get("doc_preview"),
                                 "approval_id": result.get("approval_id"),
+                                "skipped_issues": result.get("skipped_issues"),
                             }
                         )
                 call_day: date | None = None
                 call_args = call.get("args")
                 if isinstance(call_args, dict):
                     try:
-                        call_day = FocusDayArgs.model_validate(
+                        call_day = DayArgs.model_validate(
                             {"day": call_args.get("day")}
                         ).day
                     except ValidationError:
@@ -326,9 +389,13 @@ async def _run(
             conversation.append({"role": "user", "parts": tool_responses})
         elif answer_parts:
             logger.info(
-                "agent_stop reason=answer turns=%d calls=%d elapsed_ms=%d",
+                "agent_stop reason=answer turns=%d calls=%d model_calls=%d "
+                "prompt_tokens=%d output_tokens=%d elapsed_ms=%d",
                 turn_number,
                 calls,
+                turn_number,
+                total_prompt_tokens,
+                total_output_tokens,
                 int((monotonic() - started) * 1000),
             )
             answer, counts = redact("\n".join(answer_parts))

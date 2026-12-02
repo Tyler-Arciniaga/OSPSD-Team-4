@@ -74,6 +74,17 @@ class Block:
 
 
 @dataclass(frozen=True)
+class Skipped:
+    """An issue the service left out because a teammate (`owner`, a display
+    name) planned it on `day`, within the claim window."""
+
+    issue_id: str
+    title: str
+    owner: str
+    day: str
+
+
+@dataclass(frozen=True)
 class Plan:
     blocks: tuple[Block, ...]
     unscheduled: tuple[str, ...]
@@ -87,6 +98,7 @@ class AgentProposal:
     day: str
     plan: Plan
     doc_preview: str
+    skipped: tuple[Skipped, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -141,6 +153,8 @@ class FocusDayResult:
     # The connections the run used, sent back in `replay` (#116).
     connection_ids: dict[str, str] | None = None
     doc_preview: str | None = None
+    # Issues a teammate planned recently; empty when none or not listed.
+    skipped: tuple[Skipped, ...] = ()
 
     @property
     def proposes(self) -> bool:
@@ -287,6 +301,22 @@ def parse_plan(value: object) -> Plan:
     return Plan(blocks=blocks, unscheduled=unscheduled, raw=data)
 
 
+def parse_skipped(value: object) -> tuple[Skipped, ...]:
+    """`skipped_issues`; null or absent (not listed, or an older service) is
+    empty."""
+    if value is None:
+        return ()
+    return tuple(
+        Skipped(
+            issue_id=_str(_dict(item).get("issue_id")),
+            title=_str(item.get("title")),
+            owner=_str(item.get("owner")),
+            day=_str(item.get("day")),
+        )
+        for item in _list(value)
+    )
+
+
 def plan_or_none(value: object) -> Plan | None:
     """A plan, or None when `value` is not one (for plans read back from disk)."""
     try:
@@ -359,6 +389,7 @@ def parse_focus_day(
             approval_id=approval_id,
             connection_ids=connection_ids,
             doc_preview=doc_preview,
+            skipped=parse_skipped(data.get("skipped_issues")),
         )
     except _Unexpected:
         return RequestFailure("unexpected", http_status, trace_id=trace_id)
@@ -987,6 +1018,7 @@ class ApiClient:
                     day=_str(proposal.get("day")),
                     plan=parse_plan(proposal.get("plan")),
                     doc_preview=_str(proposal.get("doc_preview")),
+                    skipped=parse_skipped(proposal.get("skipped_issues")),
                 ),
             )
         except _Unexpected, ValueError:

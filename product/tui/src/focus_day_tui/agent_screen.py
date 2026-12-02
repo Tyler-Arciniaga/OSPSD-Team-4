@@ -14,6 +14,7 @@ from focus_day_tui.client import (
     ProgressReview,
     RequestFailure,
 )
+from focus_day_tui.messages import skipped_lines
 from focus_day_tui.tabs import tab_line
 
 if TYPE_CHECKING:
@@ -107,6 +108,7 @@ class AgentScreen(Screen[None]):
                 lines.append("No scheduled blocks.")
             if proposal.plan.unscheduled:
                 lines.append("Unscheduled: " + ", ".join(proposal.plan.unscheduled))
+            lines.extend(skipped_lines(proposal.skipped))
 
             self.query_one("#agent-doc-heading", Static).update(
                 "Standup document preview:"
