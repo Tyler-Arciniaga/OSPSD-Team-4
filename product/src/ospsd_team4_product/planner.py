@@ -34,10 +34,15 @@ _URL = re.compile(r"(?:https?://|ftp://|www\.)[^\s<>]+", re.IGNORECASE)
 
 def sanitize_title(title: str) -> str:
     """Remove links from provider titles while preserving readable text."""
-    title = _MARKDOWN_LINK.sub(r"\1", title)
-    title = _URL.sub("", title)
-    title = _HTML_TAG.sub("", title)
-    return " ".join(title.split()) or "Untitled issue"
+    title = " ".join(title.split())
+    while True:
+        cleaned = _MARKDOWN_LINK.sub(r"\1", title)
+        cleaned = _HTML_TAG.sub("", cleaned)
+        cleaned = " ".join(_URL.sub("", cleaned).split())
+        if cleaned == title:
+            return cleaned or "Untitled issue"
+        # Removing markup can join fragments into another link.
+        title = cleaned
 
 
 UnscheduledReason = Literal["no_free_slot"]

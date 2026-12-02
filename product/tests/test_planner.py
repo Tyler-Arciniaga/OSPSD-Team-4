@@ -342,6 +342,7 @@ def test_invalid_input_is_rejected_even_with_no_issues() -> None:
         ("https://example.com", "Untitled issue"),
         ("Review HTTPS://example.com", "Review"),
         ("Review <https://example.com>", "Review"),
+        ("Review h<b>tt</b>ps://example.com", "Review"),
     ],
 )
 def test_plan_strips_links_from_tracker_titles(title: str, expected: str) -> None:

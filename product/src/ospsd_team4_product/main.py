@@ -547,7 +547,7 @@ def _check_focus_day_approval(
     *,
     display_name: str,
     default_timezone: str,
-) -> None:
+) -> bytes | None:
     """Verify the approved plan and document before any provider call."""
     try:
         check_approval_fields(body)
@@ -559,14 +559,20 @@ def _check_focus_day_approval(
     elif body.confirm:
         assert body.approved_plan is not None
 
-        doc_preview = render_doc(
-            body.approved_plan.to_plan(),
-            day=body.parsed_day(),
-            display_name=display_name,
-            timezone=body.timezone or default_timezone,
-        ).decode("utf-8")
-
-        approvals.take_focus_day(body, doc_preview)
+        try:
+            document = render_doc(
+                body.approved_plan.to_plan(),
+                day=body.parsed_day(),
+                display_name=display_name,
+                timezone=body.timezone or default_timezone,
+            )
+        except ValueError:
+            raise invalid_request(
+                PlanInputError("approved_plan", "cannot render the standup document")
+            ) from None
+        approvals.take_focus_day(body, document.decode("utf-8"))
+        return document
+    return None
 
 
 def _with_connection_ids(outcome: Outcome, connection_ids: dict[str, str]) -> Outcome:
@@ -597,7 +603,7 @@ def focus_day(
             if body.confirm:  # a proposal writes nothing, so it takes no lock
                 _hold_user_write_lock(stack, state.store, user.id)
             approvals = _approvals(request, user, FOCUS_DAY_NEEDS)
-            _check_focus_day_approval(
+            approved_document = _check_focus_day_approval(
                 approvals,
                 body,
                 display_name=user.display_name,
@@ -615,6 +621,7 @@ def focus_day(
                 config=state.config,
                 user_id=user.id,
                 display_name=user.display_name,
+                approved_document=approved_document,
                 record_approval=lambda plan, doc_preview: approvals.record_focus_day(
                     body, plan, doc_preview
                 ),

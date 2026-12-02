@@ -1031,6 +1031,38 @@ def test_replay_after_a_calendar_failure_creates_only_the_missing_events(
     assert len(service.calendar.events) == 3
 
 
+@pytest.mark.parametrize("block_index", [0, 1])
+@pytest.mark.parametrize(
+    "suffix", ["https://example.test", "[notes](https://example.test)"]
+)
+def test_replay_rejects_titles_with_links(
+    service: Service, block_index: int, suffix: str
+) -> None:
+    service.calendar.failures.fail(
+        "create",
+        CalendarError(CalendarCode.PROVIDER_UNAVAILABLE, "down", retryable=True),
+        on_call=2,
+    )
+    first = service.book(REQUEST).json()
+    replay = copy.deepcopy(replay_of(first))
+    replay["replay"]["plan"]["blocks"][block_index]["title"] += f" {suffix}"
+
+    response = service.post(replay)
+
+    assert response.status_code == 422
+    assert response.json()["error"]["details"][0]["field"] == (
+        f"replay.plan.blocks[{block_index}].title"
+    )
+    assert list(service.calendar.events) == [first["created"]["demo-1"]]
+    assert service.calendar.failures.calls("create") == 2
+    assert not service.storage.files
+    assert service.store.get_plan(service.user_id, DAY) is None
+
+    recovered = service.post(replay_of(first))
+    assert recovered.status_code == 200
+    assert recovered.json()["created"]["demo-1"] == first["created"]["demo-1"]
+
+
 def test_replay_after_a_doc_failure_only_writes_the_doc(service: Service) -> None:
     service.storage.failures.fail("replace", ProviderUnavailableError("down"))
     first = service.book(REQUEST).json()
@@ -1381,6 +1413,46 @@ def test_document_preview_matches_written_document(service: Service) -> None:
 
     assert response.status_code == 200
     assert service.storage.files[DOC_PATH] == proposal["doc_preview"].encode("utf-8")
+
+
+def test_link_free_preview_matches_calendar_and_storage(
+    service: Service, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ospsd_team4_product import orchestrator
+
+    original = "Review [design](https://example.test/design) https://example.test"
+    service.tracker.issues = [Issue(id="demo-1", title=original)]
+    proposal = service.propose(REQUEST).json()
+    assert proposal["plan"]["blocks"][0]["title"] == "Review design"
+    assert "- 11:00-12:30 `demo-1` Review design\n" in proposal["doc_preview"]
+    assert "example.test" not in proposal["doc_preview"]
+
+    def unexpected_render(*args: Any, **kwargs: Any) -> bytes:
+        pytest.fail("the storage step rendered a second copy of the approved document")
+
+    monkeypatch.setattr(orchestrator, "render_doc", unexpected_render)
+    response = service.confirm(REQUEST, proposal["plan"])
+
+    assert response.status_code == 200
+    event_id = response.json()["created"]["demo-1"]
+    assert service.calendar.events[event_id].title == "Focus: Review design"
+    assert service.storage.files[DOC_PATH] == proposal["doc_preview"].encode("utf-8")
+    assert service.tracker.issues[0].title == original
+
+
+def test_unrenderable_approved_plan_returns_validation_failure(
+    service: Service,
+) -> None:
+    proposal = service.propose(REQUEST).json()
+    plan = copy.deepcopy(proposal["plan"])
+    plan["blocks"][0]["start"] = "tomorrow"
+
+    response = service.confirm(REQUEST, plan)
+
+    assert response.status_code == 422
+    assert response.json()["error"]["details"][0]["field"] == "approved_plan"
+    assert_nothing_written(service)
+    assert service.confirm(REQUEST, proposal["plan"]).status_code == 200
 
 
 def test_changed_document_invalidates_approval(

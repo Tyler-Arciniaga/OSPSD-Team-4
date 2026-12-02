@@ -85,6 +85,7 @@ from ospsd_team4_product.planner import (
     PlanIssue,
     parse_interval,
     plan_day,
+    sanitize_title,
 )
 from ospsd_team4_product.store import (
     CalendarBlock,
@@ -293,6 +294,15 @@ def _replay_plan(request: FocusDayRequest) -> tuple[Plan | None, dict[str, str]]
     issue_ids: set[str] = set()
     for index, block in enumerate(plan.blocks):
         parse_interval(block.start, block.end, f"replay.plan.blocks[{index}]")
+        # Legacy titles may have different whitespace. Check for links without
+        # rewriting the plan or rejecting whitespace alone.
+        if sanitize_title(block.title) != (
+            " ".join(block.title.split()) or "Untitled issue"
+        ):
+            raise PlanInputError(
+                f"replay.plan.blocks[{index}].title",
+                "contains links or HTML markup",
+            )
         if block.issue_id in issue_ids:
             raise PlanInputError(
                 f"replay.plan.blocks[{index}].issue_id",
@@ -342,6 +352,7 @@ class FocusDay:
         config: ProductConfig,
         user_id: uuid.UUID,
         display_name: str,
+        approved_document: bytes | None,
         record_approval: Callable[[PlanModel, str], str],
     ) -> None:
         """`user_id` and `display_name`: the signed-in user running it. Every
@@ -351,6 +362,7 @@ class FocusDay:
         self._record_approval = record_approval
         self._user_id = user_id
         self._display_name = display_name
+        self._approved_document = approved_document
         self._tracker = tracker
         self._calendar = calendar
         self._storage = storage
@@ -384,21 +396,21 @@ class FocusDay:
                     progress.done("plan")
                     return progress.proposal(approval_id, doc_preview)
                 _check_approved(progress.plan, inputs.approved_plan)
+                assert self._approved_document is not None
+                document = self._approved_document
                 progress.done("plan")
             else:
                 progress.plan = inputs.replay_plan
                 progress.created = inputs.replay_created
-            self._create_events(progress.plan, progress.created)
-            progress.done("create_events")
-            stored = self._storage.write_doc(
-                inputs.path,
-                render_doc(
+                document = render_doc(
                     progress.plan,
                     day=inputs.day,
                     display_name=self._display_name,
                     timezone=inputs.timezone,
-                ),
-            )
+                )
+            self._create_events(progress.plan, progress.created)
+            progress.done("create_events")
+            stored = self._storage.write_doc(inputs.path, document)
             progress.done("write_standup_doc")
             self._save_plan(inputs, progress.plan, progress.created)
             progress.done("save_plan")

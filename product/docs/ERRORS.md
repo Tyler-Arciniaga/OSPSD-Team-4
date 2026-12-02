@@ -272,7 +272,8 @@ callers), so they pass through unchanged.
 2. **Confirm:** the same request plus `"confirm": true`, `"approval_id"`
    (the proposal's) and `"approved_plan"`, the proposal's `plan` copied
    unchanged. The client omits `doc_preview` from confirmation. The service
-   independently checks the standup content against the recorded approval.
+   independently checks the standup content against the recorded approval
+   and writes the same verified bytes.
    The approval is checked and used up first
    ([`validate`](#approvals)). The reads then run again, and the `plan` step
    books nothing unless the recomputed plan equals `approved_plan`
@@ -379,7 +380,7 @@ Rules:
 - To retry a confirmed run, send the same request with `"confirm": true`
   and `replay: {"plan": ..., "created": ..., "connection_ids": ...}` copied
   from the failure body (`connection_ids` is the body's top-level field; no
-  `approved_plan` or `approval_id`: the replayed plan is the approved one).
+  `approved_plan` or `approval_id`: use the plan from the original run).
   A replay runs only with the connections of the run it resumes: if
   `replay.connection_ids` differs from the user's current connections (any
   provider disconnected, or disconnected and connected again, even to the
@@ -387,7 +388,10 @@ Rules:
   connections changed since this run; propose the day again`, and nothing is
   called. Propose and confirm the day again instead. On replay
   `check_doc`, `list_issues` and `plan` are `skipped`, existing events are
-  kept, and only missing ones are created. A replay whose plan has blocks
+  kept, and only missing ones are created. If a replay title still contains
+  links or HTML markup, the service returns 422 before changing any event
+  or document. Review the existing events before proposing the day again.
+  A replay whose plan has blocks
   must name at least one event in `created`: replay skips the approval
   check, so it only resumes a run that booked something. With
   `created: {}` nothing was booked, so propose and confirm again instead.
@@ -453,9 +457,11 @@ Planner and path rules (`PlanInputError(field, message)`):
 | `working_window`                             | start is not before end                         |
 | `busy[i].start`, `busy[i].end`               | not RFC 3339 with whole seconds and an offset   |
 | `busy[i]`                                    | start is not before end                         |
+| `approved_plan`                              | the plan cannot be rendered as a standup document |
 | `replay.plan.blocks[i].start`, `.end`        | not RFC 3339 with whole seconds and an offset   |
 | `replay.plan.blocks[i]`                     | start is not before end                         |
 | `replay.plan.blocks[i].issue_id`             | the same issue appears in two blocks            |
+| `replay.plan.blocks[i].title`                | contains links or HTML markup                   |
 | `replay.created`                             | names an issue with no block in `replay.plan`   |
 | `replay.created`                             | empty while `replay.plan` has blocks (nothing was booked: confirm again) |
 | `replay.connection_ids`                      | missing, or names a provider other than `trello`, `google_calendar` or `dropbox` |
