@@ -24,7 +24,7 @@ import uuid
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -166,12 +166,17 @@ def test_a_plan_saved_through_one_instance_is_visible_to_another(
     a, b = instances
     alice, bob = user(shared, "alice"), user(shared, "bob")
 
+    # Bob plans the same cards 8 days later, outside the claim window of
+    # alice's plan (a recent plan is a claim), so both plans are saved.
+    later = DAY + timedelta(days=8)
+    request_b = REQUEST | {"day": later.isoformat(), "busy": []}
+
     body_a = a.book(REQUEST, alice).json()
-    body_b = b.book(REQUEST, bob).json()
+    body_b = b.book(request_b, bob).json()
 
     assert body_a["status"] == body_b["status"] == "ok"
-    for person, body in ((alice, body_a), (bob, body_b)):
-        plan = shared.get_plan(person.user_id, DAY)
+    for person, day, body in ((alice, DAY, body_a), (bob, later, body_b)):
+        plan = shared.get_plan(person.user_id, day)
         assert plan is not None
         assert [block.event_id for block in plan] == list(body["created"].values())
     matches = shared.find_plans_with_issue("demo-1")

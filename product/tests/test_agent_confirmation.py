@@ -45,6 +45,15 @@ def test_confirm_forwards_exact_proposal_once(
                                 "plan": body["approved_plan"],
                                 "doc_preview": "# Standup: Test User, 2026-12-01\n",
                                 "approval_id": approval_id,
+                                # Shown only; never part of the confirm body.
+                                "skipped_issues": [
+                                    {
+                                        "issue_id": "demo-2",
+                                        "title": "Fix login",
+                                        "owner": "Bob",
+                                        "day": "2026-11-30",
+                                    }
+                                ],
                             },
                         },
                     },

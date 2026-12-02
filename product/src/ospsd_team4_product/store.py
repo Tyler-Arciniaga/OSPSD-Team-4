@@ -198,6 +198,14 @@ class StateStore(Protocol):
         what the asking user may see (issue_status.py)."""
         ...
 
+    def find_issues_planned_by_others(
+        self, user_id: uuid.UUID, issue_ids: Sequence[str], since: date
+    ) -> dict[str, PlanBlock]:
+        """For each of `issue_ids` that a user other than `user_id` has a plan
+        block for on or after `since`, the newest such block (ordered as in
+        `find_plans_with_issue`). Issues nobody else planned are absent."""
+        ...
+
     def set_remaining(self, user_id: uuid.UUID, issue_id: str, percent: int) -> None:
         """Record the share left; raises ValueError outside 1 to 100."""
         ...
@@ -490,6 +498,35 @@ class PostgresStateStore:
             )
             for row in rows
         ]
+
+    def find_issues_planned_by_others(
+        self, user_id: uuid.UUID, issue_ids: Sequence[str], since: date
+    ) -> dict[str, PlanBlock]:
+        if not issue_ids:
+            return {}
+        with self._transaction() as conn:
+            rows = conn.execute(
+                "SELECT b.user_id, u.display_name, b.day, b.issue_id, b.title,"
+                " b.start_at, b.end_at, b.event_id"
+                " FROM plan_blocks b"
+                " JOIN approved_plans p ON p.user_id = b.user_id AND p.day = b.day"
+                " JOIN users u ON u.id = b.user_id"
+                " WHERE b.issue_id = ANY(%s) AND b.user_id <> %s AND b.day >= %s"
+                " ORDER BY b.day DESC, p.saved_at DESC, b.user_id",
+                (list(issue_ids), user_id, since),
+            ).fetchall()
+        found: dict[str, PlanBlock] = {}
+        for row in rows:
+            found.setdefault(
+                row[3],
+                PlanBlock(
+                    user_id=row[0],
+                    display_name=row[1],
+                    day=row[2],
+                    block=CalendarBlock(*row[3:]),
+                ),
+            )
+        return found
 
     def set_remaining(self, user_id: uuid.UUID, issue_id: str, percent: int) -> None:
         check_remaining(percent)

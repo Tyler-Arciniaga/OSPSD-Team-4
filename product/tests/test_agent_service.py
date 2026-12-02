@@ -221,6 +221,14 @@ def test_agent_returns_exact_focus_day_proposal_for_review(
         ],
         "unscheduled": [],
     }
+    skipped = [
+        {
+            "issue_id": "demo-2",
+            "title": "Fix login",
+            "owner": "Bob",
+            "day": "2026-11-30",
+        }
+    ]
     requests: list[httpx.Request] = []
 
     def fake_gemini(request: httpx.Request) -> httpx.Response:
@@ -249,6 +257,7 @@ def test_agent_returns_exact_focus_day_proposal_for_review(
             "status": "proposed",
             "plan": plan,
             "doc_preview": doc_preview,
+            "skipped_issues": skipped,
         }
         if approval_id is not None:
             preview["approval_id"] = approval_id
@@ -279,6 +288,7 @@ def test_agent_returns_exact_focus_day_proposal_for_review(
         **args,
         "plan": plan,
         "doc_preview": doc_preview,
+        "skipped_issues": skipped,
     }
     if approval_id is not None:
         expected["approval_id"] = approval_id

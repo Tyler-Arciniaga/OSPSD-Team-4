@@ -177,6 +177,57 @@ def test_same_day_owner_is_the_latest_save(
     assert owners == [bob, alice]
 
 
+def test_find_issues_planned_by_others_excludes_the_asking_user(
+    store: StateStore, tyler: uuid.UUID, bob: uuid.UUID
+) -> None:
+    store.save_plan(tyler, DAY, [block("card-1"), block("card-2", 10)])
+    store.save_plan(bob, DAY, [block("card-2", 11, "e2")])
+
+    found = store.find_issues_planned_by_others(tyler, ["card-1", "card-2"], DAY)
+
+    assert found == {"card-2": PlanBlock(bob, "Bob", DAY, block("card-2", 11, "e2"))}
+
+
+def test_find_issues_planned_by_others_only_counts_days_since(
+    store: StateStore, alice: uuid.UUID, bob: uuid.UUID, tyler: uuid.UUID
+) -> None:
+    store.save_plan(alice, DAY, [block("card-1")])
+    store.save_plan(bob, NEXT_DAY, [block("card-2")])
+
+    on_the_day = store.find_issues_planned_by_others(
+        tyler, ["card-1", "card-2", "card-3"], DAY
+    )
+    after = store.find_issues_planned_by_others(
+        tyler, ["card-1", "card-2", "card-3"], NEXT_DAY
+    )
+
+    assert sorted(on_the_day) == ["card-1", "card-2"]
+    assert sorted(after) == ["card-2"]
+
+
+def test_find_issues_planned_by_others_keeps_the_newest_plan_per_issue(
+    store: StateStore, alice: uuid.UUID, bob: uuid.UUID, tyler: uuid.UUID
+) -> None:
+    store.save_plan(alice, DAY, [block("card-1", 9, "e1")])
+    store.save_plan(bob, NEXT_DAY, [block("card-1", 10, "e2")])
+    store.save_plan(alice, NEXT_DAY, [block("card-1", 11, "e3")])
+
+    found = store.find_issues_planned_by_others(tyler, ["card-1"], DAY)
+
+    # Same day: the latest save wins, as in find_plans_with_issue.
+    assert found == {
+        "card-1": PlanBlock(alice, "Alice", NEXT_DAY, block("card-1", 11, "e3"))
+    }
+
+
+def test_find_issues_planned_by_others_with_no_issues_is_empty(
+    store: StateStore, alice: uuid.UUID, tyler: uuid.UUID
+) -> None:
+    store.save_plan(alice, DAY, [block("card-1")])
+
+    assert store.find_issues_planned_by_others(tyler, [], DAY) == {}
+
+
 def test_delete_plans_deletes_only_that_users_plans(
     store: StateStore, alice: uuid.UUID, bob: uuid.UUID
 ) -> None:

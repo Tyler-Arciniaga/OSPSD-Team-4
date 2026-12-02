@@ -9,7 +9,7 @@ The terminal UI (TUI) sends the question to `POST /v1/agent/messages`. Gemini se
 | Tool | Input | Behavior |
 | --- | --- | --- |
 | `get_issue_status` | Exactly one issue ID or title, plus an optional date | Reads the caller's tracker and returns matching issues or an approved plan record. If several titles match, the agent lists the candidates so the user can choose an ID. |
-| `propose_focus_day` | A date | Requests a preview with `confirm: false`. The result contains scheduled blocks and unscheduled issues. Booking requires a separate confirmation. |
+| `propose_focus_day` | A date | Requests a preview with `confirm: false`. The result contains scheduled blocks, unscheduled issues, and the issues skipped because a teammate planned them recently (`skipped_issues`). Booking requires a separate confirmation. |
 | `propose_progress` | A date and one or more reports containing an issue ID and the percentage of work remaining | Uses a saved plan to preview the actions for each report. For example, “75% done” and “one quarter left” both mean 25% remaining. Actions can include calendar updates or tracker deletions. |
 
 The agent uses separate HTTP clients for Gemini and the product API. The product receives the user's bearer token and enforces permissions. Gemini receives the model API key, instructions, conversation, tool definitions, and tool results. The agent removes approval IDs from those results and instructs Gemini to treat text from providers, including issue titles, as untrusted data.

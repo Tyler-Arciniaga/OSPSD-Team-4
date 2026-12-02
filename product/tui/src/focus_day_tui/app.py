@@ -79,8 +79,10 @@ from focus_day_tui.messages import (
     PROPOSAL_DROPPED,
     PROPOSED,
     RETRY_HINT,
+    SKIPPED_NOTE,
     error_lines,
     failure_lines,
+    skipped_lines,
     step_lines,
 )
 from focus_day_tui.reconnect_banner import ReconnectBanner
@@ -525,11 +527,12 @@ class FocusDayScreen(Screen[None]):
         self.result_items = timeline.block_items(result, day, zone) if day else []
         self.refresh_timeline()
         unscheduled = result.plan.unscheduled if result.plan else ()
-        self.query_one("#unscheduled", Static).update(
-            "Not scheduled (no free slot): " + escape(", ".join(unscheduled))
+        listed = (
+            ["Not scheduled (no free slot): " + ", ".join(unscheduled)]
             if unscheduled
-            else ""
-        )
+            else []
+        ) + skipped_lines(result.skipped)
+        self.query_one("#unscheduled", Static).update(escape("\n".join(listed)))
         self.doc_path = result.doc_path
         self.query_one("#doc", Static).update(
             f"Standup doc: [b]{escape(result.doc_path)}[/b]  (press c to copy)"
@@ -553,12 +556,16 @@ class FocusDayScreen(Screen[None]):
             lines = [PROPOSED]
             if unscheduled:
                 lines.append(f"{len(unscheduled)} issue(s) did not fit; see the list.")
+            if result.skipped:
+                lines.append(SKIPPED_NOTE.format(count=len(result.skipped)))
             lines.append(BOOK_HINT)
             self.show_messages(lines, "info")
         elif result.error is None:
             lines = ["Your focus day is booked."]
             if unscheduled:
                 lines.append(f"{len(unscheduled)} issue(s) did not fit; see the list.")
+            if result.skipped:
+                lines.append(SKIPPED_NOTE.format(count=len(result.skipped)))
             try:
                 app.store.save_preferences(Preferences.from_request(request))
                 app.store.clear_last_run()
