@@ -38,7 +38,10 @@ FOCUS_DAY_TOOL = {
     "name": "propose_focus_day",
     "description": (
         "Preview a focus schedule when the user asks to plan their day. "
-        "Plan only for the signed-in user. Ask for the date if unknown. This only previews the plan."
+        "Plan only for the signed-in user. Ask for the date if unknown. This only previews the plan. "
+        "Issues a teammate planned recently are left out and listed in "
+        "skipped_issues with the owner and day; tell the user which issues "
+        "were skipped and whose they are."
     ),
     "parameters": {
         "type": "object",

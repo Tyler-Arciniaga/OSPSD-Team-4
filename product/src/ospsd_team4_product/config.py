@@ -41,6 +41,7 @@ LEGACY_PROVIDER_VARIABLES = (
 )
 DEFAULT_WORKING_WINDOW = "DEFAULT_WORKING_WINDOW"
 DEFAULT_MINUTES = "DEFAULT_MINUTES"
+CLAIM_WINDOW_DAYS = "CLAIM_WINDOW_DAYS"
 DEFAULT_TIMEZONE = "DEFAULT_TIMEZONE"
 STATE_DB_URL = "STATE_DB_URL"
 ENVIRONMENT = "ENVIRONMENT"
@@ -64,6 +65,10 @@ FALLBACK_TIMEZONE = "America/New_York"
 
 # Longest focus block a caller or the configuration may ask for: one day.
 MAX_MINUTES = 24 * 60
+# How long another user's approved plan keeps an issue out of focus-day
+# proposals (DESIGN.md decision "A recent plan is a claim"). An estimate.
+FALLBACK_CLAIM_WINDOW_DAYS = 7
+MAX_CLAIM_WINDOW_DAYS = 365
 
 _IDENTIFIER = r"[A-Za-z_][A-Za-z0-9_]*"
 _IMPORT_PATH = re.compile(
@@ -93,6 +98,7 @@ class ProductConfig:
     default_working_window: WorkingWindow
     default_minutes: int
     default_timezone: str
+    claim_window_days: int
 
     # A postgresql:// URL, or MEMORY_STORE_URL. It holds the database
     # password, so it is left out of repr() and never logged.
@@ -164,6 +170,18 @@ def _minutes(environ: Mapping[str, str]) -> int:
     if not value.isdigit() or not 1 <= int(value) <= MAX_MINUTES:
         raise ConfigError(
             f"{DEFAULT_MINUTES} must be a whole number from 1 to {MAX_MINUTES}"
+        )
+    return int(value)
+
+
+def _claim_window_days(environ: Mapping[str, str]) -> int:
+    value = environ.get(CLAIM_WINDOW_DAYS)
+    if not value:
+        return FALLBACK_CLAIM_WINDOW_DAYS
+    if not value.isdigit() or not 1 <= int(value) <= MAX_CLAIM_WINDOW_DAYS:
+        raise ConfigError(
+            f"{CLAIM_WINDOW_DAYS} must be a whole number from 1 to"
+            f" {MAX_CLAIM_WINDOW_DAYS}"
         )
     return int(value)
 
@@ -248,5 +266,6 @@ def load_config(environ: Mapping[str, str] = os.environ) -> ProductConfig:
         default_working_window=_working_window(environ),
         default_minutes=_minutes(environ),
         default_timezone=_timezone(environ),
+        claim_window_days=_claim_window_days(environ),
         state_db_url=_state_db_url(environ),
     )

@@ -210,6 +210,8 @@ Nothing yet limits how many agent runs happen at once. Today, when Gemini answer
 - The agent split (50 % lookups, 25 % each preview) and the 10 ms statement time are assumptions. The browse rotation and the 5-minute direct focus day are choices, made to give enough samples in 15 minutes.
 - Tokens per task depend on prompt size. The system instruction has grown since these logs were recorded, so recent tasks use more input tokens.
 - Gemini's quota limits were read once from the AI Studio console (15 RPM, 250K TPM, 500 RPD). Google can change free-tier limits without notice, so 10.3 re-reads them before the test.
+- The 7-day claim window (`CLAIM_WINDOW_DAYS`), after which a teammate's plan no longer hides a card from focus-day, is an estimate chosen without usage data. It may change if test users' behavior contradicts it. There is no override to take over a claimed card.
+- Two users confirming plans that contain the same card at almost the same moment can both book it, because the per-user write lock does not cover it. This is accepted for now and will be handled if it is seen in production.
 - Third-party limits (Trello, Calendar) are taken from the issue text and not re-verified here.
 
 ## 10.3 Declared load tested

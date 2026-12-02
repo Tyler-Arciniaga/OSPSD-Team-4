@@ -27,6 +27,12 @@ def test_valid_config_applies_defaults() -> None:
     assert config.default_working_window == WorkingWindow(time(9, 0), time(17, 0))
     assert config.default_minutes == FALLBACK_MINUTES
     assert config.default_timezone == FALLBACK_TIMEZONE
+    assert config.claim_window_days == 7
+
+
+@pytest.mark.parametrize(("value", "days"), [("1", 1), ("30", 30), ("365", 365)])
+def test_claim_window_days_can_be_set(value: str, days: int) -> None:
+    assert load_config(BASE | {"CLAIM_WINDOW_DAYS": value}).claim_window_days == days
 
 
 def test_explicit_defaults_are_used() -> None:
@@ -114,6 +120,11 @@ def test_an_import_path_resolves_the_callable() -> None:
         ("DEFAULT_MINUTES", "-5"),
         ("DEFAULT_MINUTES", "ninety"),
         ("DEFAULT_MINUTES", "1441"),
+        ("CLAIM_WINDOW_DAYS", "0"),
+        ("CLAIM_WINDOW_DAYS", "366"),
+        ("CLAIM_WINDOW_DAYS", "-1"),
+        ("CLAIM_WINDOW_DAYS", "a week"),
+        ("CLAIM_WINDOW_DAYS", "7.5"),
         ("DEFAULT_TIMEZONE", "Mars/Olympus"),
         ("DEFAULT_TIMEZONE", "../etc"),
     ],

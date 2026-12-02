@@ -11,6 +11,7 @@ injected between the two (`Service.propose`, then `Service.confirm`).
 import copy
 import uuid
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import date
 from typing import Any
 
@@ -195,6 +196,7 @@ def test_success_books_every_block_and_writes_the_doc(service: Service) -> None:
         },
         "doc": {"path": DOC_PATH, "id": "fake-file-1"},
         "issues_truncated": False,
+        "skipped_issues": [],
         "connection_ids": service.connection_ids(),
         "failed_step": None,
     }
@@ -311,6 +313,7 @@ def test_a_request_without_confirm_is_a_proposal(service: Service) -> None:
         "doc_preview",
         "approval_id",
         "issues_truncated",
+        "skipped_issues",
     }
     assert body["doc_preview"].startswith("# Standup:")
     assert "demo-1" in body["doc_preview"]
@@ -578,6 +581,164 @@ def assert_request_changed(service: Service, response: Any, reads: int) -> None:
     assert_nothing_written(service)
 
 
+# Issues another user planned recently are skipped (a recent plan is a claim)
+
+BOB_BLOCK = CalendarBlock(
+    issue_id="demo-2",
+    title="Review the PR",
+    start="2026-11-10T09:00:00-05:00",
+    end="2026-11-10T10:30:00-05:00",
+    event_id="bob-event",
+)
+
+
+def bob_plans(service: Service, day: date, issue_id: str = "demo-2") -> uuid.UUID:
+    """Another signed-in user, bob, saves a plan with `issue_id` on `day`."""
+    bob = app_support.sign_in(service.client.app, sub="user_bob", name="bob").user_id
+    service.store.save_plan(bob, day, [replace(BOB_BLOCK, issue_id=issue_id)])
+    return bob
+
+
+def proposed_ids(body: dict[str, Any]) -> list[str]:
+    return [block["issue_id"] for block in body["plan"]["blocks"]]
+
+
+def test_an_issue_another_user_planned_recently_is_skipped(service: Service) -> None:
+    bob_plans(service, date(2026, 11, 17))
+
+    body = service.propose(REQUEST).json()
+
+    assert proposed_ids(body) == ["demo-1", "demo-3"]
+    assert body["plan"]["unscheduled"] == []
+    assert body["skipped_issues"] == [
+        {
+            "issue_id": "demo-2",
+            "title": "Review the partner integration",
+            "owner": "bob",
+            "day": "2026-11-17",
+        }
+    ]
+
+
+def test_skipped_issues_are_in_tracker_order_with_the_newest_plan_per_issue(
+    service: Service,
+) -> None:
+    bob_plans(service, date(2026, 11, 16), "demo-3")
+    bob_plans(service, date(2026, 11, 17), "demo-1")
+    carol = app_support.sign_in(service.client.app, sub="user_carol", name="carol")
+    service.store.save_plan(
+        carol.user_id, date(2026, 11, 17), [replace(BOB_BLOCK, issue_id="demo-3")]
+    )
+
+    body = service.propose(REQUEST).json()
+
+    assert [
+        (item["issue_id"], item["owner"], item["day"])
+        for item in body["skipped_issues"]
+    ] == [("demo-1", "bob", "2026-11-17"), ("demo-3", "carol", "2026-11-17")]
+    assert proposed_ids(body) == ["demo-2"]
+
+
+def test_the_owner_is_a_display_name_not_a_user_id(service: Service) -> None:
+    bob = bob_plans(service, date(2026, 11, 17))
+
+    body = service.propose(REQUEST).json()
+
+    assert str(bob) not in service.client.post("/v1/focus-day", json=REQUEST).text
+    assert body["skipped_issues"][0]["owner"] == "bob"
+
+
+def test_the_callers_own_plans_never_cause_a_skip(service: Service) -> None:
+    service.store.save_plan(
+        service.user_id, date(2026, 11, 17), [replace(BOB_BLOCK, issue_id="demo-2")]
+    )
+
+    body = service.propose(REQUEST).json()
+
+    assert proposed_ids(body) == ["demo-1", "demo-2", "demo-3"]
+    assert body["skipped_issues"] == []
+
+
+def test_the_claim_window_is_seven_days_by_default(service: Service) -> None:
+    # The request day is 2026-11-18: 11-11 is exactly 7 days before, 11-10 is 8.
+    bob_plans(service, date(2026, 11, 11), "demo-1")
+    bob_plans(service, date(2026, 11, 10), "demo-2")
+
+    body = service.propose(REQUEST).json()
+
+    assert [item["issue_id"] for item in body["skipped_issues"]] == ["demo-1"]
+    assert proposed_ids(body) == ["demo-2", "demo-3"]
+
+
+def test_a_future_plan_by_another_user_causes_a_skip(service: Service) -> None:
+    bob_plans(service, date(2026, 11, 25))
+
+    body = service.propose(REQUEST).json()
+
+    assert [item["issue_id"] for item in body["skipped_issues"]] == ["demo-2"]
+    assert body["skipped_issues"][0]["day"] == "2026-11-25"
+
+
+@pytest.fixture
+def two_day_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CLAIM_WINDOW_DAYS", "2")
+
+
+def test_the_claim_window_is_configurable(
+    two_day_window: None, service: Service
+) -> None:
+    bob_plans(service, date(2026, 11, 16), "demo-1")
+    bob_plans(service, date(2026, 11, 15), "demo-2")
+
+    body = service.propose(REQUEST).json()
+
+    assert [item["issue_id"] for item in body["skipped_issues"]] == ["demo-1"]
+    assert proposed_ids(body) == ["demo-2", "demo-3"]
+
+
+def test_confirm_after_another_user_claims_an_issue_is_rejected(
+    service: Service,
+) -> None:
+    approved = service.propose(REQUEST).json()["plan"]
+    assert "demo-2" in [block["issue_id"] for block in approved["blocks"]]
+    bob_plans(service, date(2026, 11, 17))
+
+    response = service.confirm(REQUEST, approved)
+
+    current = service.propose(REQUEST).json()
+    assert "demo-2" not in proposed_ids(current)
+    # Bob's own save_plan call is in the store's counters, so
+    # assert_nothing_written does not apply; check what Tyler would have booked.
+    assert response.status_code == 412
+    body = response.json()
+    assert body["failed_step"] == "plan"
+    assert body["error"]["message"] == "The plan changed since you reviewed it"
+    assert body["plan"] == current["plan"]
+    assert service.calendar.events == {}
+    assert service.storage.files == {}
+    assert service.store.get_plan(service.user_id, DAY) is None
+
+
+def test_a_store_failure_in_the_claim_lookup_fails_the_plan_step(
+    service: Service,
+) -> None:
+    service.store.failures.fail(
+        "find_issues_planned_by_others", StoreError(SECRET, cause="PoolTimeout")
+    )
+
+    response = service.post(REQUEST)
+
+    assert response.status_code == 500
+    body = response.json()
+    assert body["failed_step"] == "plan"
+    assert body["error"]["code"] == "internal_error"
+    assert body["error"]["retryable"] is True
+    assert SECRET not in response.text
+    assert body["skipped_issues"] is None
+    assert service.calendar.events == {}
+    assert service.storage.files == {}
+
+
 def assert_plan_changed(service: Service, response: Any, current: Any) -> None:
     """A 412 on `plan`, carrying the recomputed plan, with nothing written."""
     assert response.status_code == 412
@@ -685,6 +846,7 @@ def test_same_request_again_is_rejected_before_any_event(service: Service) -> No
     assert body["plan"] is None
     assert body["created"] == {}
     assert body["issues_truncated"] is None
+    assert body["skipped_issues"] is None
     assert body["error"] == {
         "code": "precondition_failed",
         "message": (
@@ -813,6 +975,7 @@ def test_tracker_failure(service: Service) -> None:
     }
     assert body["steps"][2]["error"] == body["error"]
     assert body["issues_truncated"] is None
+    assert body["skipped_issues"] is None
     assert service.calendar.failures.calls("create") == 0
 
 
@@ -988,6 +1151,7 @@ def test_replay_skips_events_that_exist(service: Service) -> None:
         "save_plan": "ok",
     }
     assert body["issues_truncated"] is None
+    assert body["skipped_issues"] is None
     assert service.storage.failures.calls("get_metadata") == checked
     assert service.tracker.failures.calls("list_issues") == listed
     assert service.calendar.failures.calls("create") == 3
@@ -1117,6 +1281,7 @@ def assert_rejected(service: Service, body: dict[str, Any], field: str) -> None:
     assert service.calendar.failures.calls("create") == 0
     assert service.storage.files == {}
     assert result["issues_truncated"] is None
+    assert result["skipped_issues"] is None
 
 
 @pytest.mark.parametrize(
