@@ -5,6 +5,7 @@ import pytest
 
 from ospsd_team4_agent import main as agent
 from ospsd_team4_agent.service import AgentResult
+from ospsd_team4_product.store import AGENT_CONTROL_NAMES
 
 TOKEN = "Bearer test-session-token"
 BUSY = "The planner is busy; nothing was changed. Try again in 5 s."
@@ -22,6 +23,9 @@ def setup(monkeypatch: pytest.MonkeyPatch, cap: int = 1) -> list[httpx.Request]:
         self: httpx.AsyncHTTPTransport, request: httpx.Request
     ) -> httpx.Response:
         seen.append(request)
+        if request.url.path == "/v1/agent-controls":
+            assert request.method == "GET"
+            return httpx.Response(200, json=dict.fromkeys(AGENT_CONTROL_NAMES, True))
         if request.method == "PUT":
             return httpx.Response(204)
         return httpx.Response(200, json={"revision": 0, "document": {}})

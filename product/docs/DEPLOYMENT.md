@@ -613,3 +613,30 @@ If the agent deploy fails after the product deploy succeeds, the release fails
 with the product already updated. Retry the release after correcting the error
 or roll back both services to a successful agent-compatible digest. Digests
 from before the agent startup support can still run the product alone.
+
+### Operate the agent kill switch
+
+From `product/`, set `STATE_DB_URL` securely to the shared PostgreSQL
+database used by the deployed product. Use the database role authorized
+to access `agent_controls`. Deploy the compatible product version so
+migration 9 has run before operating the controls. The script opens the
+existing state store, which applies pending migrations at startup.
+Focus Day proposals from an older release require a fresh preview after
+deployment because their approval hashes lack the exact calendar titles.
+
+```sh
+uv run python scripts/agent_switch.py --list
+uv run python scripts/agent_switch.py --disable agent --reason "Maintenance"
+uv run python scripts/agent_switch.py --enable agent
+uv run python scripts/agent_switch.py --disable propose_progress --reason "Investigating progress"
+uv run python scripts/agent_switch.py --enable propose_progress
+```
+
+The same commands accept `get_issue_status` and `propose_focus_day`. Inspect
+the effective flags with `--list` before and after changing a control. Global
+disable returns 503 from the agent and product agent-context routes. Tool
+disable blocks that agent tool and confirmation of its pending proposals.
+Manual product workflows remain available. The next check observes a change
+without a restart. Check affected records for any operation already admitted
+before re-enabling. Pending approvals still expire normally. The switch
+does not revoke the user's session token or cancel an admitted operation.

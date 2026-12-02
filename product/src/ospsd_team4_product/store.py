@@ -2,7 +2,7 @@
 
 The state lives in a database shared by every service instance (product
 docs, DESIGN.md "State store"), so any instance can answer from a plan
-another instance saved. Each record is keyed by `user_id`, the signed-in
+another instance saved. User records are keyed by `user_id`, the signed-in
 user the service identified (never a name a client sent):
 
 - Approved plan: one per (user_id, day); saving again replaces it whole.
@@ -11,6 +11,9 @@ user the service identified (never a name a client sent):
   again updates it.
 - Pending approval: one per proposal (#116), single use, bound to the user
   and the session that proposed it.
+
+Agent controls apply across users and instances. Each row overrides the
+enabled default for the agent or one of its tools.
 
 `user_write_lock` serializes one user's write operations (a focus-day
 confirm, a progress confirm) across every instance.
@@ -48,6 +51,27 @@ CONNECT_TIMEOUT_SECONDS = 5
 # in total, so this leaves room for many instances.
 POOL_MIN_SIZE = 1
 POOL_MAX_SIZE = 5
+
+AGENT_CONTROL_NAMES = (
+    "agent",
+    "get_issue_status",
+    "propose_focus_day",
+    "propose_progress",
+)
+
+
+@dataclass(frozen=True)
+class AgentControl:
+    """Effective state and metadata. Defaults have no update timestamp."""
+
+    enabled: bool = True
+    reason: str | None = None
+    updated_at: datetime | None = None
+
+
+def check_agent_control_name(name: str) -> None:
+    if name not in AGENT_CONTROL_NAMES:
+        raise ValueError("Unknown agent control name")
 
 
 class StoreError(Exception):
@@ -169,6 +193,16 @@ class UserBusy(Exception):
 
 
 class StateStore(Protocol):
+    def get_agent_controls(self) -> dict[str, AgentControl]:
+        """Read the global and per-tool controls, enabled unless overridden."""
+        ...
+
+    def set_agent_control(
+        self, name: str, enabled: bool, *, reason: str | None = None
+    ) -> None:
+        """Set an override and its reason, raising ValueError for unknown names."""
+        ...
+
     def agent_context(self, session: uuid.UUID) -> tuple[int, dict[str, Any]]: ...
 
     def update_agent_context(
@@ -392,6 +426,32 @@ class PostgresStateStore:
                 yield conn
         except psycopg.Error as exc:
             raise StoreError(message, cause=type(exc).__name__) from None
+
+    def get_agent_controls(self) -> dict[str, AgentControl]:
+        with self._transaction() as conn:
+            rows = conn.execute(
+                "SELECT name, enabled, reason, updated_at FROM agent_controls"
+            ).fetchall()
+        overrides = {
+            name: AgentControl(enabled, reason, at)
+            for name, enabled, reason, at in rows
+        }
+        return {
+            name: overrides.get(name, AgentControl()) for name in AGENT_CONTROL_NAMES
+        }
+
+    def set_agent_control(
+        self, name: str, enabled: bool, *, reason: str | None = None
+    ) -> None:
+        check_agent_control_name(name)
+        with self._transaction() as conn:
+            conn.execute(
+                "INSERT INTO agent_controls (name, enabled, reason, updated_at)"
+                " VALUES (%s, %s, %s, now())"
+                " ON CONFLICT (name) DO UPDATE SET enabled = EXCLUDED.enabled,"
+                " reason = EXCLUDED.reason, updated_at = EXCLUDED.updated_at",
+                (name, enabled, reason),
+            )
 
     def agent_context(self, session: uuid.UUID) -> tuple[int, dict[str, Any]]:
         with self._transaction() as conn:

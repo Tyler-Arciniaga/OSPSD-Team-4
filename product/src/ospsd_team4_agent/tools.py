@@ -22,7 +22,7 @@ async def get_issue_status(
         "/v1/issue-status",
         params=query.model_dump(exclude_none=True),
     )
-    if not response.is_client_error:
+    if not response.is_client_error or response.status_code in (401, 403, 409):
         response.raise_for_status()
 
     result = response.json()

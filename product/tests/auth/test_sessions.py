@@ -58,6 +58,19 @@ def test_me_rejects_a_revoked_session(auth: Auth) -> None:
     assert_unauthenticated(auth.me(body["access_token"]))
 
 
+@pytest.mark.parametrize("end", ["expiry", "revocation"])
+def test_agent_controls_reject_ended_sessions(auth: Auth, end: str) -> None:
+    token = auth.sign_in()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+    path = "/v1/agent-controls"
+    assert auth.client.get(path, headers=headers).status_code == 200
+    if end == "expiry":
+        auth.clock.advance(hours=1)
+    else:
+        assert auth.post("/auth/logout", token).status_code == 204
+    assert_unauthenticated(auth.client.get(path, headers=headers))
+
+
 def test_last_used_at_is_updated_at_most_once_a_minute(auth: Auth) -> None:
     body = auth.sign_in()
     created = auth.rows("sessions")[0]["last_used_at"]

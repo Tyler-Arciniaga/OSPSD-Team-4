@@ -12,9 +12,11 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ospsd_team4_agent.checks import redact
+from ospsd_team4_agent.controls import tool_unavailable
 from ospsd_team4_agent.gemini import agent_timezone, ask_gemini
 from ospsd_team4_agent.summary import (
     DECLINED,
+    INCOMPLETE,
     summarize_call,
     summarize_exchange,
 )
@@ -53,6 +55,7 @@ class FocusDayProposal(FocusDayArgs):
 
     plan: PlanModel
     doc_preview: str
+    calendar_titles: dict[str, str] | None = None
     approval_id: UUID | None = None
     # The zone the busy times and window were read in. Set only when options
     # are, so a proposal without options (or saved before them) is unchanged.
@@ -208,6 +211,7 @@ async def run_agent(
     product_client: httpx.AsyncClient,
     model: str,
     api_key: str,
+    check_tool: Callable[[str], Awaitable[bool]],
     history: list[tuple[str, str]] | None = None,
     check_active: Callable[[], Awaitable[None]] | None = None,
 ) -> AgentResult:
@@ -220,6 +224,7 @@ async def run_agent(
                 product_client,
                 model,
                 api_key,
+                check_tool,
                 history,
                 check_active,
             )
@@ -233,6 +238,7 @@ async def _run(
     product_client: httpx.AsyncClient,
     model: str,
     api_key: str,
+    check_tool: Callable[[str], Awaitable[bool]],
     history: list[tuple[str, str]] | None = None,
     check_active: Callable[[], Awaitable[None]] | None = None,
 ) -> AgentResult:
@@ -259,12 +265,20 @@ async def _run(
         if check_active:
             await check_active()
         model_started = monotonic()
-        reply = await ask_gemini(
-            gemini_client,
-            model=model,
-            api_key=api_key,
-            contents=conversation,
-        )
+        try:
+            reply = await ask_gemini(
+                gemini_client,
+                model=model,
+                api_key=api_key,
+                contents=conversation,
+            )
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code != 429 and not exc.response.is_server_error:
+                raise
+            return AgentResult(
+                answer="The model is busy. Nothing was changed; try again in a minute.",
+                summary=INCOMPLETE,
+            )
         prompt_tokens, output_tokens = token_counts(reply)
         total_prompt_tokens += prompt_tokens
         total_output_tokens += output_tokens
@@ -314,7 +328,13 @@ async def _run(
                     )
                 if check_active:
                     await check_active()
-                result = await run_tool_call(product_client, call)
+                if not await check_tool(name):
+                    result: dict[str, object] = {
+                        "error": tool_unavailable(name),
+                        "code": "tool_disabled",
+                    }
+                else:
+                    result = await run_tool_call(product_client, call)
                 known = name in {
                     "get_issue_status",
                     "propose_focus_day",
@@ -354,6 +374,7 @@ async def _run(
                                 ),
                                 "plan": result.get("plan"),
                                 "doc_preview": result.get("doc_preview"),
+                                "calendar_titles": result.get("calendar_titles"),
                                 "approval_id": result.get("approval_id"),
                                 "skipped_issues": result.get("skipped_issues"),
                             }
@@ -369,12 +390,16 @@ async def _run(
                         call_day = None
                 outcomes.append(summarize_call(name, call_args, result, call_day))
                 feedback = {
-                    key: value for key, value in result.items() if key != "approval_id"
+                    key: value
+                    for key, value in result.items()
+                    if key not in {"approval_id", "calendar_titles"}
                 }
                 response = {
                     "name": name,
                     "response": {
-                        "source": TOOL_SOURCES.get(name, "agent_service"),
+                        "source": "agent_service"
+                        if result.get("code") == "tool_disabled"
+                        else TOOL_SOURCES.get(name, "agent_service"),
                         "trust": "untrusted_data",
                         "data": feedback,
                     },

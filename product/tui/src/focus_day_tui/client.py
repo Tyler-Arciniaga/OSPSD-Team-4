@@ -98,6 +98,7 @@ class AgentProposal:
     day: str
     plan: Plan
     doc_preview: str
+    calendar_titles: dict[str, str] | None = None
     skipped: tuple[Skipped, ...] = ()
 
 
@@ -153,6 +154,7 @@ class FocusDayResult:
     # The connections the run used, sent back in `replay` (#116).
     connection_ids: dict[str, str] | None = None
     doc_preview: str | None = None
+    calendar_titles: dict[str, str] | None = None
     # Issues a teammate planned recently; empty when none or not listed.
     skipped: tuple[Skipped, ...] = ()
 
@@ -209,6 +211,12 @@ def _str(value: object) -> str:
     if not isinstance(value, str):
         raise _Unexpected
     return value
+
+
+def _calendar_titles(value: object) -> dict[str, str] | None:
+    if value is None:
+        return None
+    return {key: _str(title) for key, title in _dict(value).items()}
 
 
 def _bool(value: object) -> bool:
@@ -389,6 +397,9 @@ def parse_focus_day(
             approval_id=approval_id,
             connection_ids=connection_ids,
             doc_preview=doc_preview,
+            calendar_titles=_calendar_titles(data.get("calendar_titles"))
+            if proposed
+            else None,
             skipped=parse_skipped(data.get("skipped_issues")),
         )
     except _Unexpected:
@@ -1018,6 +1029,7 @@ class ApiClient:
                     day=_str(proposal.get("day")),
                     plan=parse_plan(proposal.get("plan")),
                     doc_preview=_str(proposal.get("doc_preview")),
+                    calendar_titles=_calendar_titles(proposal.get("calendar_titles")),
                     skipped=parse_skipped(proposal.get("skipped_issues")),
                 ),
             )

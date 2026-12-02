@@ -101,9 +101,10 @@ class AgentScreen(Screen[None]):
         else:
             lines.append(f"Proposed focus day for {proposal.day}")
             for block in proposal.plan.blocks:
-                lines.append(
-                    f"{block.start} – {block.end}  {block.title} ({block.issue_id})"
+                title = (proposal.calendar_titles or {}).get(
+                    block.issue_id, block.title
                 )
+                lines.append(f"{block.start} – {block.end}  {title} ({block.issue_id})")
             if not proposal.plan.blocks:
                 lines.append("No scheduled blocks.")
             if proposal.plan.unscheduled:

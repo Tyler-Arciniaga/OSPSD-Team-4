@@ -14,6 +14,7 @@ from ospsd_team4_agent.service import (
     run_tool_call,
 )
 from ospsd_team4_product.security_log import SECURITY_LOGGER
+from tests.helpers import allow_scripted_tool
 
 
 @pytest.mark.parametrize(
@@ -82,6 +83,7 @@ def test_agent_sends_lookup_result_back_to_gemini() -> None:
                 product_client=product,
                 model="test-model",
                 api_key="test-key",
+                check_tool=allow_scripted_tool,
             )
 
     assert asyncio.run(run()) == AgentResult(
@@ -145,6 +147,7 @@ def test_agent_recovers_from_invalid_lookup() -> None:
                 product_client=product,
                 model="test-model",
                 api_key="test-key",
+                check_tool=allow_scripted_tool,
             )
 
     assert asyncio.run(run()) == AgentResult(
@@ -277,6 +280,7 @@ def test_agent_returns_exact_focus_day_proposal_for_review(
                 product_client=product,
                 model="test-model",
                 api_key="test-key",
+                check_tool=allow_scripted_tool,
             )
 
     result = asyncio.run(run())
@@ -319,6 +323,7 @@ def _scripted_run(reply: Mapping[str, object]) -> tuple[AgentResult, list[str]]:
                 product_client=product,
                 model="test-model",
                 api_key="test-key",
+                check_tool=allow_scripted_tool,
             )
 
     return asyncio.run(run()), product_requests
@@ -439,6 +444,7 @@ def test_model_calls_log_token_counts_and_totals(
                 product_client=product,
                 model="test-model",
                 api_key="test-key",
+                check_tool=allow_scripted_tool,
             )
 
     with caplog.at_level(logging.INFO, logger="ospsd_team4_agent.service"):

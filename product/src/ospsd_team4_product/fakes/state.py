@@ -20,11 +20,13 @@ import uuid
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 from ospsd_team4_product.fakes._failures import FailureSchedule
 from ospsd_team4_product.store import (
+    AGENT_CONTROL_NAMES,
+    AgentControl,
     ApprovalCheck,
     ApprovalKind,
     CalendarBlock,
@@ -32,6 +34,7 @@ from ospsd_team4_product.store import (
     PlanBlock,
     ProgressEntry,
     UserBusy,
+    check_agent_control_name,
     check_blocks,
     check_remaining,
 )
@@ -55,6 +58,25 @@ class InMemoryStateStore:
         self._conversations: dict[uuid.UUID, tuple[int, dict[str, Any]]] = {}
         self._write_locks: dict[uuid.UUID, threading.Lock] = {}
         self._approvals: dict[uuid.UUID, PendingApproval] = {}
+        self._agent_controls: dict[str, AgentControl] = {}
+
+    def get_agent_controls(self) -> dict[str, AgentControl]:
+        self.failures.check("get_agent_controls")
+        with self._lock:
+            return {
+                name: self._agent_controls.get(name, AgentControl())
+                for name in AGENT_CONTROL_NAMES
+            }
+
+    def set_agent_control(
+        self, name: str, enabled: bool, *, reason: str | None = None
+    ) -> None:
+        check_agent_control_name(name)
+        self.failures.check("set_agent_control")
+        with self._lock:
+            self._agent_controls[name] = AgentControl(
+                enabled, reason, datetime.now(UTC)
+            )
 
     def agent_context(self, session: uuid.UUID) -> tuple[int, dict[str, Any]]:
         with self._lock:

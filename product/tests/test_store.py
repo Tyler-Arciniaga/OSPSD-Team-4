@@ -20,6 +20,7 @@ import pytest
 from ospsd_team4_product.auth.store import PostgresAuthStore
 from ospsd_team4_product.fakes import InMemoryStateStore
 from ospsd_team4_product.store import (
+    AgentControl,
     ApprovalCheck,
     ApprovalKind,
     CalendarBlock,
@@ -81,6 +82,65 @@ def store(request: pytest.FixtureRequest) -> Iterator[StateStore]:
     postgres = PostgresStateStore.connect(url)
     yield postgres
     postgres.close()
+
+
+def test_agent_controls_default_to_enabled(store: StateStore) -> None:
+    assert store.get_agent_controls() == {
+        "agent": AgentControl(),
+        "get_issue_status": AgentControl(),
+        "propose_focus_day": AgentControl(),
+        "propose_progress": AgentControl(),
+    }
+
+
+@pytest.mark.parametrize("name", ["agent", "propose_progress"])
+def test_agent_controls_can_be_disabled_and_reenabled(
+    store: StateStore, name: str
+) -> None:
+    defaults = store.get_agent_controls()
+    store.set_agent_control(name, False, reason="maintenance")
+
+    disabled = store.get_agent_controls()
+    updated_at = disabled[name].updated_at
+    assert updated_at is not None and updated_at.utcoffset() is not None
+    assert disabled == defaults | {name: AgentControl(False, "maintenance", updated_at)}
+
+    store.set_agent_control(name, True)
+
+    enabled = store.get_agent_controls()
+    reenabled_at = enabled[name].updated_at
+    assert reenabled_at is not None and reenabled_at >= updated_at
+    assert enabled == defaults | {name: AgentControl(True, None, reenabled_at)}
+
+
+def test_unknown_control_cannot_be_written(store: StateStore) -> None:
+    defaults = store.get_agent_controls()
+    with pytest.raises(ValueError, match="Unknown agent control name"):
+        store.set_agent_control("unknown", False)
+    assert store.get_agent_controls() == defaults
+
+
+def test_agent_control_is_shared_and_survives_reopening(postgres_url: str) -> None:
+    first = PostgresStateStore.connect(postgres_url)
+    try:
+        second = PostgresStateStore.connect(postgres_url)
+        try:
+            assert second.get_agent_controls()["agent"] == AgentControl()
+            first.set_agent_control("agent", False, reason="maintenance")
+            saved = second.get_agent_controls()["agent"]
+            assert saved.enabled is False
+            assert saved.reason == "maintenance"
+            assert saved.updated_at is not None
+        finally:
+            second.close()
+    finally:
+        first.close()
+
+    reopened = PostgresStateStore.connect(postgres_url)
+    try:
+        assert reopened.get_agent_controls()["agent"] == saved
+    finally:
+        reopened.close()
 
 
 def make_user(store: StateStore, name: str) -> uuid.UUID:

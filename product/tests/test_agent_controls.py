@@ -10,7 +10,9 @@ from ospsd_team4_agent import conversation
 from ospsd_team4_agent import main as api
 from ospsd_team4_agent import service as agent
 from ospsd_team4_product.main import app as product_app
+from ospsd_team4_product.store import AGENT_CONTROL_NAMES
 from tests import app_support
+from tests.helpers import allow_scripted_tool
 
 
 @pytest.mark.parametrize("phase", ["review", "executing"])
@@ -38,6 +40,8 @@ def test_stored_focus_day_without_document_requires_fresh_preview(
 
     def route(request: httpx.Request) -> httpx.Response:
         assert request.method == "GET"
+        if request.url.path == "/v1/agent-controls":
+            return httpx.Response(200, json=dict.fromkeys(AGENT_CONTROL_NAMES, True))
         assert request.url.path == "/v1/agent-context"
         return httpx.Response(200, json=saved)
 
@@ -93,6 +97,11 @@ def test_stored_progress_review_without_document_is_preserved(
 
     def client(request: Request) -> httpx.AsyncClient:
         def route(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/v1/agent-controls":
+                assert request.method == "GET"
+                return httpx.Response(
+                    200, json=dict.fromkeys(AGENT_CONTROL_NAMES, True)
+                )
             if request.url.path == "/v1/connections":
                 return httpx.Response(
                     200,
@@ -177,6 +186,7 @@ def test_turn_limit_is_bounded() -> None:
                     product_client=client,
                     model="fake",
                     api_key="test",
+                    check_tool=allow_scripted_tool,
                 )
 
     asyncio.run(run())
@@ -288,6 +298,7 @@ def test_context_budget_stops_before_model_or_tools(
                     product_client=client,
                     model="fake",
                     api_key="test",
+                    check_tool=allow_scripted_tool,
                 )
 
     asyncio.run(run())
@@ -309,6 +320,7 @@ def test_slow_model_hits_wall_clock_limit(monkeypatch: pytest.MonkeyPatch) -> No
                     product_client=client,
                     model="fake",
                     api_key="test",
+                    check_tool=allow_scripted_tool,
                 )
 
     asyncio.run(run())

@@ -554,6 +554,9 @@ class FocusDayScreen(Screen[None]):
         )
         if result.status == "proposed":
             lines = [PROPOSED]
+            if result.calendar_titles:
+                lines.append("Calendar event titles")
+                lines.extend(result.calendar_titles.values())
             if unscheduled:
                 lines.append(f"{len(unscheduled)} issue(s) did not fit; see the list.")
             if result.skipped:

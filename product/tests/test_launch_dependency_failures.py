@@ -32,7 +32,10 @@ def test_slow_gemini_returns_timeout_answer_without_dispatching_a_tool(
         self: httpx.AsyncHTTPTransport, request: httpx.Request
     ) -> httpx.Response:
         if request.url.host == "product":
-            if request.url.path != "/v1/agent-context":
+            if request.url.path != "/v1/agent-context" and (
+                request.method,
+                request.url.path,
+            ) != ("GET", "/v1/agent-controls"):
                 workflow_calls.append((request.method, request.url.path))
             return await httpx.ASGITransport(app=product_app).handle_async_request(
                 request

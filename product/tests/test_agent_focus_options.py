@@ -20,6 +20,8 @@ from ospsd_team4_agent.service import (
 )
 from ospsd_team4_agent.tools import FocusDayOptions, propose_focus_day
 from ospsd_team4_product.main import app as product_app
+from ospsd_team4_product.store import AGENT_CONTROL_NAMES
+from tests.helpers import allow_scripted_tool
 from tests.test_focus_day import Service
 
 pytest_plugins = ("tests.test_focus_day",)
@@ -181,6 +183,7 @@ def _run_propose(
                 product_client=product,
                 model="m",
                 api_key="k",
+                check_tool=allow_scripted_tool,
             )
 
     return asyncio.run(run()), sent
@@ -189,7 +192,13 @@ def _run_propose(
 def _confirm(service: Service, proposal: FocusDayProposal) -> str:
     body = FocusDayConfirmation(
         **proposal.model_dump(
-            exclude={"plan", "doc_preview", "approval_id", "skipped_issues"}
+            exclude={
+                "plan",
+                "doc_preview",
+                "approval_id",
+                "skipped_issues",
+                "calendar_titles",
+            }
         ),
         approved_plan=proposal.plan,
     )
@@ -250,6 +259,9 @@ def test_confirm_endpoint_carries_the_stored_options(
     async def capture(
         self: httpx.AsyncHTTPTransport, request: httpx.Request
     ) -> httpx.Response:
+        if request.url.path == "/v1/agent-controls":
+            assert request.method == "GET"
+            return httpx.Response(200, json=dict.fromkeys(AGENT_CONTROL_NAMES, True))
         if request.url.path == "/v1/agent-context":
             if request.method == "PUT":
                 return httpx.Response(204)

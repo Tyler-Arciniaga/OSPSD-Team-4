@@ -108,7 +108,12 @@ from ospsd_team4_product.connections.service import (
 )
 from ospsd_team4_product.connections.trello_routes import router as trello_router
 from ospsd_team4_product.doc import render_doc
-from ospsd_team4_product.errors import Step, StepError
+from ospsd_team4_product.errors import (
+    AGENT_CONTROLS_UNAVAILABLE,
+    AGENT_DISABLED,
+    Step,
+    StepError,
+)
 from ospsd_team4_product.factories import (
     build_auth_store,
     build_connection_repository,
@@ -518,12 +523,51 @@ class AgentContext(BaseModel):
     document: dict[str, Any]
 
 
+class AgentControlUnavailable(Exception):
+    def __init__(self, *, disabled: bool = False) -> None:
+        self.disabled = disabled
+
+
+@app.exception_handler(AgentControlUnavailable)
+def handle_agent_control_unavailable(
+    request: Request, exc: AgentControlUnavailable
+) -> Response:
+    if exc.disabled:
+        return _limit_response(request, 503, "agent_disabled", AGENT_DISABLED, None)
+    return _limit_response(
+        request, 503, "agent_controls_unavailable", AGENT_CONTROLS_UNAVAILABLE, None
+    )
+
+
+def _agent_control_flags(store: StateStore) -> dict[str, bool]:
+    try:
+        return {
+            name: control.enabled
+            for name, control in store.get_agent_controls().items()
+        }
+    except StoreError:
+        raise AgentControlUnavailable() from None
+
+
+@app.get("/v1/agent-controls", dependencies=[Depends(current_user)])
+def read_agent_controls(request: Request, response: Response) -> dict[str, bool]:
+    """Return effective flags only, including the enabled defaults."""
+    response.headers["Cache-Control"] = "no-store"
+    return _agent_control_flags(request.app.state.store)
+
+
+def _check_agent_enabled(store: StateStore) -> None:
+    if not _agent_control_flags(store)["agent"]:
+        raise AgentControlUnavailable(disabled=True)
+
+
 @app.get("/v1/agent-context")
 def read_agent_context(
     request: Request, user: Annotated[CurrentUser, Depends(current_user)]
 ) -> AgentContext:
     """Read this session's UI conversation. Its contents grant no product permissions."""
     store: StateStore = request.app.state.store
+    _check_agent_enabled(store)
     revision, document = store.agent_context(user.session_id)
     return AgentContext(revision=revision, document=document)
 
@@ -536,6 +580,7 @@ def save_agent_context(
 ) -> Response:
     """Publish only if another request has not already updated or cancelled this run."""
     store: StateStore = request.app.state.store
+    _check_agent_enabled(store)
     if not store.update_agent_context(user.session_id, body.revision, body.document):
         return Response(status_code=409)
     return Response(status_code=204)

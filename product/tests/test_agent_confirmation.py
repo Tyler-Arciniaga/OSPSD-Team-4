@@ -5,6 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from ospsd_team4_agent.main import app
+from ospsd_team4_product.store import AGENT_CONTROL_NAMES
 
 
 @pytest.mark.parametrize(
@@ -29,6 +30,9 @@ def test_confirm_forwards_exact_proposal_once(
     async def capture(
         self: httpx.AsyncHTTPTransport, request: httpx.Request
     ) -> httpx.Response:
+        if request.url.path == "/v1/agent-controls":
+            assert request.method == "GET"
+            return httpx.Response(200, json=dict.fromkeys(AGENT_CONTROL_NAMES, True))
         if request.url.path == "/v1/agent-context":
             if request.method == "PUT":
                 return httpx.Response(204)
