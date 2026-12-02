@@ -218,6 +218,9 @@ jobs:
       COMMIT: ${{ needs.resolve.outputs.commit }}
       IMAGE: ${{ needs.resolve.outputs.mode == 'rollback' && needs.resolve.outputs.image || needs.build.outputs.image }}
       DIGEST: ${{ needs.resolve.outputs.mode == 'rollback' && needs.resolve.outputs.digest || needs.build.outputs.digest }}
+      AGENT_ENABLED: ${{ needs.resolve.outputs.environment == 'product-production' && vars.PRODUCT_AGENT_ENV_GROUP_ID != '' }}
+      AGENT_SERVICE_ID: ${{ vars.AGENT_SERVICE_ID }}
+      AGENT_SERVICE_URL: ${{ vars.AGENT_SERVICE_URL }}
       # Variables of the product-production / product-disposable environment.
       RENDER_SERVICE_ID: ${{ vars.RENDER_SERVICE_ID }}
       SERVICE_URL: ${{ vars.SERVICE_URL }}
@@ -267,6 +270,14 @@ jobs:
           [ -n "$RENDER_OWNER_ID" ] || missing="$missing RENDER_OWNER_ID"
           [ -n "$RENDER_SERVICE_ID" ] || missing="$missing RENDER_SERVICE_ID"
           [ -n "$SERVICE_URL" ] || missing="$missing SERVICE_URL"
+          if [ "$AGENT_ENABLED" = "true" ]; then
+            [ -n "$AGENT_SERVICE_ID" ] || missing="$missing AGENT_SERVICE_ID"
+            [ -n "$AGENT_SERVICE_URL" ] || missing="$missing AGENT_SERVICE_URL"
+            if [ "$AGENT_SERVICE_ID" = "$RENDER_SERVICE_ID" ] || [ "$AGENT_SERVICE_URL" = "$SERVICE_URL" ]; then
+              echo "::error::Configure the agent as a separate service."
+              exit 1
+            fi
+          fi
           if [ -n "$missing" ]; then
             echo "::error::The $ENVIRONMENT environment is missing:$missing. The bootstrap is not finished (product/docs/DEPLOYMENT.md); nothing was deployed."
             exit 1
@@ -315,6 +326,23 @@ jobs:
             echo "| Render deploy | \`$DEPLOY_ID\` |"
             echo "| Deploy window (UTC) | $STARTED_AT to $FINISHED_AT |"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Deploy and verify the production agent
+        if: steps.guard.outputs.skip == 'false' && env.AGENT_ENABLED == 'true'
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+          RENDER_OWNER_ID: ${{ vars.RENDER_OWNER_ID }}
+        run: |
+          uv run --locked --no-dev python -m scripts.release deploy \
+            --service-id "$AGENT_SERVICE_ID" --image "$IMAGE" --digest "$DIGEST"
+          uv run --locked --no-dev python -m scripts.release check-ready \
+            --url "$AGENT_SERVICE_URL" --commit "$COMMIT"
+          status=$(curl --silent --show-error --max-time 30 --output /dev/null \
+            --write-out '%{http_code}' "$AGENT_SERVICE_URL/v1/agent/conversation")
+          if [ "$status" != 401 ]; then
+            echo "::error::Agent conversation endpoint returned $status to a signed-out request."
+            exit 1
+          fi
 
   smoke:
     needs: [resolve, deploy]

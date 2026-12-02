@@ -43,6 +43,9 @@ from tests.connections.dropbox_support import (
 DAY = date(2026, 12, 1)
 DOC = "/standup-2026-12-01.md"
 FILES_SCOPES = frozenset({"files.content.read", "files.content.write"})
+# What the authorize URL asks for: the files scopes, and the account scope
+# for the connection's label.
+GRANTED_SCOPES = FILES_SCOPES | {"account_info.read"}
 NOT_CONNECTED = "not_connected"
 
 
@@ -131,7 +134,7 @@ def clean(world: FakeDropbox, *texts: object) -> None:
 # Connect
 
 
-def test_the_authorize_url_asks_for_offline_access_pkce_and_exactly_two_scopes(
+def test_the_authorize_url_asks_for_offline_access_pkce_and_exactly_three_scopes(
     world: FakeDropbox,
 ) -> None:
     url = world.connector.authorize_url("the-state", "the-challenge")
@@ -149,7 +152,7 @@ def test_the_authorize_url_asks_for_offline_access_pkce_and_exactly_two_scopes(
         "state": ["the-state"],
         "code_challenge": ["the-challenge"],
         "code_challenge_method": ["S256"],
-        "scope": ["files.content.read files.content.write"],
+        "scope": ["account_info.read files.content.read files.content.write"],
     }
     assert world.app_secret not in url
 
@@ -166,14 +169,14 @@ def test_a_valid_callback_stores_an_active_connection_labelled_with_the_email(
     assert record is not None and record.status == "active"
     assert record.account_label == "alice-dropbox@dropbox.example"
     assert record.external_account_id == "alice-dropbox"
-    assert record.scopes == FILES_SCOPES
+    assert record.scopes == GRANTED_SCOPES
     tokens = dbx.tokens("alice")
     assert tokens.refresh_token is not None
     assert tokens.access_expires_at == START + timedelta(hours=4)
     rows = {r["provider"]: r for r in api.connections("alice").json()["connections"]}
     assert rows["dropbox"]["status"] == "connected"
     assert rows["dropbox"]["account_label"] == "alice-dropbox@dropbox.example"
-    assert set(rows["dropbox"]["scopes"]) == FILES_SCOPES
+    assert set(rows["dropbox"]["scopes"]) == GRANTED_SCOPES
     assert "access_token" not in rows["dropbox"]
 
 
@@ -200,6 +203,21 @@ def test_a_grant_without_a_refresh_token_or_a_files_scope_stores_nothing(
     # The unusable grant is not left in the user's Dropbox.
     assert [g.account_id for g in world.revoked] == ["alice-dropbox"]
     assert world.grants == []
+    clean(world, response.text)
+
+
+def test_a_grant_without_the_account_scope_stores_nothing(
+    world: FakeDropbox, api: Api, dbx: Dbx
+) -> None:
+    # Dropbox limits the token to the scopes requested, and reading the
+    # account's email needs `account_info.read`: without it, connecting fails.
+    api.sign_in("alice")
+
+    response = dbx.connect("alice", scopes=FILES_SCOPES)
+
+    assert response.status_code == 503
+    assert api.record("alice", "dropbox") is None
+    assert dbx.status("alice") == NOT_CONNECTED
     clean(world, response.text)
 
 
@@ -456,7 +474,7 @@ def test_a_token_expiring_within_120_seconds_is_refreshed_and_saved_first(
     assert events.index("token:refresh_token") < events.index("api:files_get_metadata")
     assert new.access_token != old.access_token
     assert new.refresh_token == old.refresh_token  # Dropbox does not rotate it
-    assert new.scopes == FILES_SCOPES  # the response reports none: kept
+    assert new.scopes == GRANTED_SCOPES  # the response reports none: kept
     assert new.access_expires_at == api.clock.now + timedelta(hours=4)
     # Everything after the refresh used the new token.
     assert {c.token for c in world.api_calls if c.token == new.access_token} == {

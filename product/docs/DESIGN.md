@@ -1265,6 +1265,19 @@ is a place where Trello's behaviour is new or undocumented.
   atomic across external providers.
 - Team 5's Google app runs in Testing mode, whose refresh tokens can expire
   after 7 days. The token must be renewed before demos and grading.
+  **Level 4.1 (#119): the service's own Google Calendar OAuth client had the
+  same limit while its consent screen was in Testing.** Its consent screen
+  has been **"In production" since 2026-12-01**, so refresh tokens issued
+  from then on do not expire after 7 days, and any Google account can
+  connect. Tokens issued before that date can still expire 7 days after
+  they were issued (the next request is a 409 `reconnect_required`), so
+  those connections must be reconnected (#158). The app is **unverified**: `calendar.events` is a
+  sensitive scope and the team did not submit it for Google's review. Users
+  therefore see Google's "unverified app" screen and continue with
+  **Advanced → Go to …**, and at most 100 users can ever grant the scope
+  (Google's lifetime user cap for unverified apps). Verification would
+  remove both and is the path if the product grows past a course project
+  ([DEPLOYMENT.md](DEPLOYMENT.md#google-calendar)).
 - The storage contract has no folder operation and does not promise that
   `create` makes missing parent folders, so the doc is written at the root
   of the user's own storage (`/standup-<YYYY-MM-DD>.md`, #114), which always
@@ -1283,6 +1296,23 @@ is a place where Trello's behaviour is new or undocumented.
   a run that failed before writing the doc, or two runs at the same time,
   can still book a day twice. A run record in storage (Team 3's
   alternative in 4.2) would close both gaps.
+- **Clerk development instance in production (#119).** The launch signs
+  users in through the Clerk **development** instance
+  ([evidence/clerk-setup.md](evidence/clerk-setup.md)), not a production
+  instance, because a production instance needs a domain the team owns for
+  Clerk's DNS records and the team decided on 2026-11-29 not to buy one
+  (an `onrender.com` URL cannot hold them). Clerk intends development
+  instances for development and testing, not for production traffic, so its
+  usage limits and support for them can differ from a production instance's
+  (check Clerk's current documentation before relying on them). On our side
+  nothing changes: sessions, tokens and users are our own, and Clerk holds
+  only the Google login. Consequences: a user's Clerk `sub` is
+  instance-specific, so moving to a production instance later makes every
+  existing user a new user, without their saved plans and connections; and
+  every secret from this instance (`CLERK_CLIENT_SECRET`,
+  `CLERK_SECRET_KEY`) is a development secret that must be replaced when the
+  team moves. The steps are in
+  [DEPLOYMENT.md](DEPLOYMENT.md#clerk-the-development-instance-on-purpose).
 - No caller authentication until Level 4 (F7).
 - A proposal cannot be edited before it is confirmed (#90): any change to
   `approved_plan` is a 412. Editing blocks in plain language is left to

@@ -38,6 +38,17 @@ run "production_starts_on_the_bootstrap_digest_with_the_connectors" {
     error_message = "Production must use the per-user Google Calendar connector."
   }
   assert {
+    condition     = render_web_service.product.env_vars["DROPBOX_CONNECTOR"].value == "ospsd_team4_product.connectors.dropbox:DropboxConnector"
+    error_message = "Production must use the per-user Dropbox connector (Team 3's package)."
+  }
+  assert {
+    condition = alltrue([
+      for name in ["DROPBOX_APP_KEY", "DROPBOX_APP_SECRET"] :
+      contains(output.required_secrets.env_vars, name) && !contains(keys(render_web_service.product.env_vars), name)
+    ])
+    error_message = "The Dropbox app's key and secret must come from the env group, set by hand, never from Terraform."
+  }
+  assert {
     condition = alltrue([
       for name in var.refused_variables :
       !contains(keys(render_web_service.product.env_vars), name) && !contains(output.required_secrets.env_vars, name)
@@ -211,10 +222,72 @@ run "rejects_an_image_repo_with_a_tag" {
   expect_failures = [var.image_repo]
 }
 
+run "site_verification_is_unset_by_default" {
+  command = plan
+  assert {
+    condition     = !contains(keys(render_web_service.product.env_vars), "GOOGLE_SITE_VERIFICATION")
+    error_message = "GOOGLE_SITE_VERIFICATION must not be set until the team has the Search Console token."
+  }
+}
+
+run "site_verification_is_passed_when_given" {
+  command = plan
+  variables {
+    google_site_verification = "abc_DEF-123"
+  }
+  assert {
+    condition     = render_web_service.product.env_vars["GOOGLE_SITE_VERIFICATION"].value == "abc_DEF-123"
+    error_message = "A given Search Console token must reach the service."
+  }
+}
+
+run "rejects_a_bad_site_verification" {
+  command = plan
+  variables {
+    google_site_verification = "bad value\"><"
+  }
+  expect_failures = [var.google_site_verification]
+}
+
 run "rejects_a_bad_env_group_id" {
   command = plan
   variables {
     secrets_env_group_id = "not-a-group"
   }
   expect_failures = [var.secrets_env_group_id]
+}
+
+run "agent_is_optional" {
+  command = plan
+
+  # Explicit, not the default: CI exports TF_VAR_agent_env_group_id once
+  # the agent is deployed, and `terraform test` reads it.
+  variables {
+    agent_env_group_id = ""
+  }
+
+  assert {
+    condition     = length(render_web_service.agent) == 0
+    error_message = "Existing installations should not provision an agent until configured."
+  }
+}
+
+run "agent_runs_the_released_image_with_its_own_credentials" {
+  command = plan
+
+  variables {
+    agent_env_group_id = "evg-agent00001"
+    public_base_url    = "https://product.example.org"
+  }
+
+  assert {
+    condition = (
+      render_web_service.agent[0].runtime_source.image.digest == var.bootstrap_image_digest &&
+      render_web_service.agent[0].runtime_source.image.image_url == var.image_repo &&
+      render_web_service.agent[0].env_vars["ASGI_APP"].value == "ospsd_team4_agent.main:app" &&
+      render_web_service.agent[0].env_vars["PRODUCT_API_URL"].value == var.public_base_url &&
+      render_env_group_link.agent[0].env_group_id == var.agent_env_group_id
+    )
+    error_message = "The agent must use the release image, production API and agent environment group."
+  }
 }

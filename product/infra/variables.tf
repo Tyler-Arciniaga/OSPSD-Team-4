@@ -28,6 +28,22 @@ variable "region" {
   default     = "virginia"
 }
 
+variable "google_site_verification" {
+  description = <<-EOT
+    The token of the Google Search Console HTML meta tag (the content of
+    <meta name="google-site-verification">), which the home page publishes.
+    Not a secret. Empty (the default) sets no GOOGLE_SITE_VERIFICATION and
+    the page has no tag. Only letters, digits, hyphens and underscores.
+  EOT
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9_-]{0,128}$", var.google_site_verification))
+    error_message = "google_site_verification must be 1 to 128 letters, digits, hyphens or underscores, or empty."
+  }
+}
+
 variable "default_timezone" {
   description = "IANA time zone used when a request gives none."
   type        = string

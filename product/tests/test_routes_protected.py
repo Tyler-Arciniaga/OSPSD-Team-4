@@ -22,11 +22,14 @@ from tests.test_focus_day import REQUEST, Service
 
 pytest_plugins = ("tests.test_focus_day",)
 
-# Anyone may call these: probes, FastAPI's own docs, and the sign-in and
+# Anyone may call these: probes, the public home page and privacy policy
+# (Google's OAuth branding review needs both), FastAPI's own docs, and the sign-in and
 # connect round trips, which carry their own proof (a `state` value and PKCE
 # verifier or login code) instead of a session.
 PUBLIC_PATHS = frozenset(
     {
+        "/",
+        "/privacy",
         "/healthz",
         "/readyz",
         "/auth/start",

@@ -3,9 +3,10 @@ from collections.abc import Callable
 
 import pytest
 from textual.content import Content
+from textual.pilot import Pilot
 from textual.widgets import Input, Static
 
-from focus_day_tui.agent_screen import AgentScreen
+from focus_day_tui.agent_screen import PREVIEW_LABEL, AgentScreen
 from focus_day_tui.app import FocusDayApp, FocusDayScreen
 from tests.bodies import DOC_PREVIEW
 from tests.conftest import FakeApi, settle, signed_in
@@ -260,3 +261,79 @@ async def test_progress_review_shows_each_change_before_approval(
             "reports": reports,
             "actions": actions,
         }
+
+
+def _shown(app: FocusDayApp) -> str:
+    return "\n".join(
+        str(widget.render()) for widget in app.screen.query(Static) if widget.display
+    )
+
+
+async def _ask(app: FocusDayApp, pilot: Pilot[None], question: str) -> None:
+    app.screen.query_one("#agent-question", Input).value = question
+    await pilot.press("enter")
+    await settle(pilot)
+
+
+async def _open_agent(pilot: Pilot[None]) -> None:
+    await settle(pilot)
+    await pilot.press("escape", "a")
+    await settle(pilot)
+
+
+async def test_preview_label_is_shown_for_focus_day_and_progress_proposals(
+    make_app: Callable[..., FocusDayApp], api: FakeApi
+) -> None:
+    approval_id = "1a59c168-9814-4391-83c3-6405793bb245"
+    plan: dict[str, object] = {"blocks": [], "unscheduled": []}
+    focus_day = {
+        "approval_id": approval_id,
+        "day": "2026-12-01",
+        "plan": plan,
+        "doc_preview": DOC_PREVIEW,
+    }
+    progress = {
+        "approval_id": approval_id,
+        "day": "2026-12-01",
+        "reports": [{"issue_id": "demo-1", "remaining_percent": 0}],
+        "actions": [{"type": "delete_issue", "issue_id": "demo-1"}],
+    }
+    api.reply(200, {"answer": "Booked it!", "proposal": focus_day})
+    api.reply(200, {"answer": "Updated it!", "proposal": progress})
+    app = make_app(agent_url="http://agent.test")
+    async with app.run_test(size=(120, 40)) as pilot:
+        await _open_agent(pilot)
+        await _ask(app, pilot, "Plan my day.")
+        assert "Booked it!" in _shown(app)
+        assert PREVIEW_LABEL in _shown(app)
+        await _ask(app, pilot, "I finished demo-1.")
+        assert "Updated it!" in _shown(app)
+        assert PREVIEW_LABEL in _shown(app)
+
+
+async def test_preview_label_is_not_shown_after_confirming_or_without_proposal(
+    make_app: Callable[..., FocusDayApp], api: FakeApi
+) -> None:
+    approval_id = "1a59c168-9814-4391-83c3-6405793bb245"
+    proposal = {
+        "approval_id": approval_id,
+        "day": "2026-12-01",
+        "plan": {"blocks": [], "unscheduled": []},
+        "doc_preview": DOC_PREVIEW,
+    }
+    api.reply(200, {"answer": "Preview ready.", "proposal": proposal})
+    api.reply(200, {"answer": "Your focus day is booked."})
+    api.reply(200, {"answer": "demo-1 is on track."})
+    app = make_app(agent_url="http://agent.test")
+    async with app.run_test(size=(120, 40)) as pilot:
+        await _open_agent(pilot)
+        await _ask(app, pilot, "Plan my day.")
+        assert PREVIEW_LABEL in _shown(app)
+        await pilot.click("#agent-approve")
+        await settle(pilot)
+        assert "Your focus day is booked." in _shown(app)
+        assert PREVIEW_LABEL not in _shown(app)
+
+        await _ask(app, pilot, "Status of demo-1?")
+        assert "demo-1 is on track." in _shown(app)
+        assert PREVIEW_LABEL not in _shown(app)

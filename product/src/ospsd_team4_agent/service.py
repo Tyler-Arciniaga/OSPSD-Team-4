@@ -11,6 +11,7 @@ from uuid import UUID
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from ospsd_team4_agent.checks import redact
 from ospsd_team4_agent.gemini import ask_gemini
 from ospsd_team4_agent.tools import (
     ProgressReportInput,
@@ -18,6 +19,7 @@ from ospsd_team4_agent.tools import (
     propose_focus_day,
     propose_progress,
 )
+from ospsd_team4_product import security_log
 from ospsd_team4_product.models import IssueStatusQuery, PlanModel, ProgressAction
 
 
@@ -54,6 +56,13 @@ logger = logging.getLogger(__name__)
 RUN_SECONDS = 50
 MAX_MODEL_INPUT_BYTES = 48_000
 MAX_TOOL_CALLS = 8
+REFUSAL = (
+    "I can't help with that. I can check an issue's status, "
+    "plan your focus day, or record progress."
+)
+# Candidate finish reasons where Gemini withheld the answer for policy reasons.
+BLOCKED_FINISH = {"SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "IMAGE_SAFETY"}
+AGENT_ACTION = "POST /v1/agent/messages"
 
 
 class AgentResult(BaseModel):
@@ -100,6 +109,18 @@ async def run_tool_call(
     return {
         "error": "Unknown tool. Use get_issue_status, propose_focus_day, or propose_progress."
     }
+
+
+def is_safety_block(reply: dict[str, object]) -> bool:
+    """Whether Gemini blocked the prompt or stopped the answer for safety."""
+    feedback = reply.get("promptFeedback")
+    if isinstance(feedback, dict) and feedback.get("blockReason"):
+        return True
+    candidates = reply.get("candidates")
+    if isinstance(candidates, list) and candidates:
+        first = candidates[0]
+        return isinstance(first, dict) and first.get("finishReason") in BLOCKED_FINISH
+    return False
 
 
 def get_model_turn(reply: dict[str, object]) -> dict[str, object]:
@@ -181,6 +202,16 @@ async def _run(
             api_key=api_key,
             contents=conversation,
         )
+        if is_safety_block(reply):
+            # The actor is unknown here: the agent holds only the forwarded token.
+            security_log.emit(
+                security_log.Event.AGENT_INPUT_BLOCKED,
+                actor=None,
+                action=AGENT_ACTION,
+                outcome="denied",
+                reason="safety_block",
+            )
+            return AgentResult(answer=REFUSAL)
         turn = get_model_turn(reply)
         conversation.append(turn)
 
@@ -265,7 +296,16 @@ async def _run(
                 calls,
                 int((monotonic() - started) * 1000),
             )
-            return AgentResult(answer="\n".join(answer_parts), proposal=proposal)
+            answer, counts = redact("\n".join(answer_parts))
+            if any(counts.values()):
+                security_log.emit(
+                    security_log.Event.AGENT_OUTPUT_REDACTED,
+                    actor=None,
+                    action=AGENT_ACTION,
+                    outcome="denied",
+                    reason=" ".join(f"{kind}={n}" for kind, n in counts.items()),
+                )
+            return AgentResult(answer=answer, proposal=proposal)
         else:
             raise ValueError("Gemini returned neither an answer nor a tool call.")
 

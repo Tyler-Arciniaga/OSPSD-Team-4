@@ -48,7 +48,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import Depends, FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from issue_tracker_contract.errors import (
     ErrorBody,
     ErrorCode,
@@ -58,7 +58,7 @@ from issue_tracker_contract.errors import (
 from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from ospsd_team4_product import access_log, pages
+from ospsd_team4_product import access_log, pages, public_pages
 from ospsd_team4_product.adapters.calendar import CalendarAdapter
 from ospsd_team4_product.adapters.storage import StorageAdapter
 from ospsd_team4_product.adapters.tracker import TrackerAdapter
@@ -86,6 +86,7 @@ from ospsd_team4_product.config import (
     docs_enabled,
     load_config,
     load_environment,
+    load_site_verification,
 )
 from ospsd_team4_product.connections.connector import (
     PROVIDERS,
@@ -233,6 +234,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """
     try:
         load_environment()
+        site_verification = load_site_verification()
         config = load_config()
         auth_config = load_auth_config()
         connectors = load_connectors(connector_paths_from_env(os.environ))
@@ -249,6 +251,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         )
         raise
     app.state.config = config
+    app.state.site_verification = site_verification
     app.state.store = store
     clerk_http = new_http_client()
     auth_store = build_auth_store(config, store)
@@ -344,6 +347,20 @@ def handle_rate_limit_unavailable(
         RATE_LIMIT_UNAVAILABLE_MESSAGE,
         None,
     )
+
+
+@app.get("/", response_class=HTMLResponse, include_in_schema=False)
+def home(request: Request) -> HTMLResponse:
+    """The public home page (Google's OAuth branding review needs one)."""
+    return public_pages.public_html(
+        public_pages.home_page(request.app.state.site_verification)
+    )
+
+
+@app.get("/privacy", response_class=HTMLResponse, include_in_schema=False)
+def privacy() -> HTMLResponse:
+    """The public privacy policy."""
+    return public_pages.public_html(public_pages.privacy_page())
 
 
 @app.get("/healthz", response_model=LivenessResponse)
