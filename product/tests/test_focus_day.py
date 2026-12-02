@@ -1372,6 +1372,8 @@ def test_remaining_work_reduces_next_day_block_duration(
     assert blocks[2]["issue_id"] == "demo-3"
     assert blocks[2]["start"] == "2026-11-18T10:53:00-05:00"
     assert blocks[2]["end"] == "2026-11-18T12:23:00-05:00"
+
+
 def test_document_preview_matches_written_document(service: Service) -> None:
     proposal = service.propose(REQUEST).json()
 
@@ -1388,10 +1390,11 @@ def test_changed_document_invalidates_approval(
     proposal = service.propose(REQUEST).json()
 
     from ospsd_team4_product import main
+    from ospsd_team4_product.doc import render_doc
 
-    original_render = main.render_doc
+    original_render = render_doc
 
-    def changed_render(*args, **kwargs):
+    def changed_render(*args: Any, **kwargs: Any) -> bytes:
         return original_render(*args, **kwargs) + b"\nUnapproved content\n"
 
     monkeypatch.setattr(main, "render_doc", changed_render)

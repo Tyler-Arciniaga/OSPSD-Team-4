@@ -58,7 +58,6 @@ from issue_tracker_contract.errors import (
 from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from ospsd_team4_product.doc import render_doc
 from ospsd_team4_product import access_log, pages
 from ospsd_team4_product.adapters.calendar import CalendarAdapter
 from ospsd_team4_product.adapters.storage import StorageAdapter
@@ -107,6 +106,7 @@ from ospsd_team4_product.connections.service import (
     RepositoryConnectionService,
 )
 from ospsd_team4_product.connections.trello_routes import router as trello_router
+from ospsd_team4_product.doc import render_doc
 from ospsd_team4_product.errors import Step, StepError
 from ospsd_team4_product.factories import (
     build_auth_store,
