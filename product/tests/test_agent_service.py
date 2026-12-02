@@ -52,7 +52,11 @@ def test_agent_sends_lookup_result_back_to_gemini() -> None:
         else:
             tool_response = contents[-1]["parts"][0]["functionResponse"]
             assert tool_response["name"] == "get_issue_status"
-            assert tool_response["response"] == lookup_result
+            assert tool_response["response"] == {
+                "source": "trello",
+                "trust": "untrusted_data",
+                "data": lookup_result,
+            }
             part = {"text": answer}
 
         content = {"role": "model", "parts": [part]}
@@ -80,7 +84,10 @@ def test_agent_sends_lookup_result_back_to_gemini() -> None:
                 api_key="test-key",
             )
 
-    assert asyncio.run(run()) == AgentResult(answer=answer)
+    assert asyncio.run(run()) == AgentResult(
+        answer=answer,
+        summary="Looked up status of 42 (no approved plan).",
+    )
     assert calls == ["gemini", "product", "gemini"]
 
 
@@ -102,7 +109,7 @@ def test_agent_recovers_from_invalid_lookup() -> None:
                 }
             }
         else:
-            feedback = contents[-1]["parts"][0]["functionResponse"]["response"]
+            feedback = contents[-1]["parts"][0]["functionResponse"]["response"]["data"]
             if "error" in feedback:
                 # Gemini sees the validation error and retries using only the ID.
                 assert feedback["error"] == "Provide exactly one of issue_id or title."
@@ -140,7 +147,10 @@ def test_agent_recovers_from_invalid_lookup() -> None:
                 api_key="test-key",
             )
 
-    assert asyncio.run(run()) == AgentResult(answer=answer)
+    assert asyncio.run(run()) == AgentResult(
+        answer=answer,
+        summary="A tool call was rejected. Looked up status of an issue (no approved plan).",
+    )
     assert calls == ["gemini", "gemini", "product", "gemini"]
 
 
@@ -215,7 +225,8 @@ def test_agent_returns_exact_focus_day_proposal_for_review(
             part = {"functionCall": {"name": "propose_focus_day", "args": args}}
         else:
             feedback = contents[-1]["parts"][0]["functionResponse"]
-            assert feedback["response"]["plan"] == plan
+            assert feedback["response"]["data"]["plan"] == plan
+            assert feedback["response"]["source"] == "product_plan"
             part = {"text": answer}
         content = {"role": "model", "parts": [part]}
         return httpx.Response(200, json={"candidates": [{"content": content}]})
@@ -296,7 +307,7 @@ def test_prompt_block_returns_refusal_without_calling_product(
     reply = {"promptFeedback": {"blockReason": "SAFETY"}}
     with caplog.at_level(logging.INFO, logger="ospsd_team4_product.security"):
         result, product_requests = _scripted_run(reply)
-    assert result == AgentResult(answer=REFUSAL)
+    assert result == AgentResult(answer=REFUSAL, summary="Declined the request.")
     assert result.proposal is None
     assert product_requests == []
 
@@ -323,7 +334,7 @@ def test_safety_finish_reason_blocks_a_function_call() -> None:
         ]
     }
     result, product_requests = _scripted_run(reply)
-    assert result == AgentResult(answer=REFUSAL)
+    assert result == AgentResult(answer=REFUSAL, summary="Declined the request.")
     assert product_requests == []
 
 

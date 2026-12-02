@@ -13,6 +13,11 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ospsd_team4_agent.checks import redact
 from ospsd_team4_agent.gemini import ask_gemini
+from ospsd_team4_agent.summary import (
+    DECLINED,
+    summarize_call,
+    summarize_exchange,
+)
 from ospsd_team4_agent.tools import (
     ProgressReportInput,
     get_issue_status,
@@ -62,6 +67,13 @@ REFUSAL = (
 # Candidate finish reasons where Gemini withheld the answer for policy reasons.
 BLOCKED_FINISH = {"SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "IMAGE_SAFETY"}
 AGENT_ACTION = "POST /v1/agent/messages"
+# Where each tool's data comes from. Unknown tool names are `agent_service`.
+TOOL_SOURCES = {
+    "get_issue_status": "trello",
+    "propose_focus_day": "product_plan",
+    "propose_progress": "product_progress",
+}
+SUMMARY_MARKER = "[Agent service summary] "
 
 
 class AgentResult(BaseModel):
@@ -69,6 +81,9 @@ class AgentResult(BaseModel):
 
     answer: str
     proposal: FocusDayProposal | ProgressProposal | None = None
+    # Built by our code from structured data. It is the only record of this
+    # answer replayed to Gemini, so it is excluded from every response and save.
+    summary: str = Field(default="", exclude=True, repr=False)
 
 
 async def run_tool_call(
@@ -179,12 +194,15 @@ async def _run(
     check_active: Callable[[], Awaitable[None]] | None = None,
 ) -> AgentResult:
     conversation: list[dict[str, object]] = []
-    for previous_question, previous_answer in (history or [])[-6:]:
+    for previous_question, previous_summary in (history or [])[-6:]:
         conversation.append({"role": "user", "parts": [{"text": previous_question}]})
-        conversation.append({"role": "model", "parts": [{"text": previous_answer}]})
+        conversation.append(
+            {"role": "model", "parts": [{"text": SUMMARY_MARKER + previous_summary}]}
+        )
     conversation.append({"role": "user", "parts": [{"text": question}]})
 
     proposal: FocusDayProposal | ProgressProposal | None = None
+    outcomes: list[str] = []
     calls = 0
     input_bytes = 0
     started = monotonic()
@@ -210,7 +228,7 @@ async def _run(
                 outcome="denied",
                 reason="safety_block",
             )
-            return AgentResult(answer=REFUSAL)
+            return AgentResult(answer=REFUSAL, summary=DECLINED)
         turn = get_model_turn(reply)
         conversation.append(turn)
 
@@ -275,10 +293,27 @@ async def _run(
                                 "approval_id": result.get("approval_id"),
                             }
                         )
+                call_day: date | None = None
+                call_args = call.get("args")
+                if isinstance(call_args, dict):
+                    try:
+                        call_day = FocusDayArgs.model_validate(
+                            {"day": call_args.get("day")}
+                        ).day
+                    except ValidationError:
+                        call_day = None
+                outcomes.append(summarize_call(name, call_args, result, call_day))
                 feedback = {
                     key: value for key, value in result.items() if key != "approval_id"
                 }
-                response = {"name": name, "response": feedback}
+                response = {
+                    "name": name,
+                    "response": {
+                        "source": TOOL_SOURCES.get(name, "agent_service"),
+                        "trust": "untrusted_data",
+                        "data": feedback,
+                    },
+                }
                 if "id" in call:
                     response["id"] = call["id"]
                 tool_responses.append({"functionResponse": response})
@@ -303,7 +338,11 @@ async def _run(
                     outcome="denied",
                     reason=" ".join(f"{kind}={n}" for kind, n in counts.items()),
                 )
-            return AgentResult(answer=answer, proposal=proposal)
+            return AgentResult(
+                answer=answer,
+                proposal=proposal,
+                summary=summarize_exchange(outcomes, answer),
+            )
         else:
             raise ValueError("Gemini returned neither an answer nor a tool call.")
 

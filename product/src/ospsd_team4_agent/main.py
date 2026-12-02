@@ -17,6 +17,7 @@ from ospsd_team4_agent.service import (
     ProgressArgs,
     run_agent,
 )
+from ospsd_team4_agent.summary import INCOMPLETE
 from ospsd_team4_product.models import PlanModel, ProgressAction
 
 logger = logging.getLogger(__name__)
@@ -102,12 +103,12 @@ async def send_message(body: AgentRequest, request: Request) -> AgentResult:
                 model=model,
                 api_key=api_key,
                 history=[
-                    (item.question, item.answer) for item in state.document.history
+                    (item.question, item.summary) for item in state.document.history
                 ],
             )
         except AgentLimit as exc:
             logger.info("agent_stop reason=limit detail=%s", exc)
-            result = AgentResult(answer=str(exc))
+            result = AgentResult(answer=str(exc), summary=INCOMPLETE)
         except (ValueError, TypeError) as exc:
             raise HTTPException(502, "The agent returned an invalid response.") from exc
         state.document.remember(body.question, result)
@@ -115,10 +116,32 @@ async def send_message(body: AgentRequest, request: Request) -> AgentResult:
         return result
 
 
+async def trello_connected(product: httpx.AsyncClient) -> bool:
+    response = await product.get("/v1/connections")
+    response.raise_for_status()
+    body = response.json()
+    items = body.get("connections") if isinstance(body, dict) else None
+    return isinstance(items, list) and any(
+        isinstance(item, dict)
+        and item.get("provider") == "trello"
+        and item.get("status") == "connected"
+        for item in items
+    )
+
+
 @app.get("/v1/agent/conversation", response_model_exclude_none=True)
 async def resume(request: Request) -> AgentResult:
     async with product_client(request) as product:
-        record = (await conversation.load(product)).document
+        state = await conversation.load(product)
+        record = state.document
+        if record.phase == "review" and not await trello_connected(product):
+            # Access may have changed since the preview: show no titles.
+            record.result = AgentResult(
+                answer="Your connections changed since this preview. "
+                "Ask again for a fresh preview."
+            )
+            record.phase = "finished"
+            await conversation.save(product, state)
     if record.phase == "executing":
         return AgentResult(
             answer="Confirmation was submitted. Check your plan before any retry."
