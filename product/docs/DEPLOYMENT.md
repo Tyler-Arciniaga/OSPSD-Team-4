@@ -604,7 +604,7 @@ and receives the signed-in user's session token from the agent.
 The agent also reads `AGENT_MAX_CONCURRENT_RUNS` (default 3, at least 1), the
 number of agent runs one instance handles at the same time. When all slots are
 taken, a new `POST /v1/agent/messages` gets 429 `agent_busy` at once with
-`Retry-After`, and nothing is changed ([ERRORS.md](ERRORS.md#agent_busy)). The
+`Retry-After-Sec`, and nothing is changed ([ERRORS.md](ERRORS.md#agent_busy)). The
 cap is per instance. It is enough because the agent runs on 1 instance
 ([LAUNCH.md](LAUNCH.md#5-the-tightest-constraint-and-the-code-that-enforces-it)).
 The Terraform does not set it, so the default applies.

@@ -66,7 +66,7 @@ def test_busy_agent_rejects_at_once_and_changes_nothing(
 
             busy = await ask(http)
             assert busy.status_code == 429
-            assert busy.headers["Retry-After"] == "5"
+            assert busy.headers["Retry-After-Sec"] == "5"
             assert busy.json()["error"] == {"code": "agent_busy", "message": BUSY}
             assert busy.json()["detail"] == BUSY
             assert len(seen) == requests_before

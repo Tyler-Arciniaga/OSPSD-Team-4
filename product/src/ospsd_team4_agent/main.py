@@ -68,7 +68,7 @@ async def agent_busy(request: Request, exc: AgentBusy) -> JSONResponse:
     return JSONResponse(
         {"error": {"code": "agent_busy", "message": message}, "detail": message},
         status_code=429,
-        headers={"Retry-After": str(BUSY_RETRY_SECONDS)},
+        headers={"Retry-After-Sec": str(BUSY_RETRY_SECONDS)},
     )
 
 

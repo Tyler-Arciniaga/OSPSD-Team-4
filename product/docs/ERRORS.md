@@ -45,7 +45,7 @@ credential.
 | Code | HTTP status | When |
 | ---- | ----------- | ---- |
 | `rate_limited` | 429 | Over a rate limit (#117, DESIGN.md "Rate limits"). `Retry-After` gives the seconds left in the one-minute window (1 to 60). On `/auth/start` and `/auth/callback` the body is an HTML page |
-| `agent_busy` | 429 | Agent service only: `POST /v1/agent/messages` when all `AGENT_MAX_CONCURRENT_RUNS` slots (default 3 per instance) are taken. Nothing is read or changed. `Retry-After` is 5. The body is `{"error": {"code", "message"}, "detail": message}` with the message "The planner is busy; nothing was changed. Try again in 5 s." |
+| `agent_busy` | 429 | Agent service only: `POST /v1/agent/messages` when all `AGENT_MAX_CONCURRENT_RUNS` slots (default 3 per instance) are taken. Nothing is read or changed. The `Retry-After-Sec` header is 5 (not the standard `Retry-After`). The body is `{"error": {"code", "message"}, "detail": message}` with the message "The planner is busy; nothing was changed. Try again in 5 s." |
 | `invalid_input` | 413 | A body over 64 KiB (`Content-Length` or chunked), rejected before parsing |
 | `invalid_input` | 414 | A query string over 2 KiB |
 | `service_not_configured` | 503 | The rate-limit counter (state database) is unavailable on a fail-closed route: `/auth/*` and writes (focus-day, progress, connection create/delete). Reads fail open |
@@ -55,7 +55,7 @@ credential.
 The agent service runs at most `AGENT_MAX_CONCURRENT_RUNS` model runs at once
 per instance (default 3). A request that finds no free slot is refused at
 once, before it reads or saves any state, so nothing changed and the user can
-simply ask again after `Retry-After` seconds. Confirming, resuming and
+simply ask again after `Retry-After-Sec` seconds. Confirming, resuming and
 cancelling a review do not use a slot.
 
 ### `request_in_progress`

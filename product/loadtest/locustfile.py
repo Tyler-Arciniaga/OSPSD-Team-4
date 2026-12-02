@@ -10,7 +10,8 @@ Locust user has its own seeded token (`python -m loadtest.seed`).
 Results are named per operation, so the CSV gives p50/p95/p99 for each:
 `GET /v1/me`, `agent task (lookup)`, and so on. A 429 is not a failure: it
 is recorded under its own name, `429 rate_limited ...` or `429 agent_busy
-...`, after checking its `Retry-After` header and message. Anything else
+...`, after checking its header (`Retry-After-Sec` for agent_busy, `Retry-After` for
+rate_limited) and message. Anything else
 that is not the expected status is a failure. Rows starting `check:` are
 the Section 9 assertions; a breach is a failure.
 
@@ -249,7 +250,7 @@ class Journeys(HttpUser):
             timeout=AGENT_TIMEOUT,
         )
         if status == 429 and self.retries:
-            wait = float(headers.get("Retry-After", 5))
+            wait = float(headers.get("Retry-After-Sec", 5))
             time.sleep(wait)
             self.call(
                 "POST",
@@ -346,7 +347,8 @@ def judge_429(response: ResponseContextManager, body: Any) -> None:
     """Record a 429 under its own name, after checking it is a clear one."""
     code = body.get("error", {}).get("code") if isinstance(body, dict) else None
     name = response.request_meta["name"]
-    retry_after = response.headers.get("Retry-After", "")
+    header = "Retry-After-Sec" if code == "agent_busy" else "Retry-After"
+    retry_after = response.headers.get(header, "")
     message = body.get("error", {}).get("message", "") if code else ""
     clear = retry_after.isdigit() and int(retry_after) > 0 and bool(message)
     if code == "agent_busy":
@@ -376,7 +378,7 @@ class BrowseUser(Journeys):
 
 
 class RetryUser(Journeys):
-    """Asks the agent, and on a 429 waits for `Retry-After` and tries once more."""
+    """Asks the agent, and on a 429 waits for `Retry-After-Sec` and tries once more."""
 
     weight = 1
     retries = True
