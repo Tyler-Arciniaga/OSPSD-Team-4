@@ -1,0 +1,26 @@
+Real Gemini pass, 2026-12-02, commit 5425341 (branch feat/163-load-test).
+Run by Tyler on the local compose stack (project loadtest163) with the real
+Gemini endpoint (GEMINI_BASE_URL=https://generativelanguage.googleapis.com,
+compose default model gemini-3.5-flash-lite, free tier) and the load-test fake
+providers. One seeded user (lt01), 4 questions sent sequentially 10 s apart,
+command in LAUNCH.md 10.3 "Real Gemini pass".
+
+Questions and answers (answers truncated to 200 bytes by the command):
+1. "What is the status of lt01-1?"     -> lookup answer, no_approved_plan
+2. "Plan my focus day for 2027-03-01"  -> focus-day preview, blocks from 09:00
+3. "What is the status of lt01-2?"     -> lookup answer, no approved plan
+4. "Plan my focus day for 2027-03-02"  -> focus-day preview, blocks from 09:00
+
+Agent log (docker compose logs agent | grep -E "agent_model|agent_stop"):
+agent_model turn=1 prompt_tokens=798 output_tokens=24 elapsed_ms=594
+agent_model turn=2 prompt_tokens=885 output_tokens=35 elapsed_ms=540
+agent_stop reason=answer turns=2 calls=1 model_calls=2 prompt_tokens=1683 output_tokens=59 elapsed_ms=1170
+agent_model turn=1 prompt_tokens=836 output_tokens=28 elapsed_ms=736
+agent_model turn=2 prompt_tokens=1399 output_tokens=126 elapsed_ms=856
+agent_stop reason=answer turns=2 calls=1 model_calls=2 prompt_tokens=2235 output_tokens=154 elapsed_ms=1638
+agent_model turn=1 prompt_tokens=899 output_tokens=24 elapsed_ms=523
+agent_model turn=2 prompt_tokens=986 output_tokens=24 elapsed_ms=1076
+agent_stop reason=answer turns=2 calls=1 model_calls=2 prompt_tokens=1885 output_tokens=48 elapsed_ms=1651
+agent_model turn=1 prompt_tokens=937 output_tokens=28 elapsed_ms=522
+agent_model turn=2 prompt_tokens=1500 output_tokens=128 elapsed_ms=771
+agent_stop reason=answer turns=2 calls=1 model_calls=2 prompt_tokens=2437 output_tokens=156 elapsed_ms=1336

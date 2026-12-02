@@ -267,7 +267,7 @@ None.
 
 - `status` is `ok` only when every step of a confirmed request finished.
   A proposal returns only `status: proposed`, `steps`, `plan` and
-  `issues_truncated`, with `create_events`, `write_standup_doc` and
+  `issues_truncated` and `skipped_issues`, with `create_events`, `write_standup_doc` and
   `save_plan` `skipped`. A failure returns the error body instead, with `partial` or
   `failed` (4.3).
 - `steps` always lists every step in order. Each is `ok`, `failed` or
@@ -281,6 +281,15 @@ None.
   be missing from the plan; `false` when it returned fewer; `null` when it
   did not run (replay, or a failure before it). It is on the error body
   too.
+- `skipped_issues` (since the claim window, not in this recording) lists the
+  listed issues left out because another user has a saved plan for them on
+  or after the request day minus `CLAIM_WINDOW_DAYS` (default 7): `[]` when
+  none, `null` when `list_issues` did not run (replay, or a failure before
+  it). Each entry is `{issue_id, title, owner, day}`: `owner` is the other
+  user's display name and `day` their newest plan's day. The filter runs
+  after `list_issues` and before the planner, so a skipped issue is in
+  neither `blocks` nor `unscheduled`. It is on the error body too. See
+  [A recent plan is a claim](#a-recent-plan-is-a-claim).
 - `plan.blocks` keeps each issue's title so a replay can recreate an event
   and rewrite the doc without reading the tracker again. `unscheduled` lists
   issues that did not fit, as `{"issue_id", "reason": "no_free_slot"}`.
@@ -431,6 +440,39 @@ Contract quotes are from `calendar-contract` `v0.1.0`
   recreated.
 - **Revisit when:** callers cannot keep the response, operators need run
   history, or the contract accepts client-chosen event IDs.
+
+### A recent plan is a claim
+
+- **Constraint:** several users share one Trello list, and the tracker
+  contract has no assignee. Without a claim, two users can plan and book the
+  same card, and issue-status's owner (the newest plan) flips between them.
+- **Approach:** an approved plan counts as a claim for a limited time. After
+  `list_issues` and before the planner, `plan` drops every listed issue that
+  *another* user has a saved plan block for on or after the request day
+  minus `CLAIM_WINDOW_DAYS` (default 7, 1 to 365). A plan dated in the
+  future counts too. The caller's own plans never cause a skip, so carrying
+  work over keeps working. The window is measured from the request's `day`,
+  not the wall clock, so propose and confirm compute the same thing. The
+  lookup is one query (`find_issues_planned_by_others`). Skipped issues come
+  back in `skipped_issues` with the owner's display name, never silently. On
+  confirm the same filter runs, so a card claimed between propose and
+  confirm changes the recomputed plan and the existing `plan_changed` 412
+  applies. A store failure in the lookup is the `plan` step's 500
+  `internal_error`, retryable, as for the remaining-work read. No schema
+  change: it reads the plans already saved.
+- **Alternative:** a claims table with explicit claim, release and expiry;
+  assigning cards in Trello (not in the contract); doing nothing.
+- **Tradeoff:** 7 days is an estimate, chosen without usage data, and is
+  subject to change if test users' behavior contradicts it (for example
+  cards stuck behind abandoned plans, or people re-planning a teammate's card
+  after it lapses). No override exists to take over a claimed card: the
+  owner must let the window lapse, or the caller waits. Known gap: two users
+  confirming plans that contain the same card at almost the same moment can
+  both book it, because the per-user write lock does not cover it. Accepted
+  for now; it will be handled if it is seen in production. Nothing checks who
+  marks a card done in progress either.
+- **Revisit when:** users report cards stuck behind plans nobody works, a
+  double booking is seen, or the contract gains an assignee.
 
 ### Replay, not recompute
 
@@ -926,8 +968,10 @@ issue. Teammates on the same list see each other's plans for it.
 **Owner.** The user of the newest saved plan containing the issue, by plan
 day; two plans for the same day give the most recently saved one. The
 response's `owner` is that user's display name (never the user ID, which is
-also what logs use). Claims do not exist yet, so this stands in for "who
-claimed it". Only the owner's blocks are reported: another user's block on
+also what logs use). Since the claim window, an approved plan is a time-limited
+claim ([A recent plan is a claim](#a-recent-plan-is-a-claim)): focus-day
+leaves out an issue another user planned within `CLAIM_WINDOW_DAYS`, so the
+owner is stable within the window. Only the owner's blocks are reported: another user's block on
 `day` gives `scheduled: null`.
 
 **`passed_without_report`.** True when the issue's block on
@@ -1201,6 +1245,8 @@ failure of a read step during the proposal has the same body.
 | Two confirms by the same user at the same time (#109) | 409 `request_in_progress`, `failed`, step `validate`, `retryable: true` for the second | The first run's events, doc and plan only: the second never reached a provider | Wait for the first to finish, then retry (or replay it) | `test_two_simultaneous_confirms_by_A_one_succeeds_and_one_is_request_in_progress` |
 | Storage fails during `check_doc` | Storage's code (for example 502 `provider_error`, retryable), `failed`, step `check_doc`, `may_have_applied: false` | Nothing: fails closed, before the tracker or calendar are called | Retry the same request later if `retryable` | `test_doc_check_failure_books_nothing`, `test_check_failures_are_reads_that_applied_nothing` |
 | 100 or more issues in the list | 200, `ok`, `issues_truncated: true` (F6) | Only the 100 newest issues are planned (`list_issues(limit=MAX_LIST_LIMIT)`, newest first). Older ones are in neither `blocks` nor `unscheduled`. Exactly 100 also sets the flag: the contract cannot tell it from more | Close or move issues so the list is under 100 | `test_more_than_100_issues_plans_the_newest_100_and_says_so`, `test_a_full_page_is_reported_as_truncated` |
+| Another user planned a listed issue within `CLAIM_WINDOW_DAYS` of the request day | 200, `skipped_issues` lists it with the owner's display name and day | The issue is in neither `blocks` nor `unscheduled`. A confirm that was approved before the claim gets 412 `plan_changed` | Work on something else, ask the owner, or wait for the window to lapse. No override | `test_an_issue_another_user_planned_recently_is_skipped`, `test_confirm_after_another_user_claims_an_issue_is_rejected` |
+| The claim lookup fails because the state store fails | 500 `internal_error`, retryable, `failed`, step `plan` | Nothing | Send the request again | `test_a_store_failure_in_the_claim_lookup_fails_the_plan_step` |
 | Unauthenticated caller (F7) | 401 `unauthenticated` | Nothing: refused before any provider or the store is touched | Sign in, then retry with the access token | `test_each_protected_route_returns_401_unauthenticated_with_no_credential` |
 | A connection the operation needs is missing, expired or revoked | 409 `reconnect_required`, `failed`, step `validate` (`find_issue` for issue-status) | Nothing: no provider is called | Connect the provider again, then retry | `test_with_As_calendar_needing_a_reconnect_confirm_is_409_on_validate_and_nothing_is_called` |
 | Tracker fails | Tracker's code (for example 502 `provider_error`, retryable), `failed`, step `list_issues` | Nothing | Retry the same request later if `retryable` | `test_tracker_failure`, `test_unexpected_tracker_exception_does_not_leak` |
@@ -1256,7 +1302,9 @@ is a place where Trello's behaviour is new or undocumented.
   booking needs manual cleanup. A replay keeps the original plan.
 - The tracker contract has no assignee, so an issue's owner is whoever
   planned it most recently; a product-side issue-to-user mapping is future
-  work.
+  work. Until then a plan is a time-limited claim
+  ([A recent plan is a claim](#a-recent-plan-is-a-claim)); two simultaneous
+  confirms of the same card can both book it.
 - Block durations use `default_minutes`, adjusted by any stored remaining
   percentage. Independent per-issue time estimates are not supported,
   since the tracker contract has none.

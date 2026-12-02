@@ -1,5 +1,6 @@
 """HTTP entry point for the agent service."""
 
+import asyncio
 import logging
 import os
 from collections.abc import AsyncIterator
@@ -18,17 +19,63 @@ from ospsd_team4_agent.service import (
     AgentLimit,
     AgentResult,
     FocusDayArgs,
+    FocusDayProposal,
     ProgressArgs,
     ProgressProposal,
     run_agent,
 )
 from ospsd_team4_agent.summary import INCOMPLETE
+from ospsd_team4_agent.tools import FocusDayOptions, focus_day_request
 from ospsd_team4_product.errors import AGENT_CONTROLS_UNAVAILABLE, AGENT_DISABLED
 from ospsd_team4_product.models import PlanModel, ProgressAction
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("ospsd_team4_agent")
+# Uvicorn configures only its own loggers: without a handler the agent's
+# `agent_*` lines (INFO) are dropped. Only this package, so no HTTP client logs.
+logger.setLevel(logging.INFO)
+logger.addHandler(logging.StreamHandler())
 
 app = FastAPI(title="OSPSD Team 4 Agent")
+
+DEFAULT_MAX_CONCURRENT_RUNS = 3
+# One task takes about 2 s at the 95th percentile (docs/LAUNCH.md, 10.2), so a
+# slot is usually free again within a few seconds.
+BUSY_RETRY_SECONDS = 5
+
+
+def max_concurrent_runs() -> int:
+    """AGENT_MAX_CONCURRENT_RUNS, at least 1 (default 3, per instance)."""
+    value = int(os.getenv("AGENT_MAX_CONCURRENT_RUNS", DEFAULT_MAX_CONCURRENT_RUNS))
+    if value < 1:
+        raise ValueError("AGENT_MAX_CONCURRENT_RUNS must be at least 1.")
+    return value
+
+
+run_slots = asyncio.Semaphore(max_concurrent_runs())
+
+
+class AgentBusy(Exception):
+    """Every run slot is taken."""
+
+
+@asynccontextmanager
+async def run_slot() -> AsyncIterator[None]:
+    """Hold one run slot, or raise `AgentBusy` at once when none is free."""
+    if run_slots.locked():
+        logger.info("agent_busy max=%d", max_concurrent_runs())
+        raise AgentBusy
+    async with run_slots:
+        yield
+
+
+@app.exception_handler(AgentBusy)
+async def agent_busy(request: Request, exc: AgentBusy) -> JSONResponse:
+    message = f"The planner is busy; nothing was changed. Try again in {BUSY_RETRY_SECONDS} s."
+    return JSONResponse(
+        {"error": {"code": "agent_busy", "message": message}, "detail": message},
+        status_code=429,
+        headers={"Retry-After-Sec": str(BUSY_RETRY_SECONDS)},
+    )
 
 
 @app.get("/healthz")
@@ -50,6 +97,7 @@ class AgentRequest(BaseModel):
 
 class FocusDayConfirmation(FocusDayArgs):
     approved_plan: PlanModel
+    timezone: str | None = None
 
 
 class ProgressConfirmation(ProgressArgs):
@@ -104,7 +152,12 @@ async def upstream_failure(request: Request, exc: httpx.HTTPError) -> JSONRespon
 
 @app.post("/v1/agent/messages", response_model_exclude_none=True)
 async def send_message(body: AgentRequest, request: Request) -> AgentResult:
-    async with controlled_product(request) as product, httpx.AsyncClient() as gemini:
+    async with (
+        product_client(request) as product,
+        run_slot(),
+        httpx.AsyncClient() as gemini,
+    ):
+        await read_controls(product)
         api_key = os.getenv("GEMINI_API_KEY")
         model = os.getenv("GEMINI_MODEL")
         if not api_key or not model:
@@ -216,9 +269,21 @@ async def confirm_review(
             or saved.approval_id != approval_id
         ):
             raise HTTPException(404, "No pending approval for this session.")
+        if isinstance(body, FocusDayConfirmation) and isinstance(
+            saved, FocusDayProposal
+        ):
+            # The saved proposal is the record of what was reviewed. A client
+            # that omits the options (e.g. an older TUI) confirms with them.
+            body = body.model_copy(
+                update={
+                    name: getattr(saved, name)
+                    for name in (*FocusDayOptions.model_fields, "timezone")
+                    if name not in body.model_fields_set
+                }
+            )
         expected = saved.model_dump(
             mode="json",
-            exclude={"approval_id", "doc_preview", "calendar_titles"},
+            exclude={"approval_id", "doc_preview", "calendar_titles", "skipped_issues"},
         )
         if "plan" in expected:
             expected["approved_plan"] = expected.pop("plan")
@@ -269,7 +334,18 @@ async def submit(
 ) -> AgentResult:
     progress = isinstance(body, ProgressConfirmation)
     path = "/v1/progress" if progress else "/v1/focus-day"
-    payload = body.model_dump(mode="json")
+    if isinstance(body, FocusDayConfirmation):
+        request = focus_day_request(
+            body.day,
+            FocusDayOptions.model_validate(
+                body.model_dump(include=set(FocusDayOptions.model_fields))
+            ),
+            body.timezone,
+        )
+        payload = request.model_dump(mode="json", exclude_unset=True)
+        payload["approved_plan"] = body.approved_plan.model_dump(mode="json")
+    else:
+        payload = body.model_dump(mode="json")
     payload.update(confirm=True, approval_id=str(approval_id))
 
     response = await product.post(path, json=payload)

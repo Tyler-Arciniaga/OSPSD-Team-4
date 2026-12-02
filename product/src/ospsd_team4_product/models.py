@@ -161,6 +161,17 @@ class DocModel(BaseModel):
     id: str | None
 
 
+class SkippedIssueModel(BaseModel):
+    """An issue left out of the plan because another user planned it within
+    the claim window. `owner` is that user's display name and `day` the day of
+    their newest plan for it."""
+
+    issue_id: str
+    title: str
+    owner: str
+    day: date
+
+
 class FocusDayProposal(BaseModel):
     """200 without `confirm`: the plan to approve. Nothing was booked: the
     steps after `plan` are `skipped`."""
@@ -174,6 +185,7 @@ class FocusDayProposal(BaseModel):
     # session and these connections.
     approval_id: str
     issues_truncated: bool | None
+    skipped_issues: list[SkippedIssueModel] | None
 
 
 class FocusDayResponse(BaseModel):
@@ -186,6 +198,7 @@ class FocusDayResponse(BaseModel):
     created: dict[str, str]
     doc: DocModel
     issues_truncated: bool | None
+    skipped_issues: list[SkippedIssueModel] | None
     # The connection row ids this run used; None if it never got that far.
     connection_ids: dict[str, str] | None = None
     failed_step: None = None
@@ -203,6 +216,7 @@ class FocusDayErrorResponse(BaseModel):
     created: dict[str, str]
     doc: None = None
     issues_truncated: bool | None
+    skipped_issues: list[SkippedIssueModel] | None
     # The connection row ids the run used; None if no provider was built.
     connection_ids: dict[str, str] | None = None
     failed_step: Step

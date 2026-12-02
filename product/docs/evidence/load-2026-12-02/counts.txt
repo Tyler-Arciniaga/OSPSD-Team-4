@@ -1,0 +1,22 @@
+Counts taken after the run (2026-12-02, run start 20:04:01 UTC, end 20:24 UTC).
+
+Agent log (docker compose logs agent):
+  agent_busy lines:                       19
+  agent_stop reason=answer lines:         63
+  agent_model lines:                      126  (2 per task)
+  HTTP 429 on POST /v1/agent/messages:    19
+  HTTP 200 on POST /v1/agent/messages:    63
+
+Locust (requests.csv): 63 agent tasks answered, 19 agent_busy.
+
+Postgres (compose db), after the run:
+  approved_plans rows:                    48
+  distinct (user, day) in plan_blocks:    48
+Locust recorded 48 successful confirms (POST /v1/focus-day (confirm)).
+
+Containers api-a, api-b and agent kept the same StartedAt before and after the run
+(no restart): 2026-12-02T20:03:42Z.
+
+Security suite (tests/security, own database security_test on the same Postgres server):
+  during the burst, started 20:20:01 UTC: 143 passed, 4 skipped
+  after the run, started 20:24:03 UTC:   143 passed, 4 skipped

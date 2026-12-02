@@ -78,6 +78,14 @@ async def test_agent_screen_shows_exact_focus_day_preview(
                 "day": "2026-12-01",
                 "doc_preview": DOC_PREVIEW,
                 "calendar_titles": {"demo-1": "Focus: Draft the design doc"},
+                "skipped_issues": [
+                    {
+                        "issue_id": "demo-2",
+                        "title": "Fix login",
+                        "owner": "Bob",
+                        "day": "2026-11-30",
+                    }
+                ],
                 "plan": {
                     "blocks": [
                         {
@@ -116,6 +124,8 @@ async def test_agent_screen_shows_exact_focus_day_preview(
         assert "Focus: Draft the design doc" in visible_text
         assert "09:00" in visible_text
         assert "10:30" in visible_text
+        assert "Skipped (a teammate planned it recently):" in visible_text
+        assert "Fix login (demo-2): Bob, 2026-11-30" in visible_text
         preview = app.screen.query_one("#agent-doc-preview", Static).render()
         assert isinstance(preview, Content)
         assert str(preview) == DOC_PREVIEW

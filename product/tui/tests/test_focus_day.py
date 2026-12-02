@@ -15,6 +15,7 @@ from focus_day_tui.app import (
     WAITING_BOOK,
     FocusDayApp,
 )
+from focus_day_tui.client import FocusDayResult, parse_focus_day
 from focus_day_tui.messages import BOOK_HINT, PLAN_CHANGED, PROPOSAL_DROPPED, PROPOSED
 from tests.bodies import (
     APPROVAL_ID,
@@ -393,6 +394,40 @@ async def test_unscheduled_issues_are_listed_with_the_reason(
         await book(pilot)
         assert text(app, "#unscheduled") == "Not scheduled (no free slot): demo-4"
         assert "✓ Read your issues (4)" in text(app, "#steps")
+
+
+SKIPPED = [
+    {"issue_id": "demo-9", "title": "Fix login", "owner": "Bob", "day": "2026-11-18"}
+]
+
+
+async def test_issues_a_teammate_planned_are_listed_with_owner_and_day(
+    make_app: MakeApp, api: FakeApi
+) -> None:
+    api.reply(200, PROPOSAL | {"skipped_issues": SKIPPED})
+    api.reply(200, OK | {"skipped_issues": SKIPPED})
+    app = make_app()
+    async with app.run_test(size=SIZE) as pilot:
+        fill(app)
+        await submit(pilot)
+        listed = text(app, "#unscheduled").splitlines()
+        assert listed == [
+            "Skipped (a teammate planned it recently):",
+            "  Fix login (demo-9): Bob, 2026-11-18",
+        ]
+        assert "1 issue(s) skipped: a teammate planned them; see the list." in text(
+            app, "#messages"
+        )
+        await book(pilot)
+        assert text(app, "#unscheduled").splitlines() == listed
+        assert "1 issue(s) skipped" in text(app, "#messages")
+
+
+def test_null_or_missing_skipped_issues_is_empty() -> None:
+    for body in (PROPOSAL | {"skipped_issues": None}, PROPOSAL):
+        result = parse_focus_day(200, body)
+        assert isinstance(result, FocusDayResult)
+        assert result.skipped == ()
 
 
 async def test_while_waiting_a_loading_message_shows_and_esc_stops_waiting(

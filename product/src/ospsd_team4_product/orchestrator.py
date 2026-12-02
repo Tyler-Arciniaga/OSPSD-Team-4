@@ -26,7 +26,11 @@ Steps, in order, each run at most once per request:
    not book a second set of events (F5).
 2. `list_issues`: every issue in the configured tracker collection, up to
    100; `issues_truncated` reports when the limit was reached (F6).
-3. `plan`: the pure planner; no I/O. On confirm, also the approval check.
+3. `plan`: drops every listed issue that another user has a saved plan for on
+   or after the request day minus `CLAIM_WINDOW_DAYS` (a recent plan is a
+   claim; the caller's own plans never count) and reports them in
+   `skipped_issues`, then runs the pure planner on the rest. On confirm, also
+   the approval check.
 4. `create_events`: one calendar event per block, in block order. Fails fast
    on the first calendar error; an uncertain create is never retried.
 5. `write_standup_doc`: upsert the doc, only once every event exists.
@@ -56,7 +60,7 @@ plain values.
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import date, time
+from datetime import date, time, timedelta
 from math import ceil
 
 from issue_tracker_contract.errors import ErrorCode, ErrorDetail
@@ -75,6 +79,7 @@ from ospsd_team4_product.models import (
     FocusDayRequest,
     FocusDayResponse,
     PlanModel,
+    SkippedIssueModel,
     StepModel,
     StepStatus,
 )
@@ -150,6 +155,7 @@ class _Progress:
     plan: Plan | None = None
     created: dict[str, str] = field(default_factory=dict)
     issues_truncated: bool | None = None
+    skipped_issues: list[SkippedIssueModel] | None = None
 
     def done(self, step: Step) -> None:
         self.statuses[step] = "ok"
@@ -169,6 +175,7 @@ class _Progress:
                 },
                 approval_id=approval_id,
                 issues_truncated=self.issues_truncated,
+                skipped_issues=self.skipped_issues,
             ),
         )
 
@@ -183,6 +190,7 @@ class _Progress:
                 created=self.created,
                 doc=doc,
                 issues_truncated=self.issues_truncated,
+                skipped_issues=self.skipped_issues,
             ),
         )
 
@@ -210,6 +218,7 @@ class _Progress:
                 plan=PlanModel.of(self.plan) if self.plan is not None else None,
                 created=self.created,
                 issues_truncated=self.issues_truncated,
+                skipped_issues=self.skipped_issues,
                 failed_step=exc.step,
                 error=error,
             ),
@@ -384,7 +393,7 @@ class FocusDay:
                 listed = self._tracker.list_issues()
                 progress.issues_truncated = listed.truncated
                 progress.done("list_issues")
-                progress.plan = self._plan(listed.issues, inputs)
+                progress.plan = self._plan(listed.issues, inputs, progress)
                 if not inputs.confirm:
                     doc_preview = render_doc(
                         progress.plan,
@@ -459,8 +468,15 @@ class FocusDay:
             raise _invalid(exc) from None
         return replace(inputs, replay_plan=replay_plan, replay_created=replay_created)
 
-    def _plan(self, issues: list[PlanIssue], inputs: _Inputs) -> Plan:
+    def _plan(
+        self, listed: list[PlanIssue], inputs: _Inputs, progress: _Progress
+    ) -> Plan:
         try:
+            claimed = self._store.find_issues_planned_by_others(
+                self._user_id,
+                [issue.id for issue in listed],
+                inputs.day - timedelta(days=self._config.claim_window_days),
+            )
             remaining = self._store.get_remaining(self._user_id)
         except StoreError as exc:
             raise StepError(
@@ -470,6 +486,18 @@ class FocusDay:
                 retryable=True,
                 cause=exc.cause or "store_error",
             ) from None
+
+        issues = [issue for issue in listed if issue.id not in claimed]
+        progress.skipped_issues = [
+            SkippedIssueModel(
+                issue_id=issue.id,
+                title=issue.title,
+                owner=claimed[issue.id].display_name,
+                day=claimed[issue.id].day,
+            )
+            for issue in listed
+            if issue.id in claimed
+        ]
 
         adjusted_issues = [
             replace(

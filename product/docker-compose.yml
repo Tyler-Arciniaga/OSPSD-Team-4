@@ -19,6 +19,15 @@
 #     "SELECT user_id, day, issue_id, event_id FROM plan_blocks ORDER BY 1, 2"
 #   docker compose down -v
 #
+# Load test (product/docs/LAUNCH.md, 10.3): point the agent at the fake Gemini
+# and use connectors that accept the seeded users' tokens. From product/:
+#
+#   docker compose --env-file loadtest/loadtest.env \
+#     --profile agent --profile loadtest up -d --build
+#
+# That file sets GEMINI_BASE_URL=http://fake-gemini:8000 and the connectors.
+# Without GEMINI_BASE_URL the agent calls the real Gemini endpoint.
+#
 # The database is also published on localhost:55432 for the Postgres tests
 # (product/README.md, "Code checks and tests"). The password is a local
 # placeholder, not a secret.
@@ -42,9 +51,10 @@ services:
     build:
       context: .
     environment: &api-env
-      TRELLO_CONNECTOR: ospsd_team4_product.fakes.connectors:FakeTrelloConnector
-      GOOGLE_CALENDAR_CONNECTOR: ospsd_team4_product.fakes.connectors:FakeGoogleCalendarConnector
-      DROPBOX_CONNECTOR: ospsd_team4_product.fakes.connectors:FakeDropboxConnector
+      TRELLO_CONNECTOR: ${TRELLO_CONNECTOR:-ospsd_team4_product.fakes.connectors:FakeTrelloConnector}
+      GOOGLE_CALENDAR_CONNECTOR: ${GOOGLE_CALENDAR_CONNECTOR:-ospsd_team4_product.fakes.connectors:FakeGoogleCalendarConnector}
+      DROPBOX_CONNECTOR: ${DROPBOX_CONNECTOR:-ospsd_team4_product.fakes.connectors:FakeDropboxConnector}
+      PYTHONPATH: /app
       # Local only: a throwaway key. Real deployments set their own secret
       # key (README, "Configuration").
       TOKEN_ENCRYPTION_KEYS: "1:bG9jYWwtY29tcG9zZS1vbmx5LXRva2VuLWtleS0wMDA="
@@ -57,6 +67,8 @@ services:
       CLERK_CLIENT_SECRET: placeholder
       CLERK_SECRET_KEY: placeholder
       PORT: "8000"
+    volumes: &loadtest-code
+      - ./loadtest:/app/loadtest:ro
     ports:
       - "127.0.0.1:8001:8000"
     depends_on:
@@ -83,6 +95,8 @@ services:
     environment:
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.5-flash-lite}
+      GEMINI_BASE_URL: ${GEMINI_BASE_URL:-https://generativelanguage.googleapis.com}
+      AGENT_MAX_CONCURRENT_RUNS: ${AGENT_MAX_CONCURRENT_RUNS:-3}
       PRODUCT_API_URL: http://api-b:8000
       DEFAULT_TIMEZONE: ${DEFAULT_TIMEZONE:-America/New_York}
     ports:
@@ -91,3 +105,24 @@ services:
       - api-b
     profiles:
       - agent
+
+  # Stand-in for Gemini with configurable latency and faults
+  # (loadtest/fake_gemini.py). Only for load tests.
+  fake-gemini:
+    build:
+      context: .
+    command:
+      - uvicorn
+      - loadtest.fake_gemini:app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+    environment:
+      PYTHONPATH: /app
+      FAKE_GEMINI_LATENCY_MS: ${FAKE_GEMINI_LATENCY_MS:-900}
+      FAKE_GEMINI_FAULT: ${FAKE_GEMINI_FAULT:-none}
+      FAKE_GEMINI_FAULT_RATE: ${FAKE_GEMINI_FAULT_RATE:-1}
+    volumes: *loadtest-code
+    profiles:
+      - loadtest

@@ -23,6 +23,8 @@ The Progress screen comes with its endpoint (#86).
 
 ## Getting started
 
+To use the deployed product instead of a local API, follow [GETTING_STARTED.md](../docs/GETTING_STARTED.md).
+
 You need [uv](https://docs.astral.sh/uv/) 0.12.17 or newer. uv downloads
 Python 3.14 if you do not have it.
 
@@ -196,6 +198,11 @@ When the booking finishes:
   `··` skipped, `▒▒` busy.
 - Issues that did not fit are listed under the timeline as
   `Not scheduled (no free slot)`.
+- Issues a teammate planned recently (the service's `skipped_issues`,
+  [DESIGN.md](../docs/DESIGN.md)) are listed under them as
+  `Skipped (a teammate planned it recently)`, one per line with the
+  teammate's name and the day they planned it. The Agent tab's preview
+  lists them the same way.
 - The **step list** shows ✓ done, ✗ failed (with why), or – skipped for
   "Read your issues", "Planned your day", "Booked calendar blocks" and
   "Wrote standup doc".

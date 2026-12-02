@@ -87,9 +87,16 @@ def test_a_substituting_bs_approval_id_is_404_and_changes_nothing(rig: Rig) -> N
     assert with_bobs.content == with_random.content
     assert_unchanged(rig, BOB, before)
     assert app_support.account("google_calendar", "alice-google_calendar").events == {}
-    # B's approval was not used up: B still confirms it. So does A with hers.
+    # B's approval was not used up: B still confirms it. A's was not either:
+    # it is accepted, and only the plan check fails, because B's booking
+    # claimed the cards both had planned (a recent plan is a claim).
     assert confirm(rig, BOB, bobs, bobs["approval_id"]).status_code == 200
-    assert confirm(rig, ALICE, alices, alices["approval_id"]).status_code == 200
+    alices_confirm = confirm(rig, ALICE, alices, alices["approval_id"])
+    assert alices_confirm.status_code == 412
+    assert (
+        alices_confirm.json()["error"]["message"]
+        == "The plan changed since you reviewed it"
+    )
 
 
 # A Trello list ID

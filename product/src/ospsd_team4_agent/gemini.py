@@ -6,6 +6,8 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
+DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com"
+
 ISSUE_STATUS_TOOL = {
     "name": "get_issue_status",
     "description": (
@@ -34,16 +36,58 @@ ISSUE_STATUS_TOOL = {
     },
 }
 
+
+def agent_timezone() -> str:
+    """The IANA zone the agent uses for dates and clock times."""
+    return os.getenv("DEFAULT_TIMEZONE") or "America/New_York"
+
+
+_CLOCK_RANGE = {
+    "type": "object",
+    "properties": {
+        "start": {"type": "string", "description": "24-hour HH:MM, e.g. 12:00."},
+        "end": {"type": "string", "description": "24-hour HH:MM, after start."},
+    },
+    "required": ["start", "end"],
+}
+
 FOCUS_DAY_TOOL = {
     "name": "propose_focus_day",
     "description": (
         "Preview a focus schedule when the user asks to plan their day. "
-        "Plan only for the signed-in user. Ask for the date if unknown. This only previews the plan."
+        "Plan only for the signed-in user. Ask for the date if unknown. This only previews the plan. "
+        "If the user mentions meetings or busy times, pass them in busy; "
+        "never schedule over them. Pass working_window or default_minutes "
+        "only when the user states working hours or a block length. "
+        "Issues a teammate planned recently are left out and listed in "
+        "skipped_issues with the owner and day; tell the user which issues "
+        "were skipped and whose they are."
     ),
     "parameters": {
         "type": "object",
         "properties": {
             "day": {"type": "string", "description": "The date in YYYY-MM-DD format."},
+            "busy": {
+                "type": "array",
+                "description": (
+                    "Times on that day the user is unavailable, in the user's "
+                    "local time, as 24-hour HH:MM. For example, 'busy between "
+                    "noon and 2' is start 12:00, end 14:00. One entry per span; "
+                    "a span cannot cross midnight."
+                ),
+                "items": _CLOCK_RANGE,
+            },
+            "working_window": {
+                **_CLOCK_RANGE,
+                "description": (
+                    "Hours the user is willing to work, as 24-hour HH:MM. "
+                    "Omit to use the default working hours."
+                ),
+            },
+            "default_minutes": {
+                "type": "integer",
+                "description": "Block length in minutes. Omit for the default.",
+            },
         },
         "required": ["day"],
     },
@@ -99,7 +143,7 @@ async def ask_gemini(
     contents: list[dict[str, object]],
 ) -> dict[str, object]:
     """Send one conversation turn to Gemini and return its response."""
-    timezone = os.getenv("DEFAULT_TIMEZONE") or "America/New_York"
+    timezone = agent_timezone()
     today = datetime.now(ZoneInfo(timezone)).date().isoformat()
     instruction = (
         f"Today is {today} in {timezone}. Use this date to interpret "
@@ -127,8 +171,9 @@ async def ask_gemini(
         "matches several issues, or a percentage is unclear. "
         "Every write needs human review through the approval controls."
     )
+    base_url = os.getenv("GEMINI_BASE_URL") or DEFAULT_GEMINI_BASE_URL
     response = await client.post(
-        f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+        f"{base_url.rstrip('/')}/v1beta/models/{model}:generateContent",
         headers={"x-goog-api-key": api_key},
         json={
             "systemInstruction": {"parts": [{"text": instruction}]},
