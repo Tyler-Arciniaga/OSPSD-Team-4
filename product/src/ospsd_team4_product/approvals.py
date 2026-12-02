@@ -34,6 +34,7 @@ from typing import Any
 
 from issue_tracker_contract.errors import ErrorCode
 
+from ospsd_team4_product.adapters.calendar import event_title
 from ospsd_team4_product.connections.connector import Provider
 from ospsd_team4_product.errors import Step, StepError
 from ospsd_team4_product.models import (
@@ -88,6 +89,9 @@ def _focus_day_hash(
         request.model_dump(mode="json", exclude=_FOCUS_DAY_EXCLUDED),
         {
             "plan": plan.model_dump(mode="json"),
+            "calendar_titles": {
+                block.issue_id: event_title(block.title) for block in plan.blocks
+            },
             "doc_preview": doc_preview,
         },
     )

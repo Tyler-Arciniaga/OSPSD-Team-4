@@ -61,7 +61,7 @@ from math import ceil
 
 from issue_tracker_contract.errors import ErrorCode, ErrorDetail
 
-from ospsd_team4_product.adapters.calendar import CalendarAdapter
+from ospsd_team4_product.adapters.calendar import CalendarAdapter, event_title
 from ospsd_team4_product.adapters.storage import StorageAdapter
 from ospsd_team4_product.adapters.tracker import TrackerAdapter
 from ospsd_team4_product.config import ProductConfig
@@ -163,6 +163,10 @@ class _Progress:
                 steps=[StepModel(name=s, status=v) for s, v in self.statuses.items()],
                 plan=PlanModel.of(self.plan),
                 doc_preview=doc_preview,
+                calendar_titles={
+                    block.issue_id: event_title(block.title)
+                    for block in self.plan.blocks
+                },
                 approval_id=approval_id,
                 issues_truncated=self.issues_truncated,
             ),

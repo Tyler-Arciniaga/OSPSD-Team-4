@@ -309,6 +309,7 @@ def test_a_request_without_confirm_is_a_proposal(service: Service) -> None:
         "steps",
         "plan",
         "doc_preview",
+        "calendar_titles",
         "approval_id",
         "issues_truncated",
     }
@@ -1435,7 +1436,10 @@ def test_link_free_preview_matches_calendar_and_storage(
 
     assert response.status_code == 200
     event_id = response.json()["created"]["demo-1"]
-    assert service.calendar.events[event_id].title == "Focus: Review design"
+    assert (
+        service.calendar.events[event_id].title == proposal["calendar_titles"]["demo-1"]
+    )
+    assert proposal["calendar_titles"]["demo-1"] == "Focus: Review design"
     assert service.storage.files[DOC_PATH] == proposal["doc_preview"].encode("utf-8")
     assert service.tracker.issues[0].title == original
 
@@ -1474,4 +1478,16 @@ def test_changed_document_invalidates_approval(
     response = service.confirm(REQUEST, proposal["plan"])
 
     assert response.status_code == 412
+    assert_nothing_written(service)
+
+
+def test_changed_calendar_title_invalidates_approval(
+    service: Service, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ospsd_team4_product import approvals
+
+    proposal = service.propose(REQUEST).json()
+    monkeypatch.setattr(approvals, "event_title", lambda title: f"Changed: {title}")
+
+    assert service.confirm(REQUEST, proposal["plan"]).status_code == 412
     assert_nothing_written(service)

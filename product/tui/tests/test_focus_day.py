@@ -228,7 +228,7 @@ async def test_busy_row_problems_are_shown_on_the_row(
 async def test_a_proposal_is_shown_and_nothing_is_booked(
     make_app: MakeApp, api: FakeApi, state_dir: Path
 ) -> None:
-    api.reply(200, PROPOSAL)
+    api.reply(200, PROPOSAL | {"calendar_titles": {"demo-1": "Focus: fix auth bug"}})
     app = make_app()
     async with app.run_test(size=SIZE) as pilot:
         fill(app)
@@ -247,7 +247,9 @@ async def test_a_proposal_is_shown_and_nothing_is_booked(
         assert "09:00 ▚▚ 09:00–10:30 fix auth bug  proposed" in shown
         assert "12:00 ▒▒ 12:00–13:00  busy" in shown
         assert "13:00 ▚▚ 13:00–14:30 fix flaky idempotency test  proposed" in shown
-        assert text(app, "#messages") == f"{PROPOSED}\n{BOOK_HINT}"
+        assert text(app, "#messages") == (
+            f"{PROPOSED}\nCalendar event titles\nFocus: fix auth bug\n{BOOK_HINT}"
+        )
         assert text(app, "#doc") == ""
         preview = app.screen.query_one("#doc-preview", Static).render()
         assert isinstance(preview, Content)

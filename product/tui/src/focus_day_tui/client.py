@@ -87,6 +87,7 @@ class AgentProposal:
     day: str
     plan: Plan
     doc_preview: str
+    calendar_titles: dict[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -141,6 +142,7 @@ class FocusDayResult:
     # The connections the run used, sent back in `replay` (#116).
     connection_ids: dict[str, str] | None = None
     doc_preview: str | None = None
+    calendar_titles: dict[str, str] | None = None
 
     @property
     def proposes(self) -> bool:
@@ -195,6 +197,12 @@ def _str(value: object) -> str:
     if not isinstance(value, str):
         raise _Unexpected
     return value
+
+
+def _calendar_titles(value: object) -> dict[str, str] | None:
+    if value is None:
+        return None
+    return {key: _str(title) for key, title in _dict(value).items()}
 
 
 def _bool(value: object) -> bool:
@@ -359,6 +367,9 @@ def parse_focus_day(
             approval_id=approval_id,
             connection_ids=connection_ids,
             doc_preview=doc_preview,
+            calendar_titles=_calendar_titles(data.get("calendar_titles"))
+            if proposed
+            else None,
         )
     except _Unexpected:
         return RequestFailure("unexpected", http_status, trace_id=trace_id)
@@ -987,6 +998,7 @@ class ApiClient:
                     day=_str(proposal.get("day")),
                     plan=parse_plan(proposal.get("plan")),
                     doc_preview=_str(proposal.get("doc_preview")),
+                    calendar_titles=_calendar_titles(proposal.get("calendar_titles")),
                 ),
             )
         except _Unexpected, ValueError:

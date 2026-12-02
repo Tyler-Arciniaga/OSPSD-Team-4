@@ -77,6 +77,7 @@ async def test_agent_screen_shows_exact_focus_day_preview(
             "proposal": {
                 "day": "2026-12-01",
                 "doc_preview": DOC_PREVIEW,
+                "calendar_titles": {"demo-1": "Focus: Draft the design doc"},
                 "plan": {
                     "blocks": [
                         {
@@ -112,6 +113,7 @@ async def test_agent_screen_shows_exact_focus_day_preview(
         assert "Here is your proposed focus day." in visible_text
         assert "demo-1" in visible_text
         assert "Draft the design doc" in visible_text
+        assert "Focus: Draft the design doc" in visible_text
         assert "09:00" in visible_text
         assert "10:30" in visible_text
         preview = app.screen.query_one("#agent-doc-preview", Static).render()
