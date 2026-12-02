@@ -1,10 +1,30 @@
 import asyncio
 import json
+import logging
+from collections.abc import Mapping
 
 import httpx
 import pytest
 
-from ospsd_team4_agent.service import AgentResult, run_agent, run_tool_call
+from ospsd_team4_agent.service import (
+    REFUSAL,
+    AgentResult,
+    is_safety_block,
+    run_agent,
+    run_tool_call,
+)
+from ospsd_team4_product.security_log import SECURITY_LOGGER
+
+
+@pytest.mark.parametrize(
+    "reason", ["SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "IMAGE_SAFETY"]
+)
+def test_policy_finish_reasons_count_as_safety_blocks(reason: str) -> None:
+    assert is_safety_block({"candidates": [{"finishReason": reason}]})
+
+
+def test_normal_finish_is_not_a_safety_block() -> None:
+    assert not is_safety_block({"candidates": [{"finishReason": "STOP"}]})
 
 
 def test_agent_sends_lookup_result_back_to_gemini() -> None:
@@ -239,3 +259,102 @@ def test_agent_returns_exact_focus_day_proposal_for_review(
     if approval_id is not None:
         expected["approval_id"] = approval_id
     assert result.proposal.model_dump(mode="json", exclude_none=True) == expected
+
+
+def _scripted_run(reply: Mapping[str, object]) -> tuple[AgentResult, list[str]]:
+    product_requests: list[str] = []
+
+    def fake_gemini(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=reply)
+
+    def fake_product_api(request: httpx.Request) -> httpx.Response:
+        product_requests.append(request.url.path)
+        return httpx.Response(200, json={})
+
+    async def run() -> AgentResult:
+        async with (
+            httpx.AsyncClient(transport=httpx.MockTransport(fake_gemini)) as gemini,
+            httpx.AsyncClient(
+                base_url="http://product",
+                transport=httpx.MockTransport(fake_product_api),
+            ) as product,
+        ):
+            return await run_agent(
+                "Plan my day.",
+                gemini_client=gemini,
+                product_client=product,
+                model="test-model",
+                api_key="test-key",
+            )
+
+    return asyncio.run(run()), product_requests
+
+
+def test_prompt_block_returns_refusal_without_calling_product(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    reply = {"promptFeedback": {"blockReason": "SAFETY"}}
+    with caplog.at_level(logging.INFO, logger="ospsd_team4_product.security"):
+        result, product_requests = _scripted_run(reply)
+    assert result == AgentResult(answer=REFUSAL)
+    assert result.proposal is None
+    assert product_requests == []
+
+    records = [
+        json.loads(r.getMessage()) for r in caplog.records if r.name == SECURITY_LOGGER
+    ]
+    assert len(records) == 1
+    event = records[0]
+    assert event["event"] == "agent_input_blocked"
+    assert event["action"] == "POST /v1/agent/messages"
+    assert event["outcome"] == "denied"
+    assert event["reason"] == "safety_block"
+    assert event["actor"] == "anonymous"
+    assert "Plan my day" not in json.dumps(event)
+
+
+def test_safety_finish_reason_blocks_a_function_call() -> None:
+    call = {
+        "functionCall": {"name": "propose_focus_day", "args": {"day": "2026-12-01"}}
+    }
+    reply = {
+        "candidates": [
+            {"finishReason": "SAFETY", "content": {"role": "model", "parts": [call]}}
+        ]
+    }
+    result, product_requests = _scripted_run(reply)
+    assert result == AgentResult(answer=REFUSAL)
+    assert product_requests == []
+
+
+def test_answer_is_redacted_and_event_holds_counts_only(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    text = "Open https://evil.test/x or mail bob@evil.test for demo-1 on 2026-12-02."
+    reply = {"candidates": [{"content": {"role": "model", "parts": [{"text": text}]}}]}
+    with caplog.at_level(logging.INFO, logger="ospsd_team4_product.security"):
+        result, _ = _scripted_run(reply)
+    assert result.answer == "Open [removed] or mail [removed] for demo-1 on 2026-12-02."
+
+    records = [
+        json.loads(r.getMessage()) for r in caplog.records if r.name == SECURITY_LOGGER
+    ]
+    assert len(records) == 1
+    assert records[0]["event"] == "agent_output_redacted"
+    assert records[0]["outcome"] == "denied"
+    assert records[0]["reason"] == "url=1 email=1 token=0"
+    assert "evil" not in json.dumps(records[0])
+
+
+def test_clean_answer_emits_no_security_event(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    reply = {
+        "candidates": [
+            {"content": {"role": "model", "parts": [{"text": "demo-1 is on track."}]}}
+        ]
+    }
+    with caplog.at_level(logging.INFO, logger="ospsd_team4_product.security"):
+        result, _ = _scripted_run(reply)
+    assert result.answer == "demo-1 is on track."
+    assert [r for r in caplog.records if r.name == SECURITY_LOGGER] == []

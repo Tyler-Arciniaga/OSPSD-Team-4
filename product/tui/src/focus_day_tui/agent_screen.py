@@ -19,6 +19,9 @@ from focus_day_tui.tabs import tab_line
 if TYPE_CHECKING:
     from focus_day_tui.app import FocusDayApp
 
+# Printed by the TUI, never by the model, for every proposal (#148).
+PREVIEW_LABEL = "Preview: nothing has been booked or changed yet."
+
 
 class AgentScreen(Screen[None]):
     TAB = "agent"
@@ -86,7 +89,7 @@ class AgentScreen(Screen[None]):
             answer.update(result.answer)
             return
 
-        lines = [result.answer, ""]
+        lines = [result.answer, "", PREVIEW_LABEL, ""]
         if isinstance(proposal, ProgressReview):
             lines.append(f"Progress changes for {proposal.day}")
             lines.extend(proposal.descriptions)

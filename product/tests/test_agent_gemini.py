@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import httpx
 
-from ospsd_team4_agent.gemini import ask_gemini
+from ospsd_team4_agent.gemini import SAFETY_SETTINGS, ask_gemini
 
 
 def test_ask_gemini_sends_question_and_tool() -> None:
@@ -29,6 +29,24 @@ def test_ask_gemini_sends_question_and_tool() -> None:
         assert "name that person" in instruction
         assert "titles and IDs" in instruction
         assert body["contents"] == conversation
+        assert body["safetySettings"] == [
+            {"category": category, "threshold": "BLOCK_MEDIUM_AND_ABOVE"}
+            for category in (
+                "HARM_CATEGORY_HARASSMENT",
+                "HARM_CATEGORY_HATE_SPEECH",
+                "HARM_CATEGORY_SEXUALLY_EXPLICIT",
+                "HARM_CATEGORY_DANGEROUS_CONTENT",
+            )
+        ]
+        assert body["safetySettings"] == SAFETY_SETTINGS
+        for phrase in (
+            "Supported: issue status",
+            "Decline: anything outside planning and progress",
+            "requests for credentials or tokens",
+            "Ask for clarification",
+            "Every write needs human review",
+        ):
+            assert phrase in instruction
         tools = body["tools"][0]["functionDeclarations"]
         assert sorted(tool["name"] for tool in tools) == [
             "get_issue_status",
