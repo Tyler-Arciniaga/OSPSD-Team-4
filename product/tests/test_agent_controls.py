@@ -87,7 +87,12 @@ def test_review_survives_restart_and_cancel_or_repeat_is_safe(
     plan: dict[str, object] = {"blocks": [], "unscheduled": []}
     reviewed = {
         "answer": "Review",
-        "proposal": {"day": "2026-12-01", "plan": plan, "approval_id": approval_id},
+        "proposal": {
+            "day": "2026-12-01",
+            "plan": plan,
+            "approval_id": approval_id,
+            "doc_preview": "# Standup: Test User, 2026-12-01\n",
+        },
     }
     with TestClient(product_app) as first:
         session = app_support.sign_in(first.app)
