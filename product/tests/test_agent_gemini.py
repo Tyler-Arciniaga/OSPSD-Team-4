@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 from unittest.mock import patch
 
 import httpx
+import pytest
 
 from ospsd_team4_agent.gemini import SAFETY_SETTINGS, ask_gemini
 
@@ -70,3 +71,32 @@ def test_ask_gemini_sends_question_and_tool() -> None:
     ):
         clock.now.side_effect = instant.astimezone
         assert asyncio.run(send_question()) == reply
+
+
+@pytest.mark.parametrize(
+    "base_url,expected_host",
+    [
+        (None, "generativelanguage.googleapis.com"),
+        ("http://fake-gemini:8000/", "fake-gemini"),
+    ],
+)
+def test_base_url_defaults_to_the_real_endpoint(
+    monkeypatch: pytest.MonkeyPatch, base_url: str | None, expected_host: str
+) -> None:
+    if base_url is None:
+        monkeypatch.delenv("GEMINI_BASE_URL", raising=False)
+    else:
+        monkeypatch.setenv("GEMINI_BASE_URL", base_url)
+    hosts: list[str] = []
+
+    def record(request: httpx.Request) -> httpx.Response:
+        hosts.append(request.url.host)
+        assert request.url.path == "/v1beta/models/test-model:generateContent"
+        return httpx.Response(200, json={"candidates": []})
+
+    async def run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(record)) as client:
+            await ask_gemini(client, model="test-model", api_key="k", contents=[])
+
+    asyncio.run(run())
+    assert hosts == [expected_host]

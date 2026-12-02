@@ -6,6 +6,8 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
+DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com"
+
 ISSUE_STATUS_TOOL = {
     "name": "get_issue_status",
     "description": (
@@ -127,8 +129,9 @@ async def ask_gemini(
         "matches several issues, or a percentage is unclear. "
         "Every write needs human review through the approval controls."
     )
+    base_url = os.getenv("GEMINI_BASE_URL") or DEFAULT_GEMINI_BASE_URL
     response = await client.post(
-        f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+        f"{base_url.rstrip('/')}/v1beta/models/{model}:generateContent",
         headers={"x-goog-api-key": api_key},
         json={
             "systemInstruction": {"parts": [{"text": instruction}]},

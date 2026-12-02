@@ -282,7 +282,7 @@ From `product/`, export `GEMINI_API_KEY` in your shell, then start the agent:
 docker compose --profile agent up --build -d agent
 ```
 
-Open http://localhost:8003/docs and send `{"question": "What is the status of issue demo-1?"}` to `POST /v1/agent/messages`. The answer depends on the approved plans in your local database. To use a different Gemini model, set `GEMINI_MODEL` before starting the container.
+Open http://localhost:8003/docs and send `{"question": "What is the status of issue demo-1?"}` to `POST /v1/agent/messages`. The answer depends on the approved plans in your local database. To use a different Gemini model, set `GEMINI_MODEL` before starting the container. `AGENT_MAX_CONCURRENT_RUNS` (default 3) limits how many runs one agent instance handles at once; the next request gets 429 `agent_busy`.
 
 ### Real providers
 

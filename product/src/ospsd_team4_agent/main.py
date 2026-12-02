@@ -1,7 +1,10 @@
 """HTTP entry point for the agent service."""
 
+import asyncio
 import logging
 import os
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from uuid import UUID
 
 import httpx
@@ -23,6 +26,46 @@ from ospsd_team4_product.models import PlanModel, ProgressAction
 logger = logging.getLogger(__name__)
 
 app = FastAPI(title="OSPSD Team 4 Agent")
+
+DEFAULT_MAX_CONCURRENT_RUNS = 3
+# One task takes about 2 s at the 95th percentile (docs/LAUNCH.md, 10.2), so a
+# slot is usually free again within a few seconds.
+BUSY_RETRY_SECONDS = 5
+
+
+def max_concurrent_runs() -> int:
+    """AGENT_MAX_CONCURRENT_RUNS, at least 1 (default 3, per instance)."""
+    value = int(os.getenv("AGENT_MAX_CONCURRENT_RUNS", DEFAULT_MAX_CONCURRENT_RUNS))
+    if value < 1:
+        raise ValueError("AGENT_MAX_CONCURRENT_RUNS must be at least 1.")
+    return value
+
+
+run_slots = asyncio.Semaphore(max_concurrent_runs())
+
+
+class AgentBusy(Exception):
+    """Every run slot is taken."""
+
+
+@asynccontextmanager
+async def run_slot() -> AsyncIterator[None]:
+    """Hold one run slot, or raise `AgentBusy` at once when none is free."""
+    if run_slots.locked():
+        logger.info("agent_busy max=%d", max_concurrent_runs())
+        raise AgentBusy
+    async with run_slots:
+        yield
+
+
+@app.exception_handler(AgentBusy)
+async def agent_busy(request: Request, exc: AgentBusy) -> JSONResponse:
+    message = f"The planner is busy; nothing was changed. Try again in {BUSY_RETRY_SECONDS} s."
+    return JSONResponse(
+        {"error": {"code": "agent_busy", "message": message}, "detail": message},
+        status_code=429,
+        headers={"Retry-After": str(BUSY_RETRY_SECONDS)},
+    )
 
 
 @app.get("/healthz")
@@ -80,7 +123,11 @@ async def send_message(body: AgentRequest, request: Request) -> AgentResult:
     model = os.getenv("GEMINI_MODEL")
     if not api_key or not model:
         raise HTTPException(503, "Agent configuration is incomplete.")
-    async with product_client(request) as product, httpx.AsyncClient() as gemini:
+    async with (
+        product_client(request) as product,
+        run_slot(),
+        httpx.AsyncClient() as gemini,
+    ):
         state = await conversation.load(product)
         if state.document.phase == "executing":
             raise HTTPException(

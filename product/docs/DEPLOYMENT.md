@@ -601,6 +601,14 @@ and receives the signed-in user's session token from the agent.
    booking smoke test, review and approve a test plan, then check the calendar
    and standup document. Use a test account with the required providers linked.
 
+The agent also reads `AGENT_MAX_CONCURRENT_RUNS` (default 3, at least 1), the
+number of agent runs one instance handles at the same time. When all slots are
+taken, a new `POST /v1/agent/messages` gets 429 `agent_busy` at once with
+`Retry-After`, and nothing is changed ([ERRORS.md](ERRORS.md#agent_busy)). The
+cap is per instance. It is enough because the agent runs on 1 instance
+([LAUNCH.md](LAUNCH.md#5-the-tightest-constraint-and-the-code-that-enforces-it)).
+The Terraform does not set it, so the default applies.
+
 If the agent deploy fails after the product deploy succeeds, the release fails
 with the product already updated. Retry the release after correcting the error
 or roll back both services to a successful agent-compatible digest. Digests
