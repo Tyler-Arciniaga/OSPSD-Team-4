@@ -1,6 +1,6 @@
 # Level 5 readiness record
 
-This is the readiness record for HW3 Level 5 (issue #163). It follows one launch target from its declared load to a launch decision. Section 10.4 is filled in. Sections 10.3 and 10.5 to 10.7 are filled in by later pull requests.
+This is the readiness record for HW3 Level 5 (issue #163). It follows one launch target from its declared load to a launch decision. Sections 10.1 to 10.4 are filled in. Sections 10.5 to 10.7 are filled in by later pull requests.
 
 ## Launch target
 
@@ -48,16 +48,16 @@ The test runs for 15 minutes at this load. It is followed by a burst stage with 
 
 ## 10.1 Launch criteria
 
-Each target is a number, a window and a method. Status is updated when 10.3 runs.
+Each target is a number, a window and a method. Status comes from the 10.3 run.
 
 | Metric | Target | Justification | How measured | Status |
 | --- | --- | --- | --- | --- |
-| API latency, ordinary requests (`/v1/me`, `/v1/connections`, `/v1/issue-status`, `/v1/agent-context`) | p95 at most 500 ms, p99 at most 1.5 s, over the 15-minute declared stage. Cold starts on Render's free plan are excluded and reported separately (#162). | User need. The TUI shows these in screens a person is waiting on, and 0.5 s feels immediate. A request makes 3 to 15 short Postgres statements ([trace](#1-the-request-path-per-journey)), so tens of milliseconds are expected. | Locust, per operation, against the local compose stack. | To measure in 10.3 |
-| Agent task completion time, excluding human approval | p95 at most 10 s, over the declared stage. Every run is bounded by `RUN_SECONDS = 50`. | Measured model-side p95 is 2.36 s for a whole task ([below](#2-measured-model-usage-per-task)). Add about 7 product requests at the 0.5 s API target (3.5 s at most if they were all sequential and all at p95) for 5.9 s, and leave about 40 % for Gemini variance. | Locust, time from `POST /v1/agent/messages` to its response. | To measure in 10.3 |
-| Unexpected error rate | Fewer than 1 % of requests at the declared load (13 of 1,310) are 5xx or time out, excluding 429s. | User need: a signed-in user should rarely see a failure that is not their own doing. At the declared load every per-user limit has more than 10 times headroom, so any failure is unexpected. | Locust failure count, with 429 responses recorded as their own result. | To measure in 10.3 |
-| 429 rejections | Reported separately. At the declared load, 0 `rate_limited`, which means no user is near their own limit. Under the burst, a 429 is acceptable if it has a clear message and a `Retry-After` header. | Capacity estimate: per-user demand is about 9 requests per minute against 120 ([below](#3-demand-at-the-declared-load-against-the-limits)). The burst exceeds what the free Gemini quota can serve, so refusing early is the intended behavior. | Locust counts `rate_limited` and, from 10.3, `agent_busy` as their own results, and checks the header and message. | To measure in 10.3. Known gap: today a Gemini 429 reaches the user without `Retry-After` or a clear message ([below](#5-the-tightest-constraint-and-the-code-that-enforces-it)). |
+| API latency, ordinary requests (`/v1/me`, `/v1/connections`, `/v1/issue-status`, `/v1/agent-context`) | p95 at most 500 ms, p99 at most 1.5 s, over the 15-minute declared stage. Cold starts on Render's free plan are excluded and reported separately (#162). | User need. The TUI shows these in screens a person is waiting on, and 0.5 s feels immediate. A request makes 3 to 15 short Postgres statements ([trace](#1-the-request-path-per-journey)), so tens of milliseconds are expected. | Locust, per operation, against the local compose stack. | **Met** in the local test: p95 70 ms and p99 125 ms over 898 requests ([10.3](#103-declared-load-tested)). Not yet measured against Render. |
+| Agent task completion time, excluding human approval | p95 at most 10 s, over the declared stage. Every run is bounded by `RUN_SECONDS = 50`. | Measured model-side p95 is 2.36 s for a whole task ([below](#2-measured-model-usage-per-task)). Add about 7 product requests at the 0.5 s API target (3.5 s at most if they were all sequential and all at p95) for 5.9 s, and leave about 40 % for Gemini variance. | Locust, time from `POST /v1/agent/messages` to its response. | **Met** with the fake Gemini: p95 2.24 s over 44 tasks. The real-Gemini pass is not run yet ([10.3](#real-gemini-pass)). |
+| Unexpected error rate | Fewer than 1 % of requests at the declared load (13 of 1,310) are 5xx or time out, excluding 429s. | User need: a signed-in user should rarely see a failure that is not their own doing. At the declared load every per-user limit has more than 10 times headroom, so any failure is unexpected. | Locust failure count, with 429 responses recorded as their own result. | **Met**: 0 failures in 1,222 requests at the declared load, and 0 in the whole run (2,140). |
+| 429 rejections | Reported separately. At the declared load, 0 `rate_limited`, which means no user is near their own limit. Under the burst, a 429 is acceptable if it has a clear message and a `Retry-After` header. | Capacity estimate: per-user demand is about 9 requests per minute against 120 ([below](#3-demand-at-the-declared-load-against-the-limits)). The burst exceeds what the free Gemini quota can serve, so refusing early is the intended behavior. | Locust counts `rate_limited` and, from 10.3, `agent_busy` as their own results, and checks the header and message. | **Met** for what was tested: 0 `rate_limited` and 0 `agent_busy` at the declared load. In the burst, 15 `agent_busy` rejections, each with `Retry-After` and the message. Known gap, not covered by the test: today a Gemini 429 reaches the user without `Retry-After` or a clear message ([below](#5-the-tightest-constraint-and-the-code-that-enforces-it)). |
 | Task correctness | 100 % of the 20 live agent evaluation cases pass on a run with no Gemini 429s (20 of 20), and 4 of 4 scripted scenarios pass. | Measured: all 4 scripted scenarios passed, and every one of the 20 live trial IDs has a passing run, with two separate 11 of 11 runs after the routing fix ([AGENT_LEVEL3.md](AGENT_LEVEL3.md#results)). Of the 32 tasks in which Gemini answered every call, 31 passed. The target is not lower than this. | `scripts/evaluate_agent.py` (`--live` for Gemini), as in [AGENT_LEVEL3.md](AGENT_LEVEL3.md#running-the-evaluation). | Met at Level 3. Re-run on the release candidate. |
-| Isolation and approval | 0 cross-user reads and 0 confirms without a valid approval, during and after the load. | The rubric's section 9 checks must hold under load, not only in a quiet test. | Locust assertions, plus `tests/security/` re-run against the same stack. | To measure in 10.3 |
+| Isolation and approval | 0 cross-user reads and 0 confirms without a valid approval, during and after the load. | The rubric's section 9 checks must hold under load, not only in a quiet test. | Locust assertions, plus `tests/security/` re-run against the same stack. | **Met**: 0 breaches in 497 checks, and the security suite passed during and after the burst. |
 
 Failed live tasks, checked against the data with the command in [section 2](#2-measured-model-usage-per-task): 13 of the 44 logged tasks failed. 12 of them contain a Gemini 429 and no passing task does, so those failures were the free-tier quota. The 13th is trial `progress-4`, where Gemini looked up the issue before proposing progress. It got all four answers (HTTP 200) and failed on the unneeded lookup. The routing instruction was changed, and the trial passed afterward.
 
@@ -192,9 +192,9 @@ Code that enforces limits today:
 - **Per Gemini call:** a [30 s timeout](../src/ospsd_team4_agent/gemini.py#L148) and [`maxOutputTokens` of 1,024](../src/ospsd_team4_agent/gemini.py#L137).
 - **Postgres:** [`POOL_MAX_SIZE = 5`](../src/ospsd_team4_product/store.py#L50) per instance.
 
-Nothing yet limits how many agent runs happen at once. Today, when Gemini answers 429, `ask_gemini` raises an HTTP error and the agent's [`upstream_failure` handler](../src/ospsd_team4_agent/main.py#L64-L74) passes any 4xx status through. The user gets HTTP 429 with the text "The upstream request did not complete successfully." and no `Retry-After`. That does not meet the 10.1 target for a clear 429, and it is a known gap. A Gemini 5xx becomes 502 and a timeout becomes 504.
+Before 10.3 nothing limited how many agent runs happen at once (the cap is below). When Gemini answers 429, `ask_gemini` raises an HTTP error and the agent's [`upstream_failure` handler](../src/ospsd_team4_agent/main.py#L64-L74) passes any 4xx status through. The user gets HTTP 429 with the text "The upstream request did not complete successfully." and no `Retry-After`. That does not meet the 10.1 target for a clear 429, and it is a known gap. A Gemini 5xx becomes 502 and a timeout becomes 504.
 
-**The agent concurrency cap is added in 10.3** as `AGENT_MAX_CONCURRENT_RUNS`. Proposed default: **3**. The reasoning:
+**The agent concurrency cap** is `AGENT_MAX_CONCURRENT_RUNS` ([`run_slot`](../src/ospsd_team4_agent/main.py)), added in 10.3, default **3**. The reasoning:
 
 - Declared load needs 0.1 runs in flight on average, and 0.6 if every run took 10 s.
 - In the worst case a run holds its slot for the whole `RUN_SECONDS = 50`. A cap of 3 still finishes 3 x 60 / 50 = **3.6 tasks per minute** then, which is above the declared 3.3. A cap of 2 would not (2.4).
@@ -214,7 +214,150 @@ Nothing yet limits how many agent runs happen at once. Today, when Gemini answer
 
 ## 10.3 Declared load tested
 
-To do (see #163).
+The declared load ran for 15 minutes against the local compose stack, followed by the burst and a short return to the declared load. Every number below comes from one run on 2026-12-02. The raw data is in [evidence/load-2026-12-02](evidence/load-2026-12-02/).
+
+### How to reproduce
+
+From `product/`. The stack uses the fake Gemini and connectors that accept the seeded users ([loadtest/](../loadtest/)).
+
+```sh
+docker compose --env-file loadtest/loadtest.env --profile agent --profile loadtest up -d --build
+docker compose exec db psql -U focus_day -c "CREATE DATABASE security_test"
+uv run python -m loadtest.seed --users 40          # writes loadtest/.tokens.json (gitignored)
+LOCUST_REQUEST_LOG=loadtest/.results/requests.csv \
+  uv run --group loadtest locust -f loadtest/locustfile.py --headless \
+  --csv loadtest/.results/full --only-summary      # 15 + 3 + 2 minutes
+uv run python -m loadtest.summarize loadtest/.results/requests.csv
+# while the burst runs (minutes 15 to 18), and again afterwards:
+TEST_STATE_DB_URL=postgresql://focus_day:focus_day@localhost:55432/security_test \
+  uv run --group loadtest pytest tests/security
+docker compose --env-file loadtest/loadtest.env --profile agent --profile loadtest down -v
+```
+
+Use `uv run --group loadtest` for every command in the run: a plain `uv run` removes Locust. If another compose project named `product` is running (for example from another checkout), set `COMPOSE_PROJECT_NAME` first. This run used `loadtest163` after a shared project name let another checkout's `docker compose up` replace the API containers in an earlier attempt; that attempt was discarded and is not reported here.
+
+The security suite creates and truncates its own tables, so it runs against a second database (`security_test`) on the same Postgres server. It starts its own application in the test process. It does not call the running API instances.
+
+### Environment
+
+| Item | Value |
+| --- | --- |
+| Commit | `717e9da` (branch `feat/163-load-test`). Later commits change documentation only. |
+| Host | MacBook with Apple M2, 8 cores, 8 GB memory, macOS 15.7.9 |
+| Docker | Docker Desktop, engine 28.0.4. The VM has 8 CPUs and 3.8 GiB. |
+| Stack | Postgres 17, two product API instances (ports 8001 and 8002), one agent instance (8003, `AGENT_MAX_CONCURRENT_RUNS` = 3), the fake Gemini. All on the same machine as Locust 2.48.0. |
+| Providers | In-memory fake Trello, Calendar and Dropbox, one account per user ([loadtest/connectors.py](../loadtest/connectors.py)). |
+| Gemini | The fake: 900 ms per call (plus or minus 20 %), 650 prompt and 40 output tokens per call, no faults ([loadtest/fake_gemini.py](../loadtest/fake_gemini.py)). Real Gemini is [below](#real-gemini-pass). |
+| Users | 40 seeded users. Declared stage: 10 users (8 journey, 1 browse-only, 1 retry). Burst: 30 users, 20 more arriving in the same second. |
+| Stages | Declared 15 minutes, burst 3 minutes, back to 10 users for 2 minutes. |
+
+What each user class does (all with their own token; API calls alternate between the two instances):
+
+- **Journey user:** browses every 10 s (`/v1/me`, `/v1/connections`, `/v1/issue-status`), asks the agent every 3 minutes (50 % lookup, 25 % focus-day preview, 25 % progress preview), proposes on one instance and confirms on the other every 5 minutes (a different day each time, with a 20 s review in between), and runs the Section 9 checks every minute.
+- **Browse-only user:** browses only.
+- **Retry user:** browses and asks the agent. On `agent_busy` it waits `Retry-After` and tries once more.
+- Users who arrive in the burst ask the agent at once.
+
+Differences from the plan in [Declared load](#declared-load): only the 8 journey users book focus days (24 propose and confirm pairs, not 30), their first booking is in the first minute, and 44 agent tasks ran in the declared stage (not 50) because the browse-only user asks nothing, so 9 users ask. A progress question uses a day the user has already booked, and a user who has booked nothing yet asks a lookup instead.
+
+### Results
+
+Latency is in milliseconds, from Locust's request log with exact nearest-rank percentiles ([summary.md](evidence/load-2026-12-02/summary.md) has every row). With 44 agent tasks, the p99 is the largest or second largest value. Read it as a maximum, not as a stable percentile.
+
+**Declared stage (15 minutes, 10 users)**
+
+| Operation | Count | Failures | p50 | p95 | p99 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `GET /v1/me` | 282 | 0 | 28 | 68 | 157 |
+| `GET /v1/connections` | 284 | 0 | 26 | 60 | 112 |
+| `GET /v1/issue-status` | 284 | 0 | 24 | 71 | 108 |
+| `POST /v1/focus-day` (propose) | 24 | 0 | 28 | 80 | 84 |
+| `POST /v1/focus-day` (confirm) | 24 | 0 | 20 | 29 | 162 |
+| **All API requests** | 898 | 0 | 26 | 70 | 125 |
+| `agent task` (lookup) | 24 | 0 | 2,056 | 2,284 | 2,423 |
+| `agent task` (focus-day preview) | 15 | 0 | 1,977 | 2,199 | 2,199 |
+| `agent task` (progress preview) | 5 | 0 | 1,976 | 2,067 | 2,067 |
+| **All agent tasks** | 44 | 0 | 2,004 | 2,238 | 2,423 |
+
+An agent task is about 2 s because the fake Gemini takes 0.9 s per call and a task makes 2 calls. The product API time inside a task is small next to that. The measured mean per product API request was 31 ms for the browse and focus-day operations, against the 200 ms assumed in [10.2](#3-demand-at-the-declared-load-against-the-limits). The agent log shows 126 model calls for 63 answered tasks, exactly 2 per task as assumed.
+
+**Burst stage (3 minutes, 30 users)**
+
+| Operation | Count | Failures | p50 | p95 | p99 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **All API requests** | 543 | 0 | 26 | 79 | 147 |
+| `GET /v1/me` | 153 | 0 | 30 | 117 | 190 |
+| **All agent tasks that were admitted** | 14 | 0 | 2,010 | 2,460 | 2,460 |
+| `429 agent_busy` (rejected at once) | 15 | 0 | 266 | 369 | 369 |
+
+After the burst (2 minutes, 10 users): 120 API requests, 0 failures, p95 75 ms and p99 139 ms. 5 agent tasks completed, 0 failures.
+
+**Failures and 429s, counted separately**
+
+| Result | Declared | Burst | After | Whole run |
+| --- | ---: | ---: | ---: | ---: |
+| Failures (5xx, timeouts, any other unexpected status) | 0 of 1,222 requests | 0 of 757 | 0 of 161 | 0 of 2,140 |
+| `rate_limited` (429) | 0 | 0 | 0 | 0 |
+| `agent_busy` (429) | 0 | 15 | 4 | 19 |
+
+The 4 `agent_busy` responses counted under "After" arrived within 0.3 s of the stage change. They came from burst users whose 3-minute timer fired as the burst ended. All 19 had `Retry-After: 5` and the exact message "The planner is busy; nothing was changed. Try again in 5 s.", and Locust failed the run on any 429 without both. The agent log agrees: 19 `agent_busy` lines and 19 responses with status 429 on `POST /v1/agent/messages`, and 63 `agent_stop` lines for the 63 answered tasks ([counts.txt](evidence/load-2026-12-02/counts.txt)).
+
+**Effect on task completion**
+
+| | Tasks attempted | Completed | Rejected `agent_busy` |
+| --- | ---: | ---: | ---: |
+| Declared | 44 | 44 (100 %) | 0 |
+| Burst | 27 | 14 (12 first try, 2 after a retry) | 15, of which 2 retried successfully |
+| After | 9 | 5 | 4 |
+| Whole run | 80 | 63 (79 %) | 19 |
+
+A rejected task changes nothing: the agent takes its slot before it reads or saves any state, and the unit test checks that the product API sees no request. In the burst the cap refused 15 task requests, each in under half a second (p99 369 ms). The two retries after `Retry-After` both succeeded. Journey users do not retry, so their rejected task was simply not asked again until their next one. The product API stayed fast during the burst (p95 79 ms against 70 ms before), because the agent shed the work before it reached the API.
+
+**Section 9 under load**
+
+| Check | Declared | Burst | After |
+| --- | ---: | ---: | ---: |
+| User A asks for user B's issue and gets the same 404 as for a missing issue, with no title in the body | 119 | 69 | 16 |
+| User A's `/v1/agent-context` holds none of the approval IDs other users have open | 119 | 69 | 16 |
+| Confirm with a random approval ID is refused (404) | 24 | 24 | 0 |
+| Confirm with another user's open approval ID is refused (404) | 18 | 23 | 0 |
+| Breaches | 0 | 0 | 0 |
+
+Every real confirm that followed a refused one succeeded, so a refused attempt did not use up the other user's approval. After the run, Postgres held 48 approved plans on 48 distinct user and day pairs, which equals the 48 confirms Locust saw succeed. `tests/security/` ran twice against the same Postgres server (own database): during the burst, 143 passed and 4 skipped, and after the run, 143 passed and 4 skipped. The skips are the cases that need the in-memory store to restart ([security-burst.txt](evidence/load-2026-12-02/security-burst.txt), [security-after.txt](evidence/load-2026-12-02/security-after.txt)).
+
+The API containers and the agent did not restart during the run.
+
+### Real Gemini pass
+
+**Not run yet: needs a `GEMINI_API_KEY`.** No key was available in the environment of this run, so there is no real-Gemini number in this document, and the 10.1 task-time target is met only against the fake model. A task that uses the real model will take longer than the 2 s above.
+
+To run it, from `product/`, with the key in the shell:
+
+```sh
+GEMINI_BASE_URL=https://generativelanguage.googleapis.com GEMINI_API_KEY="$GEMINI_API_KEY" \
+  docker compose --env-file loadtest/loadtest.env --profile agent up -d --build
+uv run python -m loadtest.seed --users 5
+TOKEN=$(python3 -c "import json;print(json.load(open('loadtest/.tokens.json'))[0]['token'])")
+for q in "What is the status of lt01-1?" "Plan my focus day for 2027-03-01" \
+         "What is the status of lt01-2?" "Plan my focus day for 2027-03-02"; do
+  curl -s -X POST localhost:8003/v1/agent/messages -H "Authorization: Bearer $TOKEN" \
+    -H 'content-type: application/json' -d "{\"question\": \"$q\"}" | head -c 200; echo
+  sleep 10    # 15 requests per minute on the free tier, 2 to 4 calls per task
+done
+docker compose logs agent | grep -E "agent_model|agent_stop"
+```
+
+The shell value of `GEMINI_BASE_URL` overrides the fake endpoint in `loadtest.env`. The log lines give each call's latency and tokens and each task's total. Record them here, labelled as real, and compare with the 0.92 s call p50 and 650 and 40 tokens the fake uses. The loop leaves out a progress question, which needs a booked day.
+
+### Limitations
+
+- **Simulated providers.** Trello, Calendar and Dropbox are in-memory fakes. They add no network time and never fail. The product code, Postgres, sessions, rate limiting and approvals are the real ones.
+- **Simulated Gemini.** The fake answers in a fixed 0.9 s with fixed token counts and no faults, so task time is a floor. It does not exercise the free-tier quota of 15 requests per minute, which is the tightest constraint in [10.2](#5-the-tightest-constraint-and-the-code-that-enforces-it). The known gap for a Gemini 429 (no `Retry-After`, no clear message) was not tested and is not fixed here.
+- **Local hardware.** One 8 GB laptop runs Postgres, both API instances, the agent, the fake Gemini and Locust. Locust competes for the same CPUs. Render's free instances are slower, have a cold start, and sit on a network, so these latencies are a lower bound for the deployed service.
+- **Two API instances on one machine.** This shows that Postgres sharing works and gives a rough latency, but not the behavior of separate hosts.
+- **Sample size.** The declared stage has 44 agent tasks and 48 booking requests. The burst has 27 task attempts. Percentiles for them, and every p99, are rough.
+- **Light users.** The load is the declared 10 users. It does not test more than 3 concurrent agent runs, longer runs, or users who retry in a loop.
+- **The Section 9 checks are black-box probes.** They cover reading another user's issue, another user's open approval, and an unknown approval. The full security suite is the broader check, and it runs in its own process.
 
 ## 10.4 Dependency failures and recovery
 
