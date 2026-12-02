@@ -23,6 +23,8 @@ The Progress screen comes with its endpoint (#86).
 
 ## Getting started
 
+To use the deployed product instead of a local API, follow [GETTING_STARTED.md](../docs/GETTING_STARTED.md).
+
 You need [uv](https://docs.astral.sh/uv/) 0.12.17 or newer. uv downloads
 Python 3.14 if you do not have it.
 
