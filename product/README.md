@@ -67,6 +67,7 @@ a log line naming the variable, never its value (see
 | `CLERK_CLIENT_ID` | yes | The Clerk OAuth application's client ID (the ID token's `aud`) |
 | `CLERK_CLIENT_SECRET` | yes | The Clerk OAuth application's client secret. A secret: never logged or printed |
 | `CLERK_SECRET_KEY` | yes | The same Clerk instance's Backend API secret key (`sk_...`), used only to delete the Clerk user when an account is deleted (`DELETE /v1/me`). A secret: never logged or printed |
+| `GOOGLE_SITE_VERIFICATION` | no | The token of Google Search Console's HTML meta tag method (1 to 128 letters, digits, `-` or `_`). When set, `GET /` renders `<meta name="google-site-verification" content="...">`; startup refuses any other value. Not a secret: the home page publishes it. Terraform sets it from the `google_site_verification` variable, empty by default ([DEPLOYMENT.md, Google Calendar OAuth client](docs/DEPLOYMENT.md#2-google-calendar-oauth-client)) |
 | `ENVIRONMENT` | no, default `production` | `production` or `development`. Only `development` serves `/docs`, `/redoc` and `/openapi.json` |
 | `RATE_LIMIT_AUTH_PER_MINUTE` | no, default `20` | Per client IP: `/auth/start`, `/auth/callback`, `/auth/token`, `/auth/refresh` with an unknown token |
 | `RATE_LIMIT_REFRESH_PER_MINUTE` | no, default `10` | Per session: `/auth/refresh` |

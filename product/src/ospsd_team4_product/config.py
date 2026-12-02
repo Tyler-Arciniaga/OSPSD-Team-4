@@ -44,6 +44,7 @@ DEFAULT_MINUTES = "DEFAULT_MINUTES"
 DEFAULT_TIMEZONE = "DEFAULT_TIMEZONE"
 STATE_DB_URL = "STATE_DB_URL"
 ENVIRONMENT = "ENVIRONMENT"
+GOOGLE_SITE_VERIFICATION = "GOOGLE_SITE_VERIFICATION"
 
 # ENVIRONMENT values. Production (the default) serves no interactive API
 # docs (`/docs`, `/redoc`, `/openapi.json`).
@@ -68,6 +69,7 @@ _IDENTIFIER = r"[A-Za-z_][A-Za-z0-9_]*"
 _IMPORT_PATH = re.compile(
     rf"{_IDENTIFIER}(\.{_IDENTIFIER})*:{_IDENTIFIER}(\.{_IDENTIFIER})*"
 )
+_SITE_VERIFICATION = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _WINDOW = re.compile(r"(?P<start>[0-9]{2}:[0-9]{2})-(?P<end>[0-9]{2}:[0-9]{2})")
 
 
@@ -220,6 +222,22 @@ def load_environment(environ: Mapping[str, str] = os.environ) -> str:
     value = environ.get(ENVIRONMENT, "").strip() or PRODUCTION
     if value not in ENVIRONMENTS:
         raise ConfigError(f"{ENVIRONMENT} must be {PRODUCTION} or {DEVELOPMENT}")
+    return value
+
+
+def load_site_verification(environ: Mapping[str, str] = os.environ) -> str | None:
+    """GOOGLE_SITE_VERIFICATION (the token of Google Search Console's HTML
+    meta tag method), or None when unset or empty. Not a secret: the home
+    page publishes it. Raises ConfigError if it is not 1 to 128 letters,
+    digits, `-` or `_`."""
+    value = environ.get(GOOGLE_SITE_VERIFICATION, "").strip()
+    if not value:
+        return None
+    if not _SITE_VERIFICATION.fullmatch(value):
+        raise ConfigError(
+            f"{GOOGLE_SITE_VERIFICATION} must be 1 to 128 letters, digits,"
+            " hyphens or underscores"
+        )
     return value
 
 

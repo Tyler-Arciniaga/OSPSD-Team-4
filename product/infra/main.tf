@@ -71,6 +71,10 @@ locals {
     GOOGLE_CALENDAR_CONNECTOR = { value = "ospsd_team4_product.connectors.google_calendar:from_env" }
     DEFAULT_TIMEZONE          = { value = var.default_timezone }
     PUBLIC_BASE_URL           = { value = local.production_url }
+    },
+    # Only when set: the home page's Search Console meta tag (not a secret).
+    var.google_site_verification == "" ? {} : {
+      GOOGLE_SITE_VERIFICATION = { value = var.google_site_verification }
   })
 
   # The disposable service uses only the fake connectors. It needs no

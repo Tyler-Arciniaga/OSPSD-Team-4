@@ -111,6 +111,28 @@ consent.
 - [ ] Set `GOOGLE_CALENDAR_CLIENT_ID` and `GOOGLE_CALENDAR_CLIENT_SECRET` in
       the product Render environment group (the secrets env group), by hand.
       Never commit them.
+- [ ] **Verify the domain.** The service serves a public home page (`GET /`)
+      and privacy policy (`GET /privacy`), which Google's branding review
+      requires on a verified domain. `onrender.com` is on the public suffix
+      list, so verify the service's own host as a **URL-prefix** property:
+      1. In [Google Search Console](https://search.google.com/search-console),
+         add property, **URL prefix**, `https://ospsd-team4-product.onrender.com/`.
+      2. Choose the **HTML tag** method and copy the `content` value of the
+         `<meta name="google-site-verification" content="...">` tag (only
+         the value, not the tag).
+      3. Set it as `google_site_verification` in HCP Terraform (a plain,
+         non-secret variable; empty by default) and apply, so Render's
+         `GOOGLE_SITE_VERIFICATION` is set. Or set `GOOGLE_SITE_VERIFICATION`
+         by hand in the Render dashboard; the next Terraform apply would
+         remove it. The value may contain only letters, digits, `-` and `_`
+         (up to 128), or the service refuses to start.
+      4. Wait for the service to restart, open `https://ospsd-team4-product.onrender.com/`
+         and check the tag is in the page source, then click **Verify**.
+- [ ] In Google Auth Platform, **Branding**, set:
+      - App home page: `https://ospsd-team4-product.onrender.com/`
+      - Application privacy policy link: `https://ospsd-team4-product.onrender.com/privacy`
+      - Authorized domain: `ospsd-team4-product.onrender.com`
+      - App logo: none.
 - [ ] **Publish the consent screen: set its publishing status to "In
       production" before launch.** While it is in **Testing**, Google expires
       every refresh token after 7 days, so each user would have to
