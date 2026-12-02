@@ -70,8 +70,13 @@ TOKEN_URL = "https://api.dropboxapi.com/oauth2/token"
 REVOKE_URL = "https://www.dropbox.com/account/connected_apps"
 CALLBACK_PATH = "/v1/connections/dropbox/callback"
 
-# The two permissions the app asks for, in the order they are requested.
+# The two files permissions a grant must carry to be usable.
 SCOPES = ("files.content.read", "files.content.write")
+# Read once, at connect, to label the connection with the account's email
+# (`users/get_current_account`). A `scope` parameter limits the token to the
+# scopes it lists, so this one must be requested too.
+ACCOUNT_INFO_SCOPE = "account_info.read"
+REQUESTED_SCOPES = (ACCOUNT_INFO_SCOPE, *SCOPES)
 
 # Each Dropbox API call made for a request gives up after this long, and
 # retries a rate limit at most MAX_RATE_LIMIT_RETRIES times (the SDK's default
@@ -216,7 +221,7 @@ class DropboxConnector:
                 "state": state,
                 "code_challenge": code_challenge,
                 "code_challenge_method": "S256",
-                "scope": " ".join(SCOPES),
+                "scope": " ".join(REQUESTED_SCOPES),
             }
         )
         return f"{AUTHORIZE_URL}?{query}"

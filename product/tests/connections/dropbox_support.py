@@ -312,6 +312,16 @@ class StubDropbox:
 
     def users_get_current_account(self) -> SimpleNamespace:
         account = self._enter("users_get_current_account")
+        # Like Dropbox: this route needs `account_info.read`, which a token
+        # only carries when the authorize URL's `scope` asked for it.
+        grant = next(g for g in self._world.grants if self._token in g.access)
+        if "account_info.read" not in grant.scopes:
+            raise AuthError(
+                "req",
+                auth.AuthError.missing_scope(
+                    auth.TokenScopeError(required_scope="account_info.read")
+                ),
+            )
         return SimpleNamespace(account_id=account.account_id, email=account.email)
 
     def auth_token_revoke(self) -> None:
