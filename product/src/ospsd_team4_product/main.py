@@ -58,6 +58,7 @@ from issue_tracker_contract.errors import (
 from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from ospsd_team4_product.doc import render_doc
 from ospsd_team4_product import access_log, pages
 from ospsd_team4_product.adapters.calendar import CalendarAdapter
 from ospsd_team4_product.adapters.storage import StorageAdapter
@@ -523,18 +524,32 @@ def save_agent_context(
     return Response(status_code=204)
 
 
-def _check_focus_day_approval(approvals: Approvals, body: FocusDayRequest) -> None:
-    """Before any provider is called: a replay must have been made with the
-    user's current connections, and a confirm must hold a valid approval
-    (which it uses up). Raises StepError."""
+def _check_focus_day_approval(
+    approvals: Approvals,
+    body: FocusDayRequest,
+    *,
+    display_name: str,
+    default_timezone: str,
+) -> None:
+    """Verify the approved plan and document before any provider call."""
     try:
         check_approval_fields(body)
     except PlanInputError as exc:
         raise invalid_request(exc) from None
+
     if body.replay is not None:
         approvals.check_replay(body.replay.connection_ids)
     elif body.confirm:
-        approvals.take_focus_day(body)
+        assert body.approved_plan is not None
+
+        doc_preview = render_doc(
+            body.approved_plan.to_plan(),
+            day=body.parsed_day(),
+            display_name=display_name,
+            timezone=body.timezone or default_timezone,
+        ).decode("utf-8")
+
+        approvals.take_focus_day(body, doc_preview)
 
 
 def _with_connection_ids(outcome: Outcome, connection_ids: dict[str, str]) -> Outcome:
@@ -565,7 +580,12 @@ def focus_day(
             if body.confirm:  # a proposal writes nothing, so it takes no lock
                 _hold_user_write_lock(stack, state.store, user.id)
             approvals = _approvals(request, user, FOCUS_DAY_NEEDS)
-            _check_focus_day_approval(approvals, body)
+            _check_focus_day_approval(
+                approvals,
+                body,
+                display_name=user.display_name,
+                default_timezone=state.config.default_timezone,
+            )
             providers = _providers(request, user.id, FOCUS_DAY_NEEDS, "validate")
         except StepError as exc:
             outcome = failed_before_start(exc)
@@ -578,7 +598,9 @@ def focus_day(
                 config=state.config,
                 user_id=user.id,
                 display_name=user.display_name,
-                record_approval=lambda plan: approvals.record_focus_day(body, plan),
+                record_approval=lambda plan, doc_preview: approvals.record_focus_day(
+                    body, plan, doc_preview
+                ),
             )
             outcome = _with_connection_ids(
                 operation.run(body), approvals.connection_ids

@@ -342,7 +342,7 @@ class FocusDay:
         config: ProductConfig,
         user_id: uuid.UUID,
         display_name: str,
-        record_approval: Callable[[PlanModel], str],
+        record_approval: Callable[[PlanModel, str], str],
     ) -> None:
         """`user_id` and `display_name`: the signed-in user running it. Every
         store key, provider and the doc's heading come from them, never from
@@ -377,7 +377,10 @@ class FocusDay:
                         timezone=inputs.timezone,
                     ).decode("utf-8")
 
-                    approval_id = self._record_approval(PlanModel.of(progress.plan))
+                    approval_id = self._record_approval(
+                        PlanModel.of(progress.plan),
+                        doc_preview,
+                    )
                     progress.done("plan")
                     return progress.proposal(approval_id, doc_preview)
                 _check_approved(progress.plan, inputs.approved_plan)
