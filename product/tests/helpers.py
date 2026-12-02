@@ -68,3 +68,8 @@ def provider_calls() -> int:
         for connector in (fakes.trello, fakes.google_calendar, fakes.dropbox)
         for account in connector.server.accounts.values()
     )
+
+
+async def allow_scripted_tool(name: str) -> bool:
+    """Enabled controls for isolated tool-loop tests with mocked transports."""
+    return True

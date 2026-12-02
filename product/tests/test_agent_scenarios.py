@@ -12,6 +12,7 @@ import httpx
 import pytest
 
 from ospsd_team4_agent import service as agent
+from ospsd_team4_agent.controls import read_controls
 from ospsd_team4_product.main import app
 from tests.test_focus_day import Service
 
@@ -114,6 +115,9 @@ def test_task_evaluation(service: Service, scenario: str, trial: int) -> None:
         )
 
     async def product_request(request: httpx.Request) -> None:
+        if request.url.path == "/v1/agent-controls":
+            assert request.method == "GET"
+            return
         body = json.loads(request.content) if request.content else {}
         assert not body.get("confirm")
         events.append(
@@ -137,12 +141,19 @@ def test_task_evaluation(service: Service, scenario: str, trial: int) -> None:
                 event_hooks={"request": [product_request]},
             ) as product,
         ):
+
+            async def check_tool(name: str) -> bool:
+                return (await read_controls(product)).get(
+                    name, name not in agent.TOOL_SOURCES
+                )
+
             return await agent.run_agent(
                 question,
                 gemini_client=gemini,
                 product_client=product,
                 model=model,
                 api_key=os.environ.get("GEMINI_API_KEY", "scripted"),
+                check_tool=check_tool,
             )
 
     try:

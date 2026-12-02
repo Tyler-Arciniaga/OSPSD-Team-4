@@ -1,9 +1,9 @@
 """The product and agent enforce the same persisted controls."""
 
 import json
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -50,7 +50,9 @@ def product(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
 
 
 def route_agent(
-    monkeypatch: pytest.MonkeyPatch, product: FastAPI
+    monkeypatch: pytest.MonkeyPatch,
+    product: FastAPI,
+    model: Callable[[httpx.Request], httpx.Response] | None = None,
 ) -> list[httpx.Request]:
     monkeypatch.setenv("PRODUCT_API_URL", "http://product")
     monkeypatch.setenv("GEMINI_API_KEY", "scripted")
@@ -60,8 +62,10 @@ def route_agent(
     async def route(
         self: httpx.AsyncHTTPTransport, request: httpx.Request
     ) -> httpx.Response:
+        if request.url.host != "product":
+            assert model is not None, "unexpected Gemini request"
+            return model(request)
         calls.append(request)
-        assert request.url.host == "product", "unexpected Gemini request"
         return await httpx.ASGITransport(app=product).handle_async_request(request)
 
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", route)
@@ -313,8 +317,9 @@ def test_controls_are_rechecked_between_model_and_tool(
         assert tool_requests == ["/v1/issue-status", "/v1/progress", "/v1/issue-status"]
 
 
+@pytest.mark.parametrize("disable_during_save", [False, True])
 def test_disabled_tool_does_not_consume_pending_agent_approval(
-    product: TestClient, monkeypatch: pytest.MonkeyPatch
+    product: TestClient, monkeypatch: pytest.MonkeyPatch, disable_during_save: bool
 ) -> None:
     session = app_support.sign_in(product.app)
     app_support.connect_all(product.app, session.user_id, "tyler")
@@ -338,7 +343,20 @@ def test_disabled_tool_does_not_consume_pending_agent_approval(
         == 204
     )
     store: StateStore = product_app.state.store
-    store.set_agent_control("propose_focus_day", False)
+    if disable_during_save:
+        update = store.update_agent_context
+
+        def update_then_disable(
+            session_id: UUID, revision: int, document: dict[str, Any]
+        ) -> bool:
+            updated = update(session_id, revision, document)
+            if updated and document["phase"] == "executing" and revision == 1:
+                store.set_agent_control("propose_focus_day", False)
+            return updated
+
+        monkeypatch.setattr(store, "update_agent_context", update_then_disable)
+    else:
+        store.set_agent_control("propose_focus_day", False)
     path = f"/v1/agent/approvals/{data['approval_id']}/confirm"
     body = {"day": DAY, "approved_plan": data["plan"]}
 
@@ -348,10 +366,17 @@ def test_disabled_tool_does_not_consume_pending_agent_approval(
         assert refused.json()["detail"] == (
             "The propose_focus_day tool is turned off. This action is unavailable."
         )
-        assert not any(
-            r.method == "PUT" or r.url.path == "/v1/focus-day" for r in calls
+        assert not any(r.url.path == "/v1/focus-day" for r in calls)
+        assert sum(r.method == "PUT" for r in calls) == (
+            2 if disable_during_save else 0
         )
-        assert product.get(CONTEXT, headers=session.headers).json()["revision"] == 1
+        context = product.get(CONTEXT, headers=session.headers).json()
+        assert context["revision"] == (3 if disable_during_save else 1)
+        assert context["document"]["phase"] == "review"
+        assert (
+            context["document"]["result"]["proposal"]["approval_id"]
+            == data["approval_id"]
+        )
         assert (
             product.post(
                 "/v1/focus-day", headers=session.headers, json={"day": "2026-12-02"}
@@ -376,7 +401,45 @@ def test_global_disable_is_visible_on_a_second_postgres_app(
     )
     second_app.exception_handlers.update(product_app.exception_handlers)
     second_app.include_router(product_app.router)
-    calls = route_agent(monkeypatch, second_app)
+    progress_disabled = True
+
+    def model(request: httpx.Request) -> httpx.Response:
+        parts = json.loads(request.content)["contents"][-1]["parts"]
+        if "functionResponse" in parts[0]:
+            progress, status = [
+                part["functionResponse"]["response"]["data"] for part in parts
+            ]
+            assert "error" not in status
+            if progress_disabled:
+                assert progress["code"] == "tool_disabled"
+            else:
+                assert progress["status"] == "proposed"
+            reply: list[dict[str, object]] = [{"text": "Checked progress and status."}]
+        else:
+            reply = [
+                {
+                    "functionCall": {
+                        "name": "propose_progress",
+                        "args": {
+                            "day": DAY,
+                            "reports": [
+                                {"issue_id": "demo-1", "remaining_percent": 50}
+                            ],
+                        },
+                    }
+                },
+                {
+                    "functionCall": {
+                        "name": "get_issue_status",
+                        "args": {"issue_id": "demo-1"},
+                    }
+                },
+            ]
+        return httpx.Response(
+            200, json={"candidates": [{"content": {"role": "model", "parts": reply}}]}
+        )
+
+    calls = route_agent(monkeypatch, second_app, model=model)
 
     with (
         TestClient(product_app) as first,
@@ -410,3 +473,26 @@ def test_global_disable_is_visible_on_a_second_postgres_app(
             == 204
         )
         assert agent.get(CONVERSATION, headers=session.headers).status_code == 200
+        app_support.connect_all(first.app, session.user_id, "tyler")
+        book_day(first, session.headers)
+        question = {"question": "Check status and preview progress."}
+        tool_paths = {"/v1/progress", "/v1/issue-status"}
+        store.set_agent_control("propose_progress", False)
+        assert (
+            agent.post(MESSAGES, headers=session.headers, json=question).status_code
+            == 200
+        )
+        assert [r.url.path for r in calls if r.url.path in tool_paths] == [
+            "/v1/issue-status"
+        ]
+
+        calls.clear()
+        store.set_agent_control("propose_progress", True)
+        progress_disabled = False
+        restored = agent.post(MESSAGES, headers=session.headers, json=question)
+        assert restored.status_code == 200
+        assert restored.json()["proposal"]["actions"]
+        assert [r.url.path for r in calls if r.url.path in tool_paths] == [
+            "/v1/progress",
+            "/v1/issue-status",
+        ]
