@@ -53,7 +53,7 @@ Each target is a number, a window and a method. Status comes from the 10.3 run.
 | Metric | Target | Justification | How measured | Status |
 | --- | --- | --- | --- | --- |
 | API latency, ordinary requests (`/v1/me`, `/v1/connections`, `/v1/issue-status`, `/v1/agent-context`) | p95 at most 500 ms, p99 at most 1.5 s, over the 15-minute declared stage. Cold starts on Render's free plan are excluded and reported separately (#162). | User need. The TUI shows these in screens a person is waiting on, and 0.5 s feels immediate. A request makes 3 to 15 short Postgres statements ([trace](#1-the-request-path-per-journey)), so tens of milliseconds are expected. | Locust, per operation, against the local compose stack. | **Met** in the local test: p95 70 ms and p99 125 ms over 898 requests ([10.3](#103-declared-load-tested)). Not yet measured against Render. |
-| Agent task completion time, excluding human approval | p95 at most 10 s, over the declared stage. Every run is bounded by `RUN_SECONDS = 50`. | Measured model-side p95 is 2.36 s for a whole task ([below](#2-measured-model-usage-per-task)). Add about 7 product requests at the 0.5 s API target (3.5 s at most if they were all sequential and all at p95) for 5.9 s, and leave about 40 % for Gemini variance. | Locust, time from `POST /v1/agent/messages` to its response. | **Met** with the fake Gemini: p95 2.24 s over 44 tasks. The real-Gemini pass is not run yet ([10.3](#real-gemini-pass)). |
+| Agent task completion time, excluding human approval | p95 at most 10 s, over the declared stage. Every run is bounded by `RUN_SECONDS = 50`. | Measured model-side p95 is 2.36 s for a whole task ([below](#2-measured-model-usage-per-task)). Add about 7 product requests at the 0.5 s API target (3.5 s at most if they were all sequential and all at p95) for 5.9 s, and leave about 40 % for Gemini variance. | Locust, time from `POST /v1/agent/messages` to its response. | **Met** with the fake Gemini: p95 2.24 s over 44 tasks. A small real-Gemini pass agrees: 4 of 4 tasks answered, the slowest in 1.65 s ([10.3](#real-gemini-pass)). |
 | Unexpected error rate | Fewer than 1 % of requests at the declared load (13 of 1,310) are 5xx or time out, excluding 429s. | User need: a signed-in user should rarely see a failure that is not their own doing. At the declared load every per-user limit has more than 10 times headroom, so any failure is unexpected. | Locust failure count, with 429 responses recorded as their own result. | **Met**: 0 failures in 1,222 requests at the declared load, and 0 in the whole run (2,140). |
 | 429 rejections | Reported separately. At the declared load, 0 `rate_limited`, which means no user is near their own limit. Under the burst, a 429 is acceptable if it has a clear message and a `Retry-After` header. | Capacity estimate: per-user demand is about 9 requests per minute against 120 ([below](#3-demand-at-the-declared-load-against-the-limits)). The burst exceeds what the free Gemini quota can serve, so refusing early is the intended behavior. | Locust counts `rate_limited` and, from 10.3, `agent_busy` as their own results, and checks the header and message. | **Met** for what was tested: 0 `rate_limited` and 0 `agent_busy` at the declared load. In the burst, 15 `agent_busy` rejections, each with `Retry-After-Sec` and the message. Known gap, not covered by the test: today a Gemini 429 reaches the user without `Retry-After` or a clear message ([below](#5-the-tightest-constraint-and-the-code-that-enforces-it)). |
 | Task correctness | 100 % of the 20 live agent evaluation cases pass on a run with no Gemini 429s (20 of 20), and 4 of 4 scripted scenarios pass. | Measured: all 4 scripted scenarios passed, and every one of the 20 live trial IDs has a passing run, with two separate 11 of 11 runs after the routing fix ([AGENT_LEVEL3.md](AGENT_LEVEL3.md#results)). Of the 32 tasks in which Gemini answered every call, 31 passed. The target is not lower than this. | `scripts/evaluate_agent.py` (`--live` for Gemini), as in [AGENT_LEVEL3.md](AGENT_LEVEL3.md#running-the-evaluation). | Met at Level 3. Re-run on the release candidate. |
@@ -331,9 +331,25 @@ The API containers and the agent did not restart during the run.
 
 ### Real Gemini pass
 
-**Not run yet: needs a `GEMINI_API_KEY`.** No key was available in the environment of this run, so there is no real-Gemini number in this document, and the 10.1 task-time target is met only against the fake model. A task that uses the real model will take longer than the 2 s above.
+**Real Gemini, labelled as real.** Run on 2026-12-02 at commit `5425341` by Tyler, on the same compose stack with the real Gemini endpoint (`gemini-3.5-flash-lite`, free tier) and the load-test fake providers. One user sent 4 questions in sequence, 10 s apart: two lookups and two focus-day previews. Raw log lines: [real-gemini.txt](evidence/load-2026-12-02/real-gemini.txt).
 
-To run it, from `product/`, with the key in the shell:
+| Measure | Real Gemini (4 tasks, 8 calls) | Fake Gemini used in the load test |
+| --- | --- | --- |
+| Tasks answered correctly | 4 of 4 (2 lookups, 2 focus-day previews), 0 Gemini 429s | |
+| Model calls per task | 2 for every task | 2 |
+| Model call latency | p50 0.59 s, mean 0.70 s, max 1.08 s | 0.9 s plus or minus 20 % |
+| Agent run time per task (`agent_stop`) | 1.17 s, 1.34 s, 1.64 s, 1.65 s | p50 about 2.0 s end to end |
+| Prompt tokens | 1,030 per call, 2,060 per task (mean) | 650 per call |
+| Output tokens | 52 per call, 104 per task (mean) | 40 per call |
+| Approximate cost at paid rates | about $0.0009 per task (2,060 x $0.30 + 104 x $2.50 per 1M) | |
+
+What this anchors:
+
+- **Latency.** Real calls were faster than the fake's 0.9 s, so the fake did not flatter the task-time result. Four sequential tasks say nothing about the free-tier quota under load: the burst would still exceed 15 requests per minute ([10.2](#4-gemini-free-tier-limits)).
+- **Tokens.** Prompts are about 1.6 times the fake's 650 tokens and 1.6 times the Level 3 mean of 1,318 per task, because the system instruction has grown since then ([10.2 limitations](#6-limitations)). At 2,060 tokens per task the declared load needs about 7k input tokens per minute, still far below the 250K TPM limit.
+- **Sample.** Four tasks, run once, on one day. They are an anchor, not a percentile.
+
+To repeat it, from `product/`, with the key in the shell:
 
 ```sh
 GEMINI_BASE_URL=https://generativelanguage.googleapis.com GEMINI_API_KEY="$GEMINI_API_KEY" \
@@ -349,12 +365,12 @@ done
 docker compose logs agent | grep -E "agent_model|agent_stop"
 ```
 
-The shell value of `GEMINI_BASE_URL` overrides the fake endpoint in `loadtest.env`. The log lines give each call's latency and tokens and each task's total. Record them here, labelled as real, and compare with the 0.92 s call p50 and 650 and 40 tokens the fake uses. The loop leaves out a progress question, which needs a booked day.
+The shell value of `GEMINI_BASE_URL` overrides the fake endpoint in `loadtest.env`. The log lines give each call's latency and tokens and each task's total. The loop leaves out a progress question, which needs a booked day. Tear down with `docker compose --profile agent down -v` and delete `loadtest/.tokens.json`. Without `--profile agent` the agent container, which holds the real key, keeps running.
 
 ### Limitations
 
 - **Simulated providers.** Trello, Calendar and Dropbox are in-memory fakes. They add no network time and never fail. The product code, Postgres, sessions, rate limiting and approvals are the real ones.
-- **Simulated Gemini.** The fake answers in a fixed 0.9 s with fixed token counts and no faults, so task time is a floor. It does not exercise the free-tier quota of 15 requests per minute, which is the tightest constraint in [10.2](#5-the-tightest-constraint-and-the-code-that-enforces-it). The known gap for a Gemini 429 (no `Retry-After`, no clear message) was not tested and is not fixed here.
+- **Simulated Gemini.** Apart from the 4-task [real pass](#real-gemini-pass), the fake answers in a fixed 0.9 s with fixed token counts and no faults, so task time is a floor. It does not exercise the free-tier quota of 15 requests per minute, which is the tightest constraint in [10.2](#5-the-tightest-constraint-and-the-code-that-enforces-it). The known gap for a Gemini 429 (no `Retry-After`, no clear message) was not tested and is not fixed here.
 - **Local hardware.** One 8 GB laptop runs Postgres, both API instances, the agent, the fake Gemini and Locust. Locust competes for the same CPUs. Render's free instances are slower, have a cold start, and sit on a network, so these latencies are a lower bound for the deployed service.
 - **Two API instances on one machine.** This shows that Postgres sharing works and gives a rough latency, but not the behavior of separate hosts.
 - **Sample size.** The declared stage has 44 agent tasks and 48 booking requests. The burst has 27 task attempts. Percentiles for them, and every p99, are rough.
@@ -438,7 +454,7 @@ Restrictions:
 - Users must be members of the Trello workspace.
 - The agent kill switch (#150) must be on `main` before the class cohort.
 
-The release candidate commit is recorded when Turki tags the review prerelease. The [10.3 load test](#103-declared-load-tested) supports this decision. At the declared load there were 0 unexpected failures, every agent task completed and API p95 was 70 ms against a 500 ms target. In the burst the concurrency cap refused extra agent work at once with a clear message, and the Section 9 checks held. Agent task time is confirmed only against the fake Gemini until the real-Gemini pass runs.
+The release candidate commit is recorded when Turki tags the review prerelease. The [10.3 load test](#103-declared-load-tested) supports this decision. At the declared load there were 0 unexpected failures, every agent task completed and API p95 was 70 ms against a 500 ms target. In the burst the concurrency cap refused extra agent work at once with a clear message, and the Section 9 checks held. A small real-Gemini pass agrees: 4 of 4 tasks answered, each in under 1.7 s, with no Gemini 429s. It does not test the free-tier quota under load, which stays the first restriction above.
 
 ### Remaining risks
 
