@@ -260,6 +260,12 @@ run "rejects_a_bad_env_group_id" {
 run "agent_is_optional" {
   command = plan
 
+  # Explicit, not the default: CI exports TF_VAR_agent_env_group_id once
+  # the agent is deployed, and `terraform test` reads it.
+  variables {
+    agent_env_group_id = ""
+  }
+
   assert {
     condition     = length(render_web_service.agent) == 0
     error_message = "Existing installations should not provision an agent until configured."
