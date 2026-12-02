@@ -39,6 +39,8 @@ dependencies = [
     # builds `google.oauth2.credentials.Credentials` for team5-calendar, so it
     # is a direct dependency, not only team5-calendar's.
     "google-auth>=2.59",
+    "opentelemetry-sdk>=1.39,<2",
+    "opentelemetry-exporter-otlp-proto-http>=1.39,<2",
 ]
 
 [build-system]

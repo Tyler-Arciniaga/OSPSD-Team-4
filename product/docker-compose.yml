@@ -67,6 +67,13 @@ services:
       CLERK_CLIENT_SECRET: placeholder
       CLERK_SECRET_KEY: placeholder
       PORT: "8000"
+      # Metrics for the Grafana dashboard (product/observability/README.md).
+      # Off unless OTEL_ENABLED=true and the endpoint and headers are set in
+      # the shell or in product/.env (never committed).
+      OTEL_ENABLED: ${OTEL_ENABLED:-false}
+      OTEL_ENVIRONMENT: ${OTEL_ENVIRONMENT:-local}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_EXPORTER_OTLP_HEADERS: ${OTEL_EXPORTER_OTLP_HEADERS:-}
     volumes: &loadtest-code
       - ./loadtest:/app/loadtest:ro
     ports:
@@ -99,6 +106,10 @@ services:
       AGENT_MAX_CONCURRENT_RUNS: ${AGENT_MAX_CONCURRENT_RUNS:-3}
       PRODUCT_API_URL: http://api-b:8000
       DEFAULT_TIMEZONE: ${DEFAULT_TIMEZONE:-America/New_York}
+      OTEL_ENABLED: ${OTEL_ENABLED:-false}
+      OTEL_ENVIRONMENT: ${OTEL_ENVIRONMENT:-local}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_EXPORTER_OTLP_HEADERS: ${OTEL_EXPORTER_OTLP_HEADERS:-}
     ports:
       - "127.0.0.1:8003:8000"
     depends_on:
