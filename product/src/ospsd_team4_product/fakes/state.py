@@ -117,6 +117,36 @@ class InMemoryStateStore:
             for user_id, day, block in found
         ]
 
+    def find_issues_planned_by_others(
+        self, user_id: uuid.UUID, issue_ids: Sequence[str], since: date
+    ) -> dict[str, PlanBlock]:
+        self.failures.check("find_issues_planned_by_others")
+        if not issue_ids:
+            return {}
+        wanted = set(issue_ids)
+        with self._lock:
+            found = [
+                (owner, day, block)
+                for (owner, day), blocks in reversed(self._plans.items())
+                if owner != user_id and day >= since
+                for block in blocks
+                if block.issue_id in wanted
+            ]
+        # Stable: same-day plans stay newest save first.
+        found.sort(key=lambda match: match[1], reverse=True)
+        newest: dict[str, PlanBlock] = {}
+        for owner, day, block in found:
+            newest.setdefault(
+                block.issue_id,
+                PlanBlock(
+                    user_id=owner,
+                    display_name=self._display_name(owner),
+                    day=day,
+                    block=block,
+                ),
+            )
+        return newest
+
     def set_remaining(self, user_id: uuid.UUID, issue_id: str, percent: int) -> None:
         self.failures.check("set_remaining")
         check_remaining(percent)
