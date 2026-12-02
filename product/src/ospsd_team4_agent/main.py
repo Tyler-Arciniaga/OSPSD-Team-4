@@ -2,6 +2,8 @@
 
 import logging
 import os
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from uuid import UUID
 
 import httpx
@@ -10,14 +12,18 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from ospsd_team4_agent import conversation
+from ospsd_team4_agent.controls import read_controls, tool_unavailable
 from ospsd_team4_agent.service import (
+    TOOL_SOURCES,
     AgentLimit,
     AgentResult,
     FocusDayArgs,
     ProgressArgs,
+    ProgressProposal,
     run_agent,
 )
 from ospsd_team4_agent.summary import INCOMPLETE
+from ospsd_team4_product.errors import AGENT_CONTROLS_UNAVAILABLE, AGENT_DISABLED
 from ospsd_team4_product.models import PlanModel, ProgressAction
 
 logger = logging.getLogger(__name__)
@@ -61,6 +67,13 @@ def product_client(request: Request) -> httpx.AsyncClient:
     return httpx.AsyncClient(base_url=url, headers={"Authorization": authorization})
 
 
+@asynccontextmanager
+async def controlled_product(request: Request) -> AsyncIterator[httpx.AsyncClient]:
+    async with product_client(request) as product:
+        await read_controls(product)
+        yield product
+
+
 @app.exception_handler(httpx.HTTPError)
 async def upstream_failure(request: Request, exc: httpx.HTTPError) -> JSONResponse:
     status = 502
@@ -68,6 +81,21 @@ async def upstream_failure(request: Request, exc: httpx.HTTPError) -> JSONRespon
         status = 504
     elif isinstance(exc, httpx.HTTPStatusError) and exc.response.is_client_error:
         status = exc.response.status_code
+    elif (
+        isinstance(exc, httpx.HTTPStatusError)
+        and exc.request.url.path == "/v1/agent-context"
+        and exc.response.status_code == 503
+    ):
+        try:
+            body = exc.response.json()
+        except ValueError:
+            body = None
+        error = body.get("error") if isinstance(body, dict) else None
+        code = error.get("code") if isinstance(error, dict) else None
+        if code == "agent_disabled":
+            return JSONResponse({"detail": AGENT_DISABLED}, status_code=503)
+        if code == "agent_controls_unavailable":
+            return JSONResponse({"detail": AGENT_CONTROLS_UNAVAILABLE}, status_code=503)
     return JSONResponse(
         {"detail": "The upstream request did not complete successfully."},
         status_code=status,
@@ -76,11 +104,11 @@ async def upstream_failure(request: Request, exc: httpx.HTTPError) -> JSONRespon
 
 @app.post("/v1/agent/messages", response_model_exclude_none=True)
 async def send_message(body: AgentRequest, request: Request) -> AgentResult:
-    api_key = os.getenv("GEMINI_API_KEY")
-    model = os.getenv("GEMINI_MODEL")
-    if not api_key or not model:
-        raise HTTPException(503, "Agent configuration is incomplete.")
-    async with product_client(request) as product, httpx.AsyncClient() as gemini:
+    async with controlled_product(request) as product, httpx.AsyncClient() as gemini:
+        api_key = os.getenv("GEMINI_API_KEY")
+        model = os.getenv("GEMINI_MODEL")
+        if not api_key or not model:
+            raise HTTPException(503, "Agent configuration is incomplete.")
         state = await conversation.load(product)
         if state.document.phase == "executing":
             raise HTTPException(
@@ -94,12 +122,17 @@ async def send_message(body: AgentRequest, request: Request) -> AgentResult:
             if (await conversation.load(product)).revision != state.revision:
                 raise HTTPException(409, "The request was cancelled or superseded.")
 
+        async def check_tool(name: str) -> bool:
+            flags = await read_controls(product)
+            return flags.get(name, name not in TOOL_SOURCES)
+
         try:
             result = await run_agent(
                 body.question,
                 gemini_client=gemini,
                 product_client=product,
                 check_active=check_active,
+                check_tool=check_tool,
                 model=model,
                 api_key=api_key,
                 history=[
@@ -131,7 +164,7 @@ async def trello_connected(product: httpx.AsyncClient) -> bool:
 
 @app.get("/v1/agent/conversation", response_model_exclude_none=True)
 async def resume(request: Request) -> AgentResult:
-    async with product_client(request) as product:
+    async with controlled_product(request) as product:
         state = await conversation.load(product)
         record = state.document
         if record.phase == "review" and not await trello_connected(product):
@@ -155,7 +188,7 @@ async def resume(request: Request) -> AgentResult:
 
 @app.delete("/v1/agent/conversation", response_model_exclude_none=True)
 async def cancel(request: Request) -> AgentResult:
-    async with product_client(request) as product:
+    async with controlled_product(request) as product:
         state = await conversation.load(product)
         message = (
             "Review cleared. Execution was submitted and may still finish. Check affected records."
@@ -174,7 +207,7 @@ async def confirm_review(
     body: FocusDayConfirmation | ProgressConfirmation,
     request: Request,
 ) -> AgentResult:
-    async with product_client(request) as product:
+    async with controlled_product(request) as product:
         state = await conversation.load(product)
         saved = state.document.result.proposal if state.document.result else None
         if (
@@ -193,8 +226,27 @@ async def confirm_review(
             raise HTTPException(
                 412, "The reviewed changes differ. Request a fresh preview."
             )
+        tool = (
+            "propose_progress"
+            if isinstance(saved, ProgressProposal)
+            else "propose_focus_day"
+        )
+        if not (await read_controls(product))[tool]:
+            raise HTTPException(503, tool_unavailable(tool))
         state.document.phase = "executing"
         await conversation.save(product, state)
+        try:
+            if not (await read_controls(product))[tool]:
+                raise HTTPException(503, tool_unavailable(tool))
+        except (httpx.HTTPError, HTTPException):
+            # Nothing was submitted. Restore the review only if the product
+            # still permits context writes and this revision still owns it.
+            state.document.phase = "review"
+            try:
+                await conversation.save(product, state)
+            except (httpx.HTTPError, HTTPException):
+                logger.warning("Could not restore agent review after control check")
+            raise
         try:
             result = await submit(product, approval_id, body)
         except httpx.HTTPError, HTTPException:

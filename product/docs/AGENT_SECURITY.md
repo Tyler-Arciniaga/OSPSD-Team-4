@@ -5,6 +5,28 @@ acceptable behavior, the input and output checks (#148), labeled tool results,
 history replay and the data flow (#149). Sections for approval previews and
 link stripping (#150) and the evaluation (#151) will follow.
 
+## Kill switch
+
+`GET /v1/agent-controls` uses the caller's product session and returns the
+effective boolean flags for the agent and its tools. PostgreSQL shares
+overrides across instances. Missing rows mean enabled. A failed lookup makes
+the agent unavailable. Operator reasons and timestamps stay in the store.
+The endpoint counts against the caller's existing product API rate limit.
+
+The agent reads the global flag at the start of each user request and reads
+fresh flags before each tool dispatch. The product separately checks the
+global flag on agent-context reads and writes. A disabled tool sends a
+structured error to Gemini without contacting the corresponding product
+operation.
+
+The agent also checks a saved proposal's originating tool before confirming it.
+A disabled tool leaves the approval pending, subject to normal expiry and
+validation if re-enabled. The manual product routes remain available for
+Focus Day, Status and Progress. The forwarded session token has the user's
+ordinary product permissions, so the product cannot distinguish a manual
+request from one made by a compromised agent using that token. A switch
+change also cannot cancel an operation already admitted by its last check.
+
 ## Acceptable behavior
 
 **Supported**

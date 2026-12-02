@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 
 from ospsd_team4_agent import main as agent
 from ospsd_team4_agent.service import AgentResult
+from ospsd_team4_product.store import AGENT_CONTROL_NAMES
 
 
 def test_agent_forwards_session_token_only_to_product(
@@ -22,10 +23,12 @@ def test_agent_forwards_session_token_only_to_product(
         gemini_client: httpx.AsyncClient,
         product_client: httpx.AsyncClient,
         check_active: Callable[[], Awaitable[None]],
+        check_tool: Callable[[str], Awaitable[bool]],
         history: list[tuple[str, str]],
         model: str,
         api_key: str,
     ) -> AgentResult:
+        assert await check_tool("get_issue_status")
         product_request = product_client.build_request("GET", "/v1/issue-status")
         assert product_request.headers["Authorization"] == token
 
@@ -39,6 +42,9 @@ def test_agent_forwards_session_token_only_to_product(
         self: httpx.AsyncHTTPTransport, request: httpx.Request
     ) -> httpx.Response:
         assert request.headers["Authorization"] == token
+        if request.url.path == "/v1/agent-controls":
+            assert request.method == "GET"
+            return httpx.Response(200, json=dict.fromkeys(AGENT_CONTROL_NAMES, True))
         assert request.url.path == "/v1/agent-context"
         if request.method == "PUT":
             return httpx.Response(204)

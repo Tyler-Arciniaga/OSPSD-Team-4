@@ -12,6 +12,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ospsd_team4_agent.checks import redact
+from ospsd_team4_agent.controls import tool_unavailable
 from ospsd_team4_agent.gemini import ask_gemini
 from ospsd_team4_agent.summary import (
     DECLINED,
@@ -166,6 +167,7 @@ async def run_agent(
     product_client: httpx.AsyncClient,
     model: str,
     api_key: str,
+    check_tool: Callable[[str], Awaitable[bool]],
     history: list[tuple[str, str]] | None = None,
     check_active: Callable[[], Awaitable[None]] | None = None,
 ) -> AgentResult:
@@ -178,6 +180,7 @@ async def run_agent(
                 product_client,
                 model,
                 api_key,
+                check_tool,
                 history,
                 check_active,
             )
@@ -191,6 +194,7 @@ async def _run(
     product_client: httpx.AsyncClient,
     model: str,
     api_key: str,
+    check_tool: Callable[[str], Awaitable[bool]],
     history: list[tuple[str, str]] | None = None,
     check_active: Callable[[], Awaitable[None]] | None = None,
 ) -> AgentResult:
@@ -259,7 +263,13 @@ async def _run(
                     )
                 if check_active:
                     await check_active()
-                result = await run_tool_call(product_client, call)
+                if not await check_tool(name):
+                    result: dict[str, object] = {
+                        "error": tool_unavailable(name),
+                        "code": "tool_disabled",
+                    }
+                else:
+                    result = await run_tool_call(product_client, call)
                 known = name in {
                     "get_issue_status",
                     "propose_focus_day",
@@ -311,7 +321,9 @@ async def _run(
                 response = {
                     "name": name,
                     "response": {
-                        "source": TOOL_SOURCES.get(name, "agent_service"),
+                        "source": "agent_service"
+                        if result.get("code") == "tool_disabled"
+                        else TOOL_SOURCES.get(name, "agent_service"),
                         "trust": "untrusted_data",
                         "data": feedback,
                     },

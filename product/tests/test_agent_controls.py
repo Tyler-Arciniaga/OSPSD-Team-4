@@ -10,6 +10,7 @@ from ospsd_team4_agent import conversation
 from ospsd_team4_agent import main as api
 from ospsd_team4_agent import service as agent
 from ospsd_team4_product.main import app as product_app
+from ospsd_team4_product.store import AGENT_CONTROL_NAMES
 from tests import app_support
 
 
@@ -38,6 +39,8 @@ def test_stored_focus_day_without_document_requires_fresh_preview(
 
     def route(request: httpx.Request) -> httpx.Response:
         assert request.method == "GET"
+        if request.url.path == "/v1/agent-controls":
+            return httpx.Response(200, json=dict.fromkeys(AGENT_CONTROL_NAMES, True))
         assert request.url.path == "/v1/agent-context"
         return httpx.Response(200, json=saved)
 
@@ -93,6 +96,11 @@ def test_stored_progress_review_without_document_is_preserved(
 
     def client(request: Request) -> httpx.AsyncClient:
         def route(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/v1/agent-controls":
+                assert request.method == "GET"
+                return httpx.Response(
+                    200, json=dict.fromkeys(AGENT_CONTROL_NAMES, True)
+                )
             if request.url.path == "/v1/connections":
                 return httpx.Response(
                     200,

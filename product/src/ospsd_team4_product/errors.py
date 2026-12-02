@@ -15,6 +15,9 @@ from typing import Literal
 
 from issue_tracker_contract.errors import STATUS_FOR_CODE, ErrorCode, ErrorDetail
 
+AGENT_DISABLED = "The agent is turned off. Use the Focus day or Status tabs."
+AGENT_CONTROLS_UNAVAILABLE = "Agent controls are unavailable. Try again later."
+
 
 class ProductErrorCode(StrEnum):
     """Level 4.1's product-level codes (#106), in the same error body."""
