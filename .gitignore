@@ -201,3 +201,7 @@ client_secret*.json
 **/*credentials*.json
 # Dropbox refresh token written by `python -m dropbox_client_impl login`
 **/.dropbox_token*.json
+
+# Load test: bearer tokens written by loadtest/seed.py, and Locust output
+product/loadtest/.tokens.json
+product/loadtest/.results/

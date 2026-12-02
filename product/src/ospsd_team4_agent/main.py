@@ -23,7 +23,11 @@ from ospsd_team4_agent.service import (
 from ospsd_team4_agent.summary import INCOMPLETE
 from ospsd_team4_product.models import PlanModel, ProgressAction
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("ospsd_team4_agent")
+# Uvicorn configures only its own loggers: without a handler the agent's
+# `agent_*` lines (INFO) are dropped. Only this package, so no HTTP client logs.
+logger.setLevel(logging.INFO)
+logger.addHandler(logging.StreamHandler())
 
 app = FastAPI(title="OSPSD Team 4 Agent")
 
