@@ -2,8 +2,52 @@
 
 This document describes how the planning agent is contained. It covers
 acceptable behavior, the input and output checks (#148), labeled tool results,
-history replay and the data flow (#149). Sections for approval previews and
-link stripping (#150) and the evaluation (#151) will follow.
+history replay and the data flow (#149), plus approval integrity and
+operational controls (#150). The evaluation belongs to #151.
+
+## Authority
+
+`product_client` forwards the signed-in user's bearer token only to the
+product API, which authenticates the session and applies that user's provider
+permissions. The agent has no product service credential. A product 401, 403,
+or 409 ends the run without another tool call or a broader-privilege fallback.
+The model has three fixed, validated read or preview tools. It has no code
+execution or browsing tool, so execution and browser isolation are inapplicable.
+
+A compromised agent holding the forwarded token could use the user's product
+API authority, including confirmation, provider disconnection, and account
+deletion where the session meets the product's authorization and fresh
+authentication requirements. For this release we reuse session authorization.
+The deferred design would mint a token limited to issue status and Focus Day
+and Progress previews. The TUI would confirm directly with the product.
+That would reduce the agent's authority at the cost of token issuance,
+scope enforcement, and a separate confirmation path.
+
+## Destinations
+
+Booking uses the signed-in user's connected calendar and Dropbox App Folder.
+Calendar requests have no attendees. The document path is fixed by
+`doc_path` as `/standup-<YYYY-MM-DD>.md`. Tool arguments supply no recipient
+or destination. Issue Status intentionally exposes plan information across
+users only for issues on a Trello list the caller is authorized to see.
+
+## Approval and content integrity
+
+Both TUI reviews show the calendar titles produced by the same `event_title`
+function used for writes, including its prefix and length cap. They also
+show the exact standup Markdown from `doc_preview` as literal text.
+`sanitize_title` strips supported URL forms and Markdown/HTML link syntax
+from tracker titles when planning. Keeping the readable portion lets users
+plan legitimate linked cards. The original tracker title stays intact.
+Sanitization addresses link syntax and does not determine whether natural
+language in a title is trustworthy.
+
+Approvals hash the canonical request, plan, exact event titles, and standup text. Confirmation
+checks the user, session, connections, expiry and single use. The product
+recomputes the plan and sends the same verified document bytes to storage.
+Replay rejects links or HTML in titles, preserves existing event IDs, and
+still relies on the caller to return the original recovery plan. It does not
+cryptographically bind the entire replay payload to the approval.
 
 ## Kill switch
 
@@ -12,6 +56,9 @@ effective boolean flags for the agent and its tools. PostgreSQL shares
 overrides across instances. Missing rows mean enabled. A failed lookup makes
 the agent unavailable. Operator reasons and timestamps stay in the store.
 The endpoint counts against the caller's existing product API rate limit.
+PostgreSQL gives multiple instances a shared source of truth. Environment or
+process-local flags would require coordinated restarts and could disagree
+during rollout.
 
 The agent reads the global flag at the start of each user request and reads
 fresh flags before each tool dispatch. The product separately checks the
@@ -19,13 +66,35 @@ global flag on agent-context reads and writes. A disabled tool sends a
 structured error to Gemini without contacting the corresponding product
 operation.
 
-The agent also checks a saved proposal's originating tool before confirming it.
-A disabled tool leaves the approval pending, subject to normal expiry and
-validation if re-enabled. The manual product routes remain available for
+The agent checks a saved proposal's originating tool before claiming the
+review and again immediately before submission. A denial leaves the approval
+unconsumed. After claiming a review, the agent restores it if context writes
+are available and the revision is still current. Otherwise the existing
+execution-recovery flow applies. Normal expiry and validation still apply.
+The manual product routes remain available for
 Focus Day, Status and Progress. The forwarded session token has the user's
 ordinary product permissions, so the product cannot distinguish a manual
 request from one made by a compromised agent using that token. A switch
 change also cannot cancel an operation already admitted by its last check.
+
+## Bounded execution and recovery
+
+Runs allow four model turns, eight tool calls, and 50 seconds. Each Gemini
+request has a 30-second timeout and requests at most 1,024 output tokens.
+Questions are limited to 4,000 characters. Serialized model conversation
+input is budgeted at 48,000 cumulative bytes per run. The model sees at most
+six previous exchanges.
+
+A Gemini 429 or 5xx ends the run without a retry and saves the message
+“The model is busy. Nothing was changed; try again in a minute.” Any preview
+from the interrupted run is omitted from the returned review. Model calls
+do not submit approvals.
+
+Confirmation records the `executing` phase before submitting the write.
+After an interruption in that phase, users check the affected records
+before retrying. Focus Day replay uses the original `created` event IDs
+and connection IDs so it can preserve existing events and finish missing
+steps. Clearing the conversation does not undo completed changes.
 
 ## Acceptable behavior
 

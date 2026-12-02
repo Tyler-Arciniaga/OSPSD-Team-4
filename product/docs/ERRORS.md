@@ -263,9 +263,10 @@ callers), so they pass through unchanged.
 
 1. **Propose:** the request without `confirm` (or with `"confirm": false`).
    Only `validate`, `check_doc`, `list_issues` and `plan` run. Success is
-   200 with `status: proposed`, `steps`, `plan`, `doc_preview`, `approval_id`
-   and `issues_truncated`. The write steps are `skipped`. The `doc_preview`
-   string contains the exact standup Markdown to review with the plan.
+   200 with `status: proposed`, `steps`, `plan`, `doc_preview`, `calendar_titles`,
+   `approval_id` and `issues_truncated`. The write steps are `skipped`.
+   The `doc_preview` string gives the exact standup Markdown and
+   `calendar_titles` maps planned issue IDs to exact event titles.
    Nothing is booked, written or saved, so a proposal that fails has
    `may_have_applied: false` and can simply be sent again. A proposal does
    save a pending approval (below), which is why it returns `approval_id`.
