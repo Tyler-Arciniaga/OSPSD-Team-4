@@ -7,11 +7,14 @@ from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
 from ospsd_team4_agent.service import AgentResult
+from ospsd_team4_agent.summary import INCOMPLETE
 
 
 class Exchange(BaseModel):
     question: str
-    answer: str
+    # Built by our code from structured data, never model text. Old saved
+    # documents with an `answer` field load without it (extra fields are ignored).
+    summary: str = "Earlier exchange."
 
 
 class Conversation(BaseModel):
@@ -21,7 +24,7 @@ class Conversation(BaseModel):
 
     def remember(self, question: str, result: AgentResult) -> None:
         self.history.append(
-            Exchange(question=question[:1000], answer=result.answer[:1200])
+            Exchange(question=question[:1000], summary=result.summary or INCOMPLETE)
         )
         self.history = self.history[-6:]
         self.result = result
