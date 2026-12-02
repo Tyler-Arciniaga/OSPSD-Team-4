@@ -12,13 +12,14 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ospsd_team4_agent.checks import redact
-from ospsd_team4_agent.gemini import ask_gemini
+from ospsd_team4_agent.gemini import agent_timezone, ask_gemini
 from ospsd_team4_agent.summary import (
     DECLINED,
     summarize_call,
     summarize_exchange,
 )
 from ospsd_team4_agent.tools import (
+    FocusDayOptions,
     ProgressReportInput,
     get_issue_status,
     propose_focus_day,
@@ -33,13 +34,17 @@ from ospsd_team4_product.models import (
 )
 
 
-class FocusDayArgs(BaseModel):
+class DayArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     day: date
 
 
-class ProgressArgs(FocusDayArgs):
+class FocusDayArgs(DayArgs, FocusDayOptions):
+    pass
+
+
+class ProgressArgs(DayArgs):
     reports: list[ProgressReportInput] = Field(min_length=1)
 
 
@@ -49,6 +54,9 @@ class FocusDayProposal(FocusDayArgs):
     plan: PlanModel
     doc_preview: str
     approval_id: UUID | None = None
+    # The zone the busy times and window were read in. Set only when options
+    # are, so a proposal without options (or saved before them) is unchanged.
+    timezone: str | None = None
     # Issues left out because a teammate planned them recently. Shown only:
     # never sent back on confirm (the product recomputes them). None, not [],
     # when absent, so a proposal saved before this field round-trips exactly.
@@ -113,7 +121,14 @@ async def run_tool_call(
 
         if name == "propose_focus_day":
             plan = FocusDayArgs.model_validate(args)
-            return await propose_focus_day(client, day=plan.day)
+            return await propose_focus_day(
+                client,
+                day=plan.day,
+                options=FocusDayOptions.model_validate(
+                    plan.model_dump(include=set(FocusDayOptions.model_fields))
+                ),
+                timezone=agent_timezone(),
+            )
 
         if name == "propose_progress":
             progress = ProgressArgs.model_validate(args)
@@ -327,9 +342,16 @@ async def _run(
                     proposal = None
                     if result.get("status") == "proposed":
                         args = FocusDayArgs.model_validate(call.get("args"))
+                        options = args.model_dump(
+                            include=set(FocusDayOptions.model_fields)
+                        )
                         proposal = FocusDayProposal.model_validate(
                             {
                                 "day": args.day,
+                                **options,
+                                "timezone": (
+                                    agent_timezone() if args.is_set() else None
+                                ),
                                 "plan": result.get("plan"),
                                 "doc_preview": result.get("doc_preview"),
                                 "approval_id": result.get("approval_id"),
@@ -340,7 +362,7 @@ async def _run(
                 call_args = call.get("args")
                 if isinstance(call_args, dict):
                     try:
-                        call_day = FocusDayArgs.model_validate(
+                        call_day = DayArgs.model_validate(
                             {"day": call_args.get("day")}
                         ).day
                     except ValidationError:
