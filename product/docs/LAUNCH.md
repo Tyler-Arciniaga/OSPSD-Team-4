@@ -73,7 +73,7 @@ One agent task goes through these hops:
 4. A tool call goes to the product API (`/v1/issue-status`, `/v1/focus-day` or `/v1/progress`).
 5. The product API calls Trello, Google Calendar or Dropbox with the user's own tokens, and reads and writes Postgres.
 
-Counts per journey, read from the code. A task with `T` model calls and `C` tool calls makes `3 + T + 2C` product API requests: one load and one save at the start, one `check_active` per model call and per tool call, one tool request and one final save. Every product API request counts against the `api` scope (120 per minute per user). A request that goes through `write_user` also counts against `write` (20 per minute per user): `PUT /v1/agent-context`, `POST /v1/focus-day` and `POST /v1/progress`, whether they propose or confirm ([dependencies.py](../src/ospsd_team4_product/auth/dependencies.py#L46-L62)).
+Counts per journey, read from the code. A task with `T` model calls and `C` tool calls makes `3 + T + 2C` product API requests: one load and one save at the start, one `check_active` per model call and per tool call, one tool request per tool call, and one final save. Every product API request counts against the `api` scope (120 per minute per user). A request that goes through `write_user` also counts against `write` (20 per minute per user): `PUT /v1/agent-context`, `POST /v1/focus-day` and `POST /v1/progress`, whether they propose or confirm ([dependencies.py](../src/ospsd_team4_product/auth/dependencies.py#L46-L62)).
 
 | Journey | Model calls | Product API requests (`api` / `write`) | Trello | Calendar | Dropbox | Postgres statements (each its own pooled transaction) |
 | --- | ---: | --- | ---: | ---: | ---: | --- |
@@ -149,9 +149,9 @@ Declared load: 3.3 tasks per minute and 87 product API requests per minute. Burs
 
 | Resource | Limit | Demand at declared load | Demand in the burst (30 tasks at once) | Verdict |
 | --- | --- | --- | --- | --- |
-| Gemini requests per minute | `TODO(Tyler): RPM from AI Studio` | 3.3 x 2.09 = **7 per minute** | 30 x 2.09 = **63 calls** within a few seconds | Quota binds. See [section 4](#4-gemini-free-tier-limits). |
-| Gemini tokens per minute | `TODO(Tyler): TPM from AI Studio` | 3.3 x 1,318 = 4.4k input and 0.3k output per minute | 30 x 1,318 = 39.5k input tokens at once | Unknown until the limit is read. |
-| Gemini requests per day | `TODO(Tyler): RPD from AI Studio` | About 105 calls per 15-minute test | Same order again | Unknown until the limit is read. A day of use by the class also counts. |
+| Gemini requests per minute | 15 RPM (AI Studio, `gemini-3.5-flash-lite`) | 3.3 x 2.09 = **7 per minute**, 47 % of the limit | 30 x 2.09 = **63 calls** within a few seconds, 4 times the limit | Quota binds. The declared load fits with about 2 times headroom. The burst does not. See [section 4](#4-gemini-free-tier-limits). |
+| Gemini tokens per minute | 250K TPM (AI Studio) | 3.3 x 1,318 = 4.4k input and 0.3k output per minute | 30 x 1,318 = 39.5k input tokens at once | Far below, even in the burst (about 17 %). Not a constraint. |
+| Gemini requests per day | 500 RPD (AI Studio) | About 105 calls per 15-minute test, 21 % of the limit | Same order again | Binds over a day: about 4 declared-load runs use the whole day's quota. A day of use by the class also counts against it. |
 | Trello | 100 requests per 10 s per token (as stated in #163) | 26 per minute for all users, about 2.7 per minute per user (their own token) | One or two requests per user | Far below. |
 | Google Calendar | 600 requests per minute per user (as stated in #163) | Only on confirm: about 3 per block, 6 to 10 per minute for all users | One user's confirms only | Far below. A shared Google account per sister team puts several people on one user's limit, but still far below. |
 | Dropbox | No fixed number published | About 9 per minute for all users | One or two per user | Not a constraint at this load. |
@@ -169,15 +169,17 @@ All of these are far below one instance's capacity. Concurrency is not the bottl
 
 ### 4. Gemini free-tier limits
 
-Google does not publish the free-tier limits. They are visible only in the AI Studio console for our project. Fill these in from the console.
+Google does not publish the free-tier limits. They are visible only in the AI Studio console for our project. The values below were read from the console for `gemini-3.5-flash-lite` on 2026-12-02.
 
 | Limit | Value | Declared load needs | Burst needs |
 | --- | --- | --- | --- |
-| Requests per minute (RPM) | `TODO(Tyler): RPM from AI Studio` | 7 | 63 |
-| Tokens per minute (TPM) | `TODO(Tyler): TPM from AI Studio` | 4.7k (4.4k input, 0.3k output) | 42k |
-| Requests per day (RPD) | `TODO(Tyler): RPD from AI Studio` | About 105 per test run | |
+| Requests per minute (RPM) | 15 | 7 | 63 |
+| Tokens per minute (TPM) | 250K | 4.7k (4.4k input, 0.3k output) | 42k |
+| Requests per day (RPD) | 500 | About 105 per test run | |
 
-**Evidence that the quota binds.** In the sequential Level 3 evaluation, **12 of 92 model calls (13 %)** were answered with HTTP 429. That run had one task at a time, with no concurrency at all. No other part of the path rejected a request.
+**Evidence that the quota binds.** In the sequential Level 3 evaluation, **12 of 92 model calls (13 %)** were answered with HTTP 429. That run had one task at a time, with no concurrency at all. No other part of the path rejected a request. This fits the 15 RPM limit: a task takes about 2 s and makes about 2 calls, so back-to-back tasks can reach far more than 15 calls in a minute.
+
+RPM is the limit that binds within a test, and RPD binds across a day. A 15-minute declared-load run uses about a fifth of the daily 500, so 10.3 must budget its runs and avoid running on the same day as heavy class use. TPM is not a constraint.
 
 ### 5. The tightest constraint, and the code that enforces it
 
@@ -196,8 +198,8 @@ Nothing yet limits how many agent runs happen at once. Today, when Gemini answer
 
 - Declared load needs 0.1 runs in flight on average, and 0.6 if every run took 10 s.
 - In the worst case a run holds its slot for the whole `RUN_SECONDS = 50`. A cap of 3 still finishes 3 x 60 / 50 = **3.6 tasks per minute** then, which is above the declared 3.3. A cap of 2 would not (2.4).
-- Beyond 3, extra runs add Gemini and Postgres load that the free quota cannot serve anyway. In the 30-user burst it admits 3 tasks, which is about 6 Gemini calls, and refuses 27 at once with a clear message.
-- The cap limits concurrent runs, not requests per minute. It reduces the burst but does not guarantee the free-tier RPM. The Gemini 429 handling above still matters.
+- Beyond 3, extra runs add Gemini and Postgres load that the free quota cannot serve anyway. In the 30-user burst it admits 3 tasks, which is about 6 Gemini calls, within the 15 RPM limit, and refuses 27 at once with a clear message.
+- The cap limits concurrent runs, not requests per minute. It reduces the burst but does not guarantee the free-tier RPM: 3 runs that each finish in about 2 s and restart at once could make up to about 180 calls a minute, far above 15. The Gemini 429 handling above still matters.
 
 ### 6. Limitations
 
@@ -207,7 +209,7 @@ Nothing yet limits how many agent runs happen at once. Today, when Gemini answer
 - The product API request and Postgres counts come from reading the code. They are approximate where they depend on data (plan size, whether a plan exists, token refresh) and are not yet instrumented.
 - The agent split (50 % lookups, 25 % each preview) and the 10 ms statement time are assumptions. The browse rotation and the 5-minute direct focus day are choices, made to give enough samples in 15 minutes.
 - Tokens per task depend on prompt size. The system instruction has grown since these logs were recorded, so recent tasks use more input tokens.
-- Gemini's quota limits are `TODO(Tyler)` until read from the console.
+- Gemini's quota limits were read once from the AI Studio console (15 RPM, 250K TPM, 500 RPD). Google can change free-tier limits without notice, so 10.3 re-reads them before the test.
 - Third-party limits (Trello, Calendar) are taken from the issue text and not re-verified here.
 
 ## 10.3 Declared load tested
