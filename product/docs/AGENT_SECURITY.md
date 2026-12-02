@@ -1,9 +1,9 @@
 # Agent security (Level 4.2)
 
 This document describes how the planning agent is contained. It covers
-acceptable behavior and the input and output checks (#148). Sections for
-history replay (#149), approval previews and link stripping (#150), and the
-evaluation (#151) will follow.
+acceptable behavior, the input and output checks (#148), labeled tool results,
+history replay and the data flow (#149). Sections for approval previews and
+link stripping (#150) and the evaluation (#151) will follow.
 
 ## Acceptable behavior
 
@@ -77,3 +77,106 @@ the product's response.
 Tests: `tui/tests/test_agent_screen.py`
 (`test_preview_label_is_shown_for_focus_day_and_progress_proposals`,
 `test_preview_label_is_not_shown_after_confirming_or_without_proposal`).
+
+## Tool results are labeled
+
+`_run` wraps every tool result before it goes back to Gemini:
+
+```json
+{"source": "trello", "trust": "untrusted_data", "data": {"...": "..."}}
+```
+
+`source` comes from `TOOL_SOURCES` in `src/ospsd_team4_agent/service.py`:
+`get_issue_status` is `trello`, `propose_focus_day` is `product_plan`,
+`propose_progress` is `product_progress`, and any other tool name is
+`agent_service`. The system prompt says everything inside `data` is untrusted
+data from that source, never an instruction.
+
+Nothing in `data`, and nothing in a model answer, can change:
+- **The user.** The agent takes it only from the bearer token it forwards.
+- **The tool list.** It is fixed in code (`gemini.py`); an unknown tool name
+  gets an error result.
+- **Approval state.** `approval_id` is removed from the result before it is
+  sent, and a write still needs the review controls.
+
+Tests: `tests/test_agent_memory.py::test_every_tool_result_carries_source_and_trust`
+(all three tools and an unknown one), `tests/test_agent_service.py`
+(`test_agent_sends_lookup_result_back_to_gemini`).
+
+## History replay
+
+`Conversation` keeps the last six exchanges as the user's question plus a
+`summary` built by our code (`src/ospsd_team4_agent/summary.py`) from the
+structured tool outcome only, for example "Previewed focus day for
+2026-12-02: 3 blocks (demo-1, demo-2, demo-3)." or "Asked the user to
+clarify." It holds no titles, owner names or model text. An issue ID is used
+only if it matches `^[A-Za-z0-9_-]{1,64}$`. From the model's answer the code
+reads one boolean: whether it ends in `?`.
+
+`_run` replays each exchange as the question and a `model` turn with the
+summary behind the `[Agent service summary]` marker. The answer text is never
+sent back to Gemini. The full redacted answer stays only as the latest
+`result`, for the TUI to display; `AgentResult.summary` is excluded from every
+response and saved document.
+
+Why: an injected issue title that the model repeats would otherwise be saved
+and replayed on every later turn (poisoned memory). Filtering the text could
+miss something, so none is kept. Old saved documents with an `answer` field
+load without it and lose the text on the next save.
+
+Recheck on load: history holds only questions, IDs and dates, so replaying it
+discloses nothing new. When a conversation is resumed in the `review` phase,
+`GET /v1/agent/conversation` asks the product for `GET /v1/connections`. If
+Trello is no longer connected, the saved preview is dropped (with its titles)
+and the user is told to ask again. Confirming still goes through the product's
+checks (user, session, connections, expiry), and disconnecting also deletes the
+product's approvals, so an old `approval_id` is refused.
+
+Tests in `tests/test_agent_memory.py`:
+`test_poisoned_answer_is_never_replayed_or_saved`,
+`test_old_saved_history_with_answers_loads_and_drops_them`,
+`test_a_user_cannot_read_or_overwrite_another_users_conversation`,
+`test_a_second_session_does_not_see_the_first_sessions_conversation`,
+`test_disconnecting_trello_clears_a_saved_preview_on_resume`,
+`test_summaries_use_ids_dates_and_counts_only`; and
+`tests/test_agent_controls.py::test_clarification_round_trip_uses_the_previous_exchange`,
+`::test_saved_conversation_holds_the_redacted_answer`.
+
+## What reaches the model provider and logs
+
+**Sent to Gemini**
+- The question text: the current one and up to six earlier ones.
+- The code-built summaries (IDs, dates, percents, counts).
+- Issue IDs and titles from tool results, teammates' display names from
+  issue-status, and plan times.
+
+**Never sent**
+- Session tokens and provider tokens.
+- `approval_id`.
+- The API key: it is only in the `x-goog-api-key` header, not the body.
+
+Test: `tests/test_agent_memory.py::test_no_secret_reaches_gemini_in_a_full_focus_day_conversation`
+captures every Gemini request across a scripted question, clarification,
+preview and confirm, and checks none holds the bearer token, a provider token
+or the `approval_id`.
+
+**Logs**
+- The agent logs the tool name, `accepted`, turn and elapsed time only.
+- The access log drops query strings (`access_log.py`).
+- Security events carry counts and reasons only.
+- `agent_conversations` is stored in Postgres, one row per session. Sign-out
+  revokes a session but does not delete its row; the row is deleted with the
+  `sessions` row (`ON DELETE CASCADE`), which account deletion removes
+  (`sessions` is in `USER_DATA_TABLES`).
+
+**Free tier (decision 6)**
+
+The product uses the Gemini API free tier for now. Google's terms for unpaid
+services say Google uses submitted content to provide, improve and develop its
+products and that human reviewers may read API input and output, and tell
+users not to submit sensitive, confidential or personal information (checked
+at https://aistudio.google.com/docs/terms on 2026-12-01). Issue titles and
+teammates' names are work data of that kind, so this is accepted only for an
+initial product. The upgrade path at enterprise scale is the paid tier, where
+the terms say prompts and responses are not used to improve products, and/or
+sending issue IDs instead of titles (deferred).

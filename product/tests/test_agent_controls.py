@@ -189,11 +189,14 @@ def test_review_survives_restart_and_cancel_or_repeat_is_safe(
     }
     with TestClient(product_app) as first:
         session = app_support.sign_in(first.app)
+        app_support.connect_all(first.app, session.user_id, "tyler")
         headers = session.headers
         doc = {
             "phase": "review",
             "result": reviewed,
-            "history": [{"question": "Which one?", "answer": "demo-1 or demo-2?"}],
+            "history": [
+                {"question": "Which one?", "summary": "Asked the user to clarify."}
+            ],
         }
         assert (
             first.put(
@@ -352,7 +355,10 @@ def test_clarification_round_trip_uses_the_previous_exchange(
         if len(contents) == 1:
             part = {"text": clarification}
         elif contents[-1]["parts"][0].get("text") == followup:
-            assert contents[-2]["parts"][0]["text"] == clarification
+            assert contents[-2]["parts"][0]["text"] == (
+                agent.SUMMARY_MARKER + "Asked the user to clarify."
+            )
+            assert clarification not in json.dumps(contents)
             part = {"functionCall": {"name": "propose_focus_day", "args": tool_args}}
         else:
             part = {"text": "Review the proposed schedule."}
@@ -421,6 +427,9 @@ def test_saved_conversation_holds_the_redacted_answer(
         assert response.json() == {"answer": redacted}
 
         saved = product.get("/v1/agent-context", headers=session.headers).json()
-        assert saved["document"]["history"][-1]["answer"] == redacted
+        assert saved["document"]["history"][-1] == {
+            "question": "Status of demo-1?",
+            "summary": "Replied without using a tool.",
+        }
         assert saved["document"]["result"]["answer"] == redacted
         assert "evil.test" not in json.dumps(saved)
