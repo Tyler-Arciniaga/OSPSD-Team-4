@@ -86,6 +86,7 @@ class AgentProposal:
     approval_id: UUID | None
     day: str
     plan: Plan
+    doc_preview: str
 
 
 @dataclass(frozen=True)
@@ -139,6 +140,7 @@ class FocusDayResult:
     approval_id: str | None = None
     # The connections the run used, sent back in `replay` (#116).
     connection_ids: dict[str, str] | None = None
+    doc_preview: str | None = None
 
     @property
     def proposes(self) -> bool:
@@ -331,6 +333,7 @@ def parse_focus_day(
         if proposed and (plan is None or created or doc is not None):
             raise _Unexpected
         approval_id = _str(data.get("approval_id")) if proposed else None
+        doc_preview = _str(data.get("doc_preview")) if proposed else None
         raw_ids = data.get("connection_ids")
         connection_ids = (
             None
@@ -355,6 +358,7 @@ def parse_focus_day(
             trace_id=trace_id,
             approval_id=approval_id,
             connection_ids=connection_ids,
+            doc_preview=doc_preview,
         )
     except _Unexpected:
         return RequestFailure("unexpected", http_status, trace_id=trace_id)
@@ -982,6 +986,7 @@ class ApiClient:
                     approval_id=UUID(_str(raw_id)) if raw_id is not None else None,
                     day=_str(proposal.get("day")),
                     plan=parse_plan(proposal.get("plan")),
+                    doc_preview=_str(proposal.get("doc_preview")),
                 ),
             )
         except _Unexpected, ValueError:

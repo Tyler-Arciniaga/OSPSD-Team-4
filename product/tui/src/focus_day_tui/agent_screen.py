@@ -36,6 +36,8 @@ class AgentScreen(Screen[None]):
         )
         with VerticalScroll():
             yield Static("", id="agent-answer", markup=False)
+            yield Static("", id="agent-doc-heading")
+            yield Static("", id="agent-doc-preview", markup=False)
         button = Button("Approve focus day", id="agent-approve", variant="primary")
         button.display = False
         yield button
@@ -74,6 +76,7 @@ class AgentScreen(Screen[None]):
         )
 
     def show_reply(self, result: AgentReply | RequestFailure) -> None:
+        self.clear_proposal()
         answer = self.query_one("#agent-answer", Static)
 
         if isinstance(result, RequestFailure):
@@ -101,6 +104,11 @@ class AgentScreen(Screen[None]):
                 lines.append("No scheduled blocks.")
             if proposal.plan.unscheduled:
                 lines.append("Unscheduled: " + ", ".join(proposal.plan.unscheduled))
+
+            self.query_one("#agent-doc-heading", Static).update(
+                "Standup document preview:"
+            )
+            self.query_one("#agent-doc-preview", Static).update(proposal.doc_preview)
             label = "Approve focus day"
         self.query_one("#agent-approve", Button).label = label
         answer.update("\n".join(lines))
@@ -112,6 +120,8 @@ class AgentScreen(Screen[None]):
     def clear_proposal(self) -> None:
         self.pending = None
         self.query_one("#agent-approve", Button).display = False
+        self.query_one("#agent-doc-heading", Static).update("")
+        self.query_one("#agent-doc-preview", Static).update("")
 
     @on(Button.Pressed, "#agent-approve")
     def approve(self) -> None:

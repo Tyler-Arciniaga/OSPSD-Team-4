@@ -15,6 +15,7 @@ from typing import Any
 DAY = "2026-11-19"
 ZONE = "America/New_York"
 APPROVAL_ID = "0b9e6c6a-5d0e-4f6e-9a55-3f3f4a4b7c11"
+DOC_PREVIEW = "# Standup\n\n- `demo-1` [bold] [link=review.example]reference[/link]  \n"
 # The connection row ids a run used (#116), sent back in `replay`.
 CONNECTION_IDS = {
     "trello": "c1f0a0a2-0000-4000-8000-000000000001",
@@ -75,6 +76,7 @@ PROPOSED: dict[str, Any] = {
     ],
     "plan": OK["plan"],
     "approval_id": APPROVAL_ID,
+    "doc_preview": DOC_PREVIEW,
     "issues_truncated": False,
 }
 
