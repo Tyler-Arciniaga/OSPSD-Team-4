@@ -138,7 +138,9 @@ jobs:
           EXPECTED_VERSION: ${{ needs.resolve.outputs.version }}
         run: |
           ./dist/"${{ matrix.file }}" --help
-          test "$(./dist/"${{ matrix.file }}" --version)" = "focus-day $EXPECTED_VERSION"
+          # tr: the Windows executable ends its lines with \r\n, which
+          # $(...) would keep.
+          test "$(./dist/"${{ matrix.file }}" --version | tr -d '\r')" = "focus-day $EXPECTED_VERSION"
 
       - name: Upload the binary
         uses: actions/upload-artifact@v4
@@ -189,10 +191,15 @@ jobs:
         run: |
           python3 product/tui/packaging/release.py notes "$VERSION" > notes.md
           chmod +x assets/focus-day-*
-          gh release create "$GITHUB_REF_NAME" assets/* \
-            --verify-tag \
-            --title "focus-day $VERSION" \
-            --notes-file notes.md
+          # Re-running a failed job must not fail because the release exists.
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" assets/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" assets/* \
+              --verify-tag \
+              --title "focus-day $VERSION" \
+              --notes-file notes.md
+          fi
 
       # The Homebrew and Scoop jobs read the hashes from here.
       - name: Keep SHA256SUMS for the package jobs
@@ -234,6 +241,8 @@ jobs:
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: product/tui/dist/
+          # A re-run after a partial upload must not fail on files PyPI has.
+          skip-existing: true
 
   homebrew:
     needs: [resolve, release]
@@ -248,6 +257,15 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: sha256sums
+
+      - name: Check that the packaging token is set
+        env:
+          PACKAGING_REPO_TOKEN: ${{ secrets.PACKAGING_REPO_TOKEN }}
+        run: |
+          if [ -z "$PACKAGING_REPO_TOKEN" ]; then
+            echo "::error::Secret PACKAGING_REPO_TOKEN is not set; see product/docs/DEPLOYMENT.md, Releasing the TUI."
+            exit 1
+          fi
 
       - name: Check out the tap
         uses: actions/checkout@v7
@@ -266,7 +284,8 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add Formula/focus-day.rb
-          git commit -m "focus-day $VERSION"
+          # Nothing to commit when a re-run renders the same formula.
+          git diff --cached --quiet || git commit -m "focus-day $VERSION"
           git push
 
   scoop:
@@ -282,6 +301,15 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: sha256sums
+
+      - name: Check that the packaging token is set
+        env:
+          PACKAGING_REPO_TOKEN: ${{ secrets.PACKAGING_REPO_TOKEN }}
+        run: |
+          if [ -z "$PACKAGING_REPO_TOKEN" ]; then
+            echo "::error::Secret PACKAGING_REPO_TOKEN is not set; see product/docs/DEPLOYMENT.md, Releasing the TUI."
+            exit 1
+          fi
 
       - name: Check out the bucket
         uses: actions/checkout@v7
@@ -300,5 +328,6 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add bucket/focus-day.json
-          git commit -m "focus-day $VERSION"
+          # Nothing to commit when a re-run renders the same manifest.
+          git diff --cached --quiet || git commit -m "focus-day $VERSION"
           git push
