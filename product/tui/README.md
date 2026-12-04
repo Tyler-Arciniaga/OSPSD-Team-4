@@ -21,6 +21,35 @@ Screens available now:
 
 The Progress screen comes with its endpoint (#86).
 
+## Installation
+
+Packaging status: each channel below installs the same `focus-day` release.
+Installing from source is one option, not the only one. The tracking issue
+is [#182](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/182).
+
+| Platform | Channel | Command | Needs | Status |
+| --- | --- | --- | --- | --- |
+| macOS (Apple silicon, Intel) | Homebrew | `brew install tyler-arciniaga/tap/focus-day` | Homebrew | Planned (#182) |
+| Linux (x64) | Homebrew | `brew install tyler-arciniaga/tap/focus-day` | Homebrew | Planned (#182) |
+| Windows (x64) | Scoop | `scoop bucket add team4 https://github.com/Tyler-Arciniaga/scoop-bucket` then `scoop install focus-day` | Scoop | Planned (#182) |
+| Windows, macOS, Linux | GitHub Releases | Download the `focus-day` binary for your OS from [Releases](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/releases) | Nothing | Planned (#182) |
+| Any OS with Python tooling | PyPI | `uv tool install focus-day-tui` or `pipx install focus-day-tui` | uv or pipx | Planned (#182) |
+| Any OS | Source | See [Getting started](#getting-started) | git, uv | Available |
+
+Every release will list a `SHA256SUMS` file next to its binaries. Check
+your download against it before running it:
+
+```sh
+# macOS / Linux
+shasum -a 256 -c SHA256SUMS --ignore-missing
+# Windows (PowerShell): compare with the line for your file in SHA256SUMS
+Get-FileHash .\focus-day-windows-x64.exe -Algorithm SHA256
+```
+
+The binaries will not be code-signed, so macOS Gatekeeper and Windows
+SmartScreen will warn the first time you open one. Until the packaged releases
+ship, install from source as below.
+
 ## Getting started
 
 To use the deployed product instead of a local API, follow [GETTING_STARTED.md](../docs/GETTING_STARTED.md).
