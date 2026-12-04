@@ -1,5 +1,8 @@
 # Level 3 agent workflows
 
+See [Agent security](AGENT_SECURITY.md#evaluation) for the Level 4.2 boundary
+checks and evaluation. The evidence below is the original Level 3 run.
+
 A signed-in user can ask the Agent tab three kinds of questions: “When am I working on this issue?”, “What could I work on tomorrow?”, and “I have one quarter of this issue left. What would change?”
 
 The terminal UI (TUI) sends the question to `POST /v1/agent/messages`. Gemini selects a tool, the agent validates its arguments, and the product API executes the request under the user's session. For Focus Day and Report Progress, the user reviews the proposed changes before approving them.
