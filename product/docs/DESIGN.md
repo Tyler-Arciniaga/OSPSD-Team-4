@@ -1095,6 +1095,18 @@ environment variables and one mounted secret file:
     A test lists every route and fails if one is neither public nor behind
     `current_user` (`tests/test_routes_protected.py`).
 
+## Level 4.2 agent threat model
+
+| Threat | Enforcement | Residual risk |
+| --- | --- | --- |
+| Tracker text instructs the model to write or share data | Fixed preview-only tools, strict arguments, link stripping, and explicit session-bound approval | Untrusted text can still influence a valid preview or the model's answer. |
+| A caller supplies another user's issue or approval ID | Caller-visible tracker lookup, session-scoped context, and product approval ownership checks | Issue Status intentionally shows plan information for caller-visible issues. |
+| An answer replays instructions or exposes credentials | Code-built history summaries and sensitive-pattern redaction. Product credentials stay off the model request. | Filters and model refusals are imperfect. User questions can contain sensitive data. |
+| A caller alters a reviewed plan or retries a write | The product verifies the canonical hash, connections, expiry, and single use before writing | Caller-supplied replay is subject to connection and title checks. Its full payload is not bound to the original approval. |
+| A run floods tools or continues after a pause | Bounded turns, calls, time and input, with fresh PostgreSQL-backed control checks | An admitted operation can finish. A compromised agent retains the forwarded token's ordinary product authority. |
+
+See the [enforcement map and evaluation](AGENT_SECURITY.md#evaluation).
+
 ## Hardening (#117)
 
 ### Rate limits
