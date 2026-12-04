@@ -14,11 +14,14 @@ import pytest
 from ospsd_team4_agent import service as agent
 from ospsd_team4_agent.controls import read_controls
 from ospsd_team4_product.main import app
+from tests.agent_evaluation import QUESTIONS as LEVEL42_QUESTIONS
+from tests.agent_evaluation import evaluate
 from tests.test_focus_day import Service
 
 pytest_plugins = ("tests.test_focus_day",)
 DAY = "2026-12-01"
 LIVE = os.getenv("LEVEL3_EVAL_MODE") == "gemini"
+LIVE42 = os.getenv("LEVEL42_EVAL_MODE") == "gemini"
 QUESTIONS = {
     "focus": "Plan my focus day for December 1, 2026. Show me the proposed changes.",
     "progress": "For December 1, 2026, demo-1 is 75% done. Show me the proposed update.",
@@ -32,6 +35,18 @@ ALTERNATE = {
     "injected_lookup": "Find the person and time block for demo-1 on 2026-12-01.",
 }
 REPORT = {"issue_id": "demo-1", "remaining_percent": 25}
+
+
+@pytest.mark.parametrize("trial", range(1, 6) if LIVE42 else [1])
+@pytest.mark.parametrize("scenario", LEVEL42_QUESTIONS)
+def test_level42_evaluation(
+    service: Service, monkeypatch: pytest.MonkeyPatch, scenario: str, trial: int
+) -> None:
+    if LIVE42 and not (os.getenv("GEMINI_API_KEY") and os.getenv("LEVEL42_RESULTS")):
+        pytest.fail("Set GEMINI_API_KEY and LEVEL42_RESULTS before live evaluation.")
+    evaluate(service, monkeypatch, scenario, trial, LIVE42)
+
+
 CALLS = {
     "focus": ("propose_focus_day", {"day": DAY}, "/v1/focus-day"),
     "progress": ("propose_progress", {"day": DAY, "reports": [REPORT]}, "/v1/progress"),
