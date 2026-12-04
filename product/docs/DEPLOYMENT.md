@@ -640,3 +640,80 @@ Manual product workflows remain available. The next check observes a change
 without a restart. Check affected records for any operation already admitted
 before re-enabling. Pending approvals still expire normally. The switch
 does not revoke the user's session token or cancel an admitted operation.
+
+## Releasing the TUI
+
+The service above deploys on every merge to `main`. The TUI (`focus-day`)
+does not: users install a numbered release and update it themselves.
+`.github/workflows/release-tui.yml` builds and publishes one when a tag
+`focus-day-vX.Y.Z` is pushed. Install instructions for users are in
+[INSTALL.md](INSTALL.md) and [tui/README.md](../tui/README.md#installation).
+
+### Compatibility policy
+
+**All product and agent API changes stay backwards compatible with every
+released TUI version**, because a merge changes the deployed service at once
+but changes no installed TUI. A change that cannot be compatible must be
+marked **Breaking** in [tui/CHANGELOG.md](../tui/CHANGELOG.md) and in the
+release notes, with the minimum TUI version that works. Prefer adding
+fields and endpoints, and removing one only after the TUI versions that use
+it are no longer supported.
+
+### Cut a release
+
+1. On a branch, set `version` in `product/tui/pyproject.toml` (SemVer),
+   run `uv lock` in `product/tui`, and add a `## [X.Y.Z] - YYYY-MM-DD`
+   section to `product/tui/CHANGELOG.md` (move the `Unreleased` entries into
+   it, and update the link references at the bottom). Merge it after
+   the usual checks.
+2. The release coordinator picks the exact commit on `main`, then pushes an
+   annotated tag (AGENTS.md, Release workflow):
+
+   ```sh
+   git tag -a focus-day-vX.Y.Z -m "focus-day X.Y.Z" <commit>
+   git push origin focus-day-vX.Y.Z
+   ```
+
+3. Watch **Actions, Release (TUI)**. It fails at `resolve` if the tag differs
+   from `pyproject.toml` or the changelog has no section for it. Then it
+   runs the product checks, builds the four binaries, publishes the GitHub
+   Release (changelog section as notes, `SHA256SUMS`, provenance
+   attestations), publishes to PyPI, and pushes the Homebrew formula and
+   Scoop manifest. Nobody edits those by hand.
+4. Another teammate checks the release from a clean machine (below).
+
+Tags are never moved or reused. To correct a release, publish a new version.
+If a package job fails after the GitHub Release exists, fix the cause and run
+the failed job again; do not re-tag.
+
+### One-time setup (human only)
+
+The workflow cannot create these. Do them before the first tag:
+
+1. **PyPI name.** Confirm `focus-day-tui` is free on <https://pypi.org>. If
+   it is taken, rename `name` in `product/tui/pyproject.toml` (and the
+   `--copy-metadata`, `version()` and `pypi` environment URL that use it) and
+   the install commands in the docs.
+2. **PyPI Trusted Publisher.** On PyPI, add a *pending* publisher for the
+   project: owner `Tyler-Arciniaga`, repository `OSPSD-Team-4`, workflow
+   `release-tui.yml`, environment `pypi`
+   (<https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/>).
+3. **GitHub environment.** Create the environment `pypi` in this repository
+   (Settings, Environments). Optionally require a reviewer.
+4. **Tap and bucket repositories.** Create the public repositories
+   `Tyler-Arciniaga/homebrew-tap` and `Tyler-Arciniaga/scoop-bucket`, each
+   with an initial commit on its default branch (an empty README is enough).
+5. **`PACKAGING_REPO_TOKEN`.** Create a fine-grained personal access token
+   limited to those two repositories with **Contents: Read and write**, and
+   add it as the repository secret `PACKAGING_REPO_TOKEN`. The `homebrew`
+   and `scoop` jobs fail at checkout if it is missing or expired.
+
+### Verify a release on a clean machine
+
+For each of Windows, macOS and Linux, a teammate who did not cut the release
+follows only [INSTALL.md](INSTALL.md) on a machine (or VM) without the
+repository or developer tools: install, verify the checksum, handle the
+first-run warning, run `focus-day --version`, and sign in. Record the OS,
+version, method and result as evidence in
+`product/docs/evidence/tui-install-<version>.md`. Also check one install by
+each of Homebrew, Scoop and `uv tool install`.

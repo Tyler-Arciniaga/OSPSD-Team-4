@@ -1,0 +1,36 @@
+# Homebrew formula for focus-day, rendered by packaging/release.py from the
+# release's SHA256SUMS and pushed to Tyler-Arciniaga/homebrew-tap by
+# .github/workflows/release-tui.yml. Do not edit it in the tap by hand.
+class FocusDay < Formula
+  desc "Terminal UI to plan and book a focus day"
+  homepage "https://github.com/Tyler-Arciniaga/OSPSD-Team-4/tree/main/product/tui"
+  version "$version"
+  license :cannot_represent
+
+  on_macos do
+    on_arm do
+      url "$url_macos_arm64"
+      sha256 "$sha_macos_arm64"
+    end
+    on_intel do
+      url "$url_macos_x64"
+      sha256 "$sha_macos_x64"
+    end
+  end
+
+  on_linux do
+    on_intel do
+      url "$url_linux_x64"
+      sha256 "$sha_linux_x64"
+    end
+  end
+
+  def install
+    # The release asset is a single self-contained executable.
+    bin.install Dir["focus-day-*"].first => "focus-day"
+  end
+
+  test do
+    assert_match version.to_s, shell_output("#{bin}/focus-day --version")
+  end
+end

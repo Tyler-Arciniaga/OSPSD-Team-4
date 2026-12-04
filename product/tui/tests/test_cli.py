@@ -2,6 +2,7 @@
 
 import subprocess
 import sys
+from importlib.metadata import version
 
 import pytest
 
@@ -10,8 +11,24 @@ from focus_day_tui.cli import parse_args
 
 def test_defaults() -> None:
     args = parse_args([], environ={})
-    assert args.api_url == "http://localhost:8000"
+    # The deployed service, so an installed binary works with no flags.
+    assert args.api_url == "https://ospsd-team4-product.onrender.com"
+    assert args.agent_url == "https://ospsd-team4-product-agent.onrender.com"
     assert args.timeout == 60
+
+
+def test_the_environment_sets_the_agent_url() -> None:
+    args = parse_args([], environ={"FOCUS_DAY_AGENT_URL": "http://localhost:8003/"})
+    assert args.agent_url == "http://localhost:8003"
+
+
+def test_version_prints_the_package_version(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        parse_args(["--version"], environ={})
+    assert exit_info.value.code == 0
+    assert capsys.readouterr().out == f"focus-day {version('focus-day-tui')}\n"
 
 
 def test_the_environment_sets_the_api_url() -> None:

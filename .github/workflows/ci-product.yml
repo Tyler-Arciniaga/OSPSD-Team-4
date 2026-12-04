@@ -126,7 +126,7 @@ jobs:
         run: uv run --locked ruff format --check .
 
       - name: Run type checks
-        run: uv run --locked mypy src tests
+        run: uv run --locked mypy src tests packaging
 
       - name: Run tests
         run: uv run --locked pytest

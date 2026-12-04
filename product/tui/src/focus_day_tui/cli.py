@@ -1,5 +1,8 @@
-"""`focus-day [--api-url URL] [--timeout SECONDS] [--store-token-in-file]
-[--sign-out | --sign-out-all]`: open the TUI, or sign out.
+"""`focus-day [--api-url URL] [--agent-url URL] [--timeout SECONDS]
+[--store-token-in-file] [--sign-out | --sign-out-all] [--version]`: open the
+TUI, sign out, or print the version.
+
+With no options it talks to the deployed service (app.py: DEFAULT_API_URL).
 
 Launch options are checked before the UI opens; a bad one exits with code 2
 and a usage message (argparse's behavior). An unreachable API does not stop
@@ -16,6 +19,7 @@ import asyncio
 import os
 import sys
 from collections.abc import Mapping, Sequence
+from importlib.metadata import version
 
 import httpx
 
@@ -60,6 +64,13 @@ def parse_args(
     parser = argparse.ArgumentParser(
         prog="focus-day",
         description="Plan and book a focus day through the product API.",
+    )
+    parser.add_argument(
+        "--version",
+        action="version",
+        # Read from the installed package's metadata, so it always equals
+        # pyproject.toml; the PyInstaller build bundles it (packaging/).
+        version=f"focus-day {version('focus-day-tui')}",
     )
     parser.add_argument(
         "--api-url",
