@@ -94,8 +94,10 @@ from focus_day_tui.status_screen import StatusScreen
 from focus_day_tui.tabs import Tab, tab_line
 from focus_day_tui.zones import system_timezone
 
-DEFAULT_API_URL = "http://localhost:8000"
-DEFAULT_AGENT_URL = "http://localhost:8003"
+# The deployed service, so an installed `focus-day` works with no flags.
+# Local development overrides them (README.md, "Local development").
+DEFAULT_API_URL = "https://ospsd-team4-product.onrender.com"
+DEFAULT_AGENT_URL = "https://ospsd-team4-product-agent.onrender.com"
 DEFAULT_TIMEOUT = 60.0
 STATUS_SCREEN = "status"
 AGENT_SCREEN = "agent"

@@ -128,6 +128,12 @@ GitHub Actions is configured to run linting, formatting checks, type checking, a
 
 ## Installation
 
+To install the Focus Day terminal app (`focus-day`, in `product/tui/`) with
+Homebrew, Scoop, PyPI or a downloaded binary, see its
+[installation matrix](product/tui/README.md#installation) and the
+[per-OS guide](product/docs/INSTALL.md). The rest of this section installs
+the HW2 issue service.
+
 The project requires Python 3.11.5 or newer. Local checks were verified
 with Python 3.13.5 and uv 0.12.17; CI uses those same versions.
 

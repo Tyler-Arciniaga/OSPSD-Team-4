@@ -21,7 +21,8 @@ storage is Team 3's Dropbox package, each chosen by configuration.
 | [docs/ERRORS.md](docs/ERRORS.md) | Every error the service can return, and every startup error |
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | The release pipeline, Terraform and the one-time human setup |
 | [docs/evidence/](docs/evidence/) | Partner installs, the Dropbox round trip, a live focus-day run, a storage swap to Team 1's package, a controlled calendar failure, the TUI walkthrough, the Clerk setup |
-| [tui/README.md](tui/README.md) | `focus-day`, the terminal interface: getting started, screens, key bindings |
+| [tui/README.md](tui/README.md) | `focus-day`, the terminal interface: [installation matrix](tui/README.md#installation) (Homebrew, Scoop, PyPI, binaries), screens, key bindings |
+| [docs/INSTALL.md](docs/INSTALL.md) | Install `focus-day` on Windows, macOS or Linux, step by step: checksums, security warnings, upgrade, uninstall |
 
 This service is separate from the HW2 issue service at the repository root:
 it has its own dependencies, image and deployment. Everything below runs from

@@ -1,0 +1,304 @@
+# Release the focus-day TUI (product/tui/): publish standalone binaries, a
+# GitHub Release, a PyPI package, and the Homebrew and Scoop packages from a
+# version tag (product/docs/DEPLOYMENT.md, "Releasing the TUI").
+#
+# Runs only when a tag like focus-day-v1.0.0 is pushed, never on a merge. The
+# tag must equal `version` in product/tui/pyproject.toml, and CHANGELOG.md
+# must have a section for it; that section becomes the release notes.
+#
+# Stages, each starting only if the one before passed:
+#   1. resolve   Check the tag against pyproject.toml and the changelog.
+#   2. ci        The product checks (ci-product.yml) on this exact commit.
+#   3. build     One binary per OS on a native runner (PyInstaller does not
+#                cross-compile), each run once with --version and --help.
+#   4. release   SHA256SUMS, build provenance attestations (Sigstore), and the
+#                GitHub Release with the changelog section as its notes.
+#   5. pypi      The wheel and sdist, through PyPI Trusted Publishing (OIDC,
+#                no stored token): https://docs.pypi.org/trusted-publishers/
+#      homebrew  Render the formula and the Scoop manifest from SHA256SUMS
+#      scoop     (product/tui/packaging/release.py) and push them to the tap
+#                and bucket repositories, with no manual edit.
+#
+# Setup outside this repository (the tap and bucket repositories, the
+# PACKAGING_REPO_TOKEN secret, the `pypi` environment and the PyPI trusted
+# publisher) is listed in product/docs/DEPLOYMENT.md.
+
+name: Release (TUI)
+
+on:
+  push:
+    tags:
+      - "focus-day-v*"
+
+permissions:
+  contents: read
+
+# One release per tag; never cancelled halfway, so a release is not left
+# half published.
+concurrency:
+  group: release-tui-${{ github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  # The latest PyInstaller when this workflow was written; pinned so a new
+  # release of it cannot change what we ship. Bump it on purpose.
+  PYINSTALLER_VERSION: "6.22.3"
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      # release.py reads only the standard library, so no setup is needed.
+      - name: Check the tag against pyproject.toml
+        id: version
+        run: echo "version=$(python3 product/tui/packaging/release.py check-version "$GITHUB_REF_NAME")" >> "$GITHUB_OUTPUT"
+
+      - name: Check that the changelog has this version
+        run: python3 product/tui/packaging/release.py notes "${{ steps.version.outputs.version }}" > /dev/null
+
+  # The same checks as every product change, on the tagged commit.
+  ci:
+    needs: resolve
+    uses: ./.github/workflows/ci-product.yml
+    with:
+      skip_image_build: true
+    permissions:
+      contents: read
+
+  build:
+    needs: [resolve, ci]
+    name: build (${{ matrix.asset }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: product/tui
+
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            asset: focus-day-linux-x64
+            file: focus-day-linux-x64
+          - runner: macos-latest # Apple silicon
+            asset: focus-day-macos-arm64
+            file: focus-day-macos-arm64
+          - runner: macos-15-intel
+            asset: focus-day-macos-x64
+            file: focus-day-macos-x64
+          - runner: windows-latest
+            asset: focus-day-windows-x64
+            file: focus-day-windows-x64.exe
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up uv and Python
+        uses: astral-sh/setup-uv@v9.0.0
+        with:
+          version: "0.12.22"
+          python-version: "3.14.8"
+          working-directory: product/tui
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      # One self-contained executable. The TUI stylesheet and Textual's data
+      # are package data, and keyring finds its backends by name, so each is
+      # collected explicitly; --copy-metadata makes `--version` and keyring's
+      # backend discovery work in the bundle.
+      - name: Build the binary
+        shell: bash
+        run: >-
+          uv run --locked --with "pyinstaller==$PYINSTALLER_VERSION"
+          pyinstaller --onefile --clean --noconfirm
+          --name "${{ matrix.asset }}"
+          --collect-data focus_day_tui
+          --collect-data textual
+          --collect-submodules keyring
+          --copy-metadata keyring
+          --copy-metadata focus-day-tui
+          packaging/entry.py
+
+      # A binary that starts and reports the tagged version. The full TUI
+      # needs a terminal, so only the non-interactive paths run here.
+      - name: Smoke test the binary
+        shell: bash
+        env:
+          EXPECTED_VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          ./dist/"${{ matrix.file }}" --help
+          test "$(./dist/"${{ matrix.file }}" --version)" = "focus-day $EXPECTED_VERSION"
+
+      - name: Upload the binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: product/tui/dist/${{ matrix.file }}
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    needs: [resolve, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # create the release
+      id-token: write # sign the attestations
+      attestations: write
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Download the binaries
+        uses: actions/download-artifact@v4
+        with:
+          path: assets
+          merge-multiple: true
+
+      # `sha256sum -c` and `shasum -a 256 -c` read this format.
+      - name: Write SHA256SUMS
+        working-directory: assets
+        run: |
+          ls -l
+          sha256sum focus-day-* > SHA256SUMS
+          cat SHA256SUMS
+
+      # Lets a user prove a binary came from this workflow:
+      # gh attestation verify <file> --repo Tyler-Arciniaga/OSPSD-Team-4
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: assets/focus-day-*
+
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          python3 product/tui/packaging/release.py notes "$VERSION" > notes.md
+          chmod +x assets/focus-day-*
+          gh release create "$GITHUB_REF_NAME" assets/* \
+            --verify-tag \
+            --title "focus-day $VERSION" \
+            --notes-file notes.md
+
+      # The Homebrew and Scoop jobs read the hashes from here.
+      - name: Keep SHA256SUMS for the package jobs
+        uses: actions/upload-artifact@v4
+        with:
+          name: sha256sums
+          path: assets/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
+
+  pypi:
+    needs: [resolve, release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # The environment the PyPI trusted publisher is registered for.
+    environment:
+      name: pypi
+      url: https://pypi.org/project/focus-day-tui/${{ needs.resolve.outputs.version }}/
+    permissions:
+      contents: read
+      id-token: write # Trusted Publishing: PyPI exchanges this for a short-lived token
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up uv and Python
+        uses: astral-sh/setup-uv@v9.0.0
+        with:
+          version: "0.12.22"
+          python-version: "3.14.8"
+          working-directory: product/tui
+
+      - name: Build the wheel and sdist
+        working-directory: product/tui
+        run: uv build
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: product/tui/dist/
+
+  homebrew:
+    needs: [resolve, release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Download SHA256SUMS
+        uses: actions/download-artifact@v4
+        with:
+          name: sha256sums
+
+      - name: Check out the tap
+        uses: actions/checkout@v7
+        with:
+          repository: Tyler-Arciniaga/homebrew-tap
+          token: ${{ secrets.PACKAGING_REPO_TOKEN }}
+          path: tap
+
+      - name: Update the formula
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          mkdir -p tap/Formula
+          python3 product/tui/packaging/release.py formula "$VERSION" SHA256SUMS > tap/Formula/focus-day.rb
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/focus-day.rb
+          git commit -m "focus-day $VERSION"
+          git push
+
+  scoop:
+    needs: [resolve, release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Download SHA256SUMS
+        uses: actions/download-artifact@v4
+        with:
+          name: sha256sums
+
+      - name: Check out the bucket
+        uses: actions/checkout@v7
+        with:
+          repository: Tyler-Arciniaga/scoop-bucket
+          token: ${{ secrets.PACKAGING_REPO_TOKEN }}
+          path: bucket
+
+      - name: Update the manifest
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          mkdir -p bucket/bucket
+          python3 product/tui/packaging/release.py scoop "$VERSION" SHA256SUMS > bucket/bucket/focus-day.json
+          cd bucket
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add bucket/focus-day.json
+          git commit -m "focus-day $VERSION"
+          git push

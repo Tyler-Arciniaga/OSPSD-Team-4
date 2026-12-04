@@ -21,23 +21,47 @@ Screens available now:
 
 The Progress screen comes with its endpoint (#86).
 
-## Getting started
+## Installation
 
-To use the deployed product instead of a local API, follow [GETTING_STARTED.md](../docs/GETTING_STARTED.md).
+Pick the row for your computer. Every method installs the same `focus-day`,
+which talks to the deployed product by default, so it needs no flags or
+setup. The first sign-in is in [GETTING_STARTED.md](../docs/GETTING_STARTED.md);
+a step-by-step guide for each OS, with checksum verification and the
+first-run security warnings, is in [INSTALL.md](../docs/INSTALL.md).
+
+| OS | Method | Command |
+| --- | --- | --- |
+| macOS, Linux | Homebrew | `brew install tyler-arciniaga/tap/focus-day` |
+| Windows | Scoop | `scoop bucket add team4 https://github.com/Tyler-Arciniaga/scoop-bucket` then `scoop install focus-day` |
+| Any | [uv](https://docs.astral.sh/uv/) | `uv tool install focus-day-tui` |
+| Any | pipx (needs Python 3.14) | `pipx install focus-day-tui` |
+| Any | Download the binary | Get `focus-day-<os>-<arch>` and `SHA256SUMS` from the [latest release](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/releases?q=focus-day-v), then `shasum -a 256 -c SHA256SUMS --ignore-missing` (Windows: `Get-FileHash`). See [INSTALL.md](../docs/INSTALL.md) |
+| Any | Build from source | [Build from source](#build-from-source) |
+
+Release assets: `focus-day-windows-x64.exe`, `focus-day-macos-arm64`,
+`focus-day-macos-x64`, `focus-day-linux-x64`. The binaries are not code
+signed, so macOS and Windows warn the first time you run one
+([INSTALL.md](../docs/INSTALL.md) shows what to click). Check the installed
+version with `focus-day --version`; what changed is in
+[CHANGELOG.md](CHANGELOG.md), which also states the backwards-compatibility
+policy between releases of the TUI and the service.
+
+## Local development
+
+To use the deployed product, follow [GETTING_STARTED.md](../docs/GETTING_STARTED.md);
+the sections below run `focus-day` against an API on your own machine.
+
+### Build from source
 
 You need [uv](https://docs.astral.sh/uv/) 0.12.17 or newer. uv downloads
-Python 3.14 if you do not have it.
-
-### 1. Install
-
-From the repository root:
+Python 3.14 if you do not have it. From the repository root:
 
 ```sh
 cd product/tui
 uv sync
 ```
 
-### 2. Start the API with the fakes
+### Start the API with the fakes
 
 In a second terminal, start the product service with its in-memory
 providers and state store. They need no credentials or database, and the
@@ -63,40 +87,49 @@ uv run uvicorn ospsd_team4_product.main:app --port 8000
 (`POST /v1/focus-day` and `GET /v1/issue-status` return 401 without a
 session, 409 `reconnect_required` without a connection). focus-day signs in
 (see [Signing in](#signing-in)) and connects the providers on its
-Connections screen (step 4).
+Connections screen ([Connect your accounts](#connect-your-accounts)).
 
 Wait for `Application startup complete.` The Clerk values belong to the API
 only; the TUI never sees them. With placeholder values the API starts, but
-signing in (step 3) fails at Clerk.
+signing in fails at Clerk.
 
-### 3. Launch `focus-day`
+### Launch `focus-day`
+
+With no options `focus-day` uses the deployed service. To use the API you
+just started, point it at your machine (`FOCUS_DAY_AGENT_URL` is only needed
+for the agent screen, which needs the agent service from `product/`):
 
 Back in the first terminal (`product/tui`):
 
 ```sh
+export FOCUS_DAY_API_URL=http://localhost:8000
+export FOCUS_DAY_AGENT_URL=http://localhost:8003
 uv run focus-day
 ```
 
 The first time, focus-day asks you to sign in: press **Sign in with
 Google** and finish in your browser (see [Signing in](#signing-in)). After
-that the bottom panel says `Connected to http://localhost:8000.` If it says
-`Cannot reach the service at …`, the API from step 2 is not running or
+that the bottom panel says `Connected to http://localhost:8000.` (or the deployed
+URL, if you set no option). If it says
+`Cannot reach the service at …`, the API you started is not running or
 listens on another port; the app stays open, so start the API and submit.
 
 Launch options:
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `--api-url URL` | `$FOCUS_DAY_API_URL`, else `http://localhost:8000` | Where the product API runs |
+| `--api-url URL` | `$FOCUS_DAY_API_URL`, else `https://ospsd-team4-product.onrender.com` | Where the product API runs |
+| `--agent-url URL` | `$FOCUS_DAY_AGENT_URL`, else `https://ospsd-team4-product-agent.onrender.com` | Where the agent service runs |
 | `--timeout SECONDS` | `60` | How long to wait for each request |
 | `--store-token-in-file` | off | Keep your sign-in in `~/.config/focus-day/credentials.json` instead of the system keychain ([details](#no-keychain-linux)) |
 | `--sign-out` | | End this device's sessions and delete its stored sign-ins (keychain and file), then exit without opening the screen |
 | `--sign-out-all` | | End every session of your account, on every device, then exit |
+| `--version` | | Print the version and exit |
 
 A bad option (for example `--timeout soon`) prints the usage and exits with
 code 2 before the screen opens.
 
-### 4. Connect your accounts
+### Connect your accounts
 
 Press `n` for the Connections screen. It has one row per provider (Trello,
 Google Calendar and Dropbox) with its status, the connected account and,
@@ -155,7 +188,7 @@ focus-day never writes the authorize address, a token or the address's
 `state` to a log or a notification: the address goes to your browser and to
 that screen only.
 
-### 5. Plan a focus day
+### Plan a focus day
 
 ![The Focus day screen after a successful run](docs/focus-day.svg)
 
@@ -213,7 +246,7 @@ end before its start, …) is shown next to the field and nothing is sent.
 Problems the API finds are shown the same way when they belong to a field.
 Every error message says what to do next.
 
-### 6. Finish a run that stopped partway (Retry)
+### Finish a run that stopped partway (Retry)
 
 If the calendar or storage fails partway, the timeline shows which blocks
 were booked, which one failed and which were skipped, and the panel says
@@ -224,7 +257,7 @@ reopen the app, as long as the same account is signed in: a saved run is
 never offered to another account. With nothing to retry, `r` says
 `Nothing to retry.`
 
-To try it, restart the API in step 2 with a calendar that fails on its
+To try it, restart the API with a calendar that fails on its
 second booking:
 
 ```sh
@@ -235,9 +268,9 @@ uv run uvicorn ospsd_team4_product.main:app --port 8000
 Submit, press `b`, then press `r`. The run is recorded in
 [docs/evidence/tui-walkthrough.md](../docs/evidence/tui-walkthrough.md).
 
-### 7. Ask about an issue (Status)
+### Ask about an issue (Status)
 
-After a focus day is booked (step 5), press `Esc` then `s`. Type into
+After a focus day is booked, press `Esc` then `s`. Type into
 **Ask about an issue** and press `Enter`:
 
 - `design`: any part of an issue's title, in any case.
@@ -444,8 +477,26 @@ Same checks as CI (`.github/workflows/ci-product.yml`, job `tui`), from
 uv sync --locked
 uv run ruff check .
 uv run ruff format --check .
-uv run mypy src tests
+uv run mypy src tests packaging
 uv run pytest
+```
+
+### Releasing
+
+A version tag `focus-day-vX.Y.Z` builds the binaries, publishes the release,
+PyPI package, Homebrew formula and Scoop manifest
+(`.github/workflows/release-tui.yml`). The steps are in
+[DEPLOYMENT.md](../docs/DEPLOYMENT.md#releasing-the-tui); the helpers are
+`packaging/release.py` (tested in `tests/test_release_packaging.py`). To
+build the binary for your own OS with the release workflow's command, from
+`product/tui`:
+
+```sh
+uv run --locked --with "pyinstaller==6.22.3" pyinstaller --onefile --clean --noconfirm \
+  --name focus-day-local --collect-data focus_day_tui --collect-data textual \
+  --collect-submodules keyring --copy-metadata keyring --copy-metadata focus-day-tui \
+  packaging/entry.py
+./dist/focus-day-local --version
 ```
 
 The tests drive the app with Textual's `App.run_test()` and fake the API

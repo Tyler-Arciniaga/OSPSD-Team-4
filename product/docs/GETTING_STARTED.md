@@ -20,8 +20,8 @@ You never need any of the team's passwords or keys.
 You need:
 
 - A computer with a terminal and a web browser on that same computer.
-- `git`, and [uv](https://docs.astral.sh/uv/) 0.12.17 or newer. uv downloads
-  Python 3.14 by itself.
+- Nothing else to install first: section 2 installs a ready-made `focus-day`
+  program for Windows, macOS or Linux. You do not need `git`, `uv` or Python.
 - **Your group's shared Google account.** Each group uses one Google account
   for signing in and for Google Calendar.
 - **A Trello account** for your group.
@@ -66,31 +66,31 @@ Our support channel is a GitHub Discussions thread:
 
 ## 2. Install the app
 
-```sh
-git clone https://github.com/Tyler-Arciniaga/OSPSD-Team-4.git
-cd OSPSD-Team-4/product/tui
-uv sync
-```
+Follow the step-by-step guide for your computer: [INSTALL.md](INSTALL.md).
+It installs `focus-day`, checks that the download is ours, and explains the
+warning your computer shows the first time. When `focus-day --version`
+prints a version, come back here.
+
+Developers who want to run from source: see
+[tui/README.md](../tui/README.md#build-from-source).
 
 ## 3. Wake the services and start the app
 
 The product runs as two services on Render's free plan. They go to sleep
 after about 15 minutes without use, and waking one can take up to a minute.
-Wake both first, then start the app, all from `OSPSD-Team-4/product/tui`:
+Wake both first, then start the app:
 
 ```sh
-export FOCUS_DAY_API_URL=https://ospsd-team4-product.onrender.com
-export FOCUS_DAY_AGENT_URL=https://ospsd-team4-product-agent.onrender.com
-curl -sS "$FOCUS_DAY_API_URL/readyz"; echo
-curl -sS "$FOCUS_DAY_AGENT_URL/readyz"; echo
-uv run focus-day
+curl -sS https://ospsd-team4-product.onrender.com/readyz; echo
+curl -sS https://ospsd-team4-product-agent.onrender.com/readyz; echo
+focus-day
 ```
 
 Wait until both `curl` commands print `"status":"ready"`. If one hangs or
-fails, run it again after a few seconds.
+fails, run it again after a few seconds. On Windows, use `curl.exe` in
+PowerShell (plain `curl` is a different command there).
 
-The `export` lines last only for this terminal window. In a new terminal,
-run them again before `uv run focus-day`.
+`focus-day` uses these two services by default; you set nothing.
 
 ## 4. Sign in
 
@@ -111,7 +111,7 @@ once at startup and you sign in each time it starts. To keep the sign-in in
 a file that only you can read instead, start the app with:
 
 ```sh
-uv run focus-day --store-token-in-file
+focus-day --store-token-in-file
 ```
 
 Add that flag every time you start the app.
@@ -344,7 +344,7 @@ example the day after tomorrow.
 | `The plan changed since you reviewed it: here is the new one. Submit the form again to approve it.` | Cards or the list changed since you proposed. Submit again, review, then press `b`. |
 | `Submit the form again to see a new plan.` | Your approval expired or was already used. Submit again. |
 | `Your session ended. Sign in again.` | Sign in again (section 4). Your form keeps its values. |
-| `Cannot reach the service at ...` | Check your internet connection and that you ran the `export` lines in this terminal (section 3). Then run the `curl` commands. The app stays open. |
+| `Cannot reach the service at ...` | Check your internet connection, then run the `curl` commands from section 3. If you set `FOCUS_DAY_API_URL` earlier, unset it. The app stays open. |
 | `Press r to finish booking.` | A run stopped partway. Press `r` and only the missing blocks are booked. |
 | `Check the spelling, or search by ID with id:<issue id>.` | No card matched. Try part of the title, or `id:<id>`. |
 
@@ -354,9 +354,9 @@ example the day after tomorrow.
   confirm. For Google Calendar or Trello this removes your saved plans and
   pending approvals; events already in your calendar stay. For Dropbox it
   cancels pending approvals; your saved plans stay.
-- **Sign out** on this computer: `uv run focus-day --sign-out`, or press
+- **Sign out** on this computer: `focus-day --sign-out`, or press
   `Ctrl+P` and choose **Sign out**.
-- **Sign out everywhere**: `uv run focus-day --sign-out-all`.
+- **Sign out everywhere**: `focus-day --sign-out-all`.
 - **Delete your account**: press `u`, type your display name exactly, and
   press **Delete account**. It deletes everything Focus Day saved for you and
   cannot be undone.
