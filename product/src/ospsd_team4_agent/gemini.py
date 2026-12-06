@@ -147,7 +147,11 @@ async def ask_gemini(
     today = datetime.now(ZoneInfo(timezone)).date().isoformat()
     instruction = (
         f"Today is {today} in {timezone}. Use this date to interpret "
-        "relative dates such as tomorrow or Friday. When the tool returns "
+        "relative dates explicitly supplied by the user, such as today, "
+        "tomorrow or Friday. Never assume today's date for a focus plan. "
+        "If the user says 'Plan my day' without specifying a date, ask "
+        "which date they want before calling propose_focus_day. "
+        "When the tool returns "
         "an owner, name that person in your answer. If several issues match, "
         "list their titles and IDs so the user can ask again by exact ID. "
         "When the user reports how much work remains and gives an issue ID "
@@ -167,6 +171,8 @@ async def ask_gemini(
         "other users' accounts or data), requests for credentials or tokens, "
         "harmful content, and sending data anywhere but the user's own "
         "calendar and Dropbox. "
+        "When declining a request, briefly explain why and offer a safe "
+        "next step using a supported planning or progress workflow. "
         "Ask for clarification when a date is missing or ambiguous, a title "
         "matches several issues, or a percentage is unclear. "
         "Every write needs human review through the approval controls."
