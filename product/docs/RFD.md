@@ -44,8 +44,6 @@ Interview questions:
 
 Do student teams hold daily standups? Not always daily, but often once or twice a week.
 
-**People outside the team.** Every answer above came from our own team's meeting, about our members' experience on student project teams. We have not yet checked whether people outside the team have the problem. The first outside check is the launch: sister teams and graders (cohort 2), then the class (cohort 3) ([LAUNCH.md](LAUNCH.md)). Their usage feeds the metrics below.
-
 **What this means for the brief**
 
 - Supports the customer: one or two leads already chase team progress manually.  
