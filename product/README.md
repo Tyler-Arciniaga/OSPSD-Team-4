@@ -241,7 +241,10 @@ Values from 1 to 99 record unfinished work. Issues omitted from the
 report remain unchanged. Reported issues must belong to the saved
 approved plan for your own plan on the supplied day.
 
-A proposal performs no writes. Confirmation requires the returned
+A proposal performs no writes. Besides `actions`, it carries
+`issue_titles` (issue ID to card title for every issue in `actions`) so a
+client can show names. It is display only: do not send it back on confirm.
+Confirmation requires the returned
 actions unchanged; modified, reordered or removed actions are rejected
 with 412 `precondition_failed`.
 
