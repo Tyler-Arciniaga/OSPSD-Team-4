@@ -211,6 +211,9 @@ def get_model_turn(
         raise TypeError("Gemini returned no content.")
 
     parts = content.get("parts")
+    if allow_empty and parts is None:
+        # Gemini may omit `parts` on an empty turn.
+        return {**content, "parts": []}
     if not isinstance(parts, list) or (not parts and not allow_empty):
         raise ValueError("Gemini returned no response parts.")
 

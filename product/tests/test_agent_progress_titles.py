@@ -49,7 +49,7 @@ PRODUCT_BODIES: dict[str, dict[str, Any]] = {
 
 
 def _run(
-    call: dict[str, Any] | None, last_parts: list[dict[str, Any]]
+    call: dict[str, Any] | None, last_parts: list[dict[str, Any]] | None
 ) -> tuple[AgentResult, list[dict[str, Any]]]:
     """Run one turn with `call` (if any), then a last turn of `last_parts`."""
     seen: list[dict[str, Any]] = []
@@ -57,12 +57,14 @@ def _run(
     def fake_gemini(request: httpx.Request) -> httpx.Response:
         contents = json.loads(request.content)["contents"]
         if call is not None and len(contents) == 1:
-            parts: list[dict[str, Any]] = [{"functionCall": call}]
+            parts: list[dict[str, Any]] | None = [{"functionCall": call}]
         else:
             if call is not None:
                 seen.append(contents[-1]["parts"][0]["functionResponse"]["response"])
             parts = last_parts
-        content = {"role": "model", "parts": parts}
+        content: dict[str, Any] = {"role": "model"}
+        if parts is not None:
+            content["parts"] = parts
         return httpx.Response(200, json={"candidates": [{"content": content}]})
 
     def fake_product(request: httpx.Request) -> httpx.Response:
@@ -134,10 +136,10 @@ def test_empty_final_answer_is_replaced(
     [(PROGRESS_CALL, PROGRESS_FALLBACK), (FOCUS_CALL, FOCUS_DAY_FALLBACK)],
 )
 @pytest.mark.parametrize(
-    "last_parts", [[], [{"text": "thinking", "thought": True}], [{"text": ""}]]
+    "last_parts", [[], None, [{"text": "thinking", "thought": True}], [{"text": ""}]]
 )
 def test_last_turn_without_text_after_a_proposal_returns_the_fallback(
-    call: dict[str, Any], expected: str, last_parts: list[dict[str, Any]]
+    call: dict[str, Any], expected: str, last_parts: list[dict[str, Any]] | None
 ) -> None:
     result, _ = _run(call, last_parts)
 
