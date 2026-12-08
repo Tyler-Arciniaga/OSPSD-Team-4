@@ -740,13 +740,362 @@
       }
     },
     {
+      "id": 25,
+      "type": "row",
+      "title": "Launch-week outcomes (judge a ratio only at 10 or more samples)",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 9,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 26,
+      "type": "stat",
+      "title": "Plan the day: proposals confirmed",
+      "description": "Share of focus-day proposals the user then confirmed (the approval was accepted). Replays are not counted. Target 60% once there are at least 10 proposals.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 10,
+        "w": 4,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "(sum(increase(focus_day_confirms_total{env=~\"$env\", outcome=~\"ok|partial|failed\"}[$__range])) or vector(0)) / (sum(increase(focus_day_proposals_total{env=~\"$env\", outcome=\"proposed\"}[$__range])) > 0)",
+          "legendFormat": "",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 27,
+      "type": "stat",
+      "title": "Plan the day: proposals (sample size)",
+      "description": "Denominator of the ratio beside it: proposals in the selected range.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 4,
+        "y": 10,
+        "w": 4,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(increase(focus_day_proposals_total{env=~\"$env\", outcome=\"proposed\"}[$__range])) or vector(0)",
+          "legendFormat": "",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 28,
+      "type": "stat",
+      "title": "Report progress: confirmed unchanged",
+      "description": "Share of progress proposals confirmed with the actions unchanged. A confirm whose actions were edited is 'changed' and does not count. Target 70% once there are at least 10 proposals.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 10,
+        "w": 4,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "(sum(increase(progress_confirms_total{env=~\"$env\", outcome=~\"ok|partial|failed\"}[$__range])) or vector(0)) / (sum(increase(progress_proposals_total{env=~\"$env\", outcome=\"proposed\"}[$__range])) > 0)",
+          "legendFormat": "",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 29,
+      "type": "stat",
+      "title": "Report progress: proposals (sample size)",
+      "description": "Denominator of the ratio beside it: proposals in the selected range.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 10,
+        "w": 4,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(increase(progress_proposals_total{env=~\"$env\", outcome=\"proposed\"}[$__range])) or vector(0)",
+          "legendFormat": "",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 30,
+      "type": "stat",
+      "title": "Ask about an issue: answered from a plan",
+      "description": "Share of issue-status questions answered from an approved plan (the others: no approved plan, ambiguous, not found). Target 50% once there are at least 10 questions.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 10,
+        "w": 4,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "(sum(increase(issue_status_answers_total{env=~\"$env\", status=\"answered\"}[$__range])) or vector(0)) / (sum(increase(issue_status_answers_total{env=~\"$env\"}[$__range])) > 0)",
+          "legendFormat": "",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 31,
+      "type": "stat",
+      "title": "Ask about an issue: questions (sample size)",
+      "description": "Denominator of the ratio beside it: counted issue-status results in the selected range.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 20,
+        "y": 10,
+        "w": 4,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(increase(issue_status_answers_total{env=~\"$env\"}[$__range])) or vector(0)",
+          "legendFormat": "",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto"
+      }
+    },
+    {
       "id": 14,
       "type": "row",
       "title": "Product API",
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 9,
+        "y": 14,
         "w": 24,
         "h": 1
       },
@@ -763,7 +1112,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 10,
+        "y": 15,
         "w": 8,
         "h": 8
       },
@@ -813,7 +1162,7 @@
       },
       "gridPos": {
         "x": 8,
-        "y": 10,
+        "y": 15,
         "w": 8,
         "h": 8
       },
@@ -881,7 +1230,7 @@
       },
       "gridPos": {
         "x": 16,
-        "y": 10,
+        "y": 15,
         "w": 8,
         "h": 8
       },
@@ -927,7 +1276,7 @@
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 18,
+        "y": 23,
         "w": 24,
         "h": 1
       },
@@ -944,7 +1293,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 19,
+        "y": 24,
         "w": 8,
         "h": 8
       },
@@ -994,7 +1343,7 @@
       },
       "gridPos": {
         "x": 8,
-        "y": 19,
+        "y": 24,
         "w": 8,
         "h": 8
       },
@@ -1053,7 +1402,7 @@
       },
       "gridPos": {
         "x": 16,
-        "y": 19,
+        "y": 24,
         "w": 8,
         "h": 8
       },
@@ -1103,7 +1452,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 27,
+        "y": 32,
         "w": 8,
         "h": 8
       },
@@ -1153,7 +1502,7 @@
       },
       "gridPos": {
         "x": 8,
-        "y": 27,
+        "y": 32,
         "w": 8,
         "h": 8
       },
@@ -1203,7 +1552,7 @@
       },
       "gridPos": {
         "x": 16,
-        "y": 27,
+        "y": 32,
         "w": 8,
         "h": 8
       },
