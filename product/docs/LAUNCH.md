@@ -192,7 +192,7 @@ Code that enforces limits today:
 - **Per Gemini call:** a [30 s timeout](../src/ospsd_team4_agent/gemini.py#L148) and [`maxOutputTokens` of 1,024](../src/ospsd_team4_agent/gemini.py#L137).
 - **Postgres:** [`POOL_MAX_SIZE = 5`](../src/ospsd_team4_product/store.py#L50) per instance.
 
-Before 10.3 nothing limited how many agent runs happen at once (the cap is below). When Gemini answers 429, `ask_gemini` raises an HTTP error and the agent's [`upstream_failure` handler](../src/ospsd_team4_agent/main.py#L64-L74) passes any 4xx status through. The user gets HTTP 429 with the text "The upstream request did not complete successfully." and no `Retry-After`. That does not meet the 10.1 target for a clear 429, and it is a known gap. A Gemini 5xx becomes 502 and a timeout becomes 504.
+Before 10.3 nothing limited how many agent runs happen at once (the cap is below). When Gemini answers 429 or 5xx, the run ends at once without a retry (`run_agent` in [`service.py`](../src/ospsd_team4_agent/service.py), since commit `38a3d18`). The user gets the answer "The model is busy. Nothing was changed; try again in a minute.", and any preview from that run is dropped (`test_gemini_busy_ends_run_even_after_preview`). The answer has no `Retry-After`. A Gemini timeout still becomes 504. (Before `38a3d18`, a Gemini 429 was passed through as HTTP 429 "The upstream request did not complete successfully.")
 
 **The agent concurrency cap** is `AGENT_MAX_CONCURRENT_RUNS` ([`run_slot`](../src/ospsd_team4_agent/main.py)), added in 10.3, default **3**. The reasoning:
 
@@ -381,6 +381,7 @@ The shell value of `GEMINI_BASE_URL` overrides the fake endpoint in `loadtest.en
 
 | Dependency failure | What the user sees | How to detect it | How to recover |
 | --- | --- | --- | --- |
+| Gemini rate-limits (429) or fails (5xx) | The agent answers "The model is busy. Nothing was changed; try again in a minute." No preview is shown. | The agent's model-call metric counts `http_429` and other `http_<status>` outcomes (Grafana, "Gemini calls by outcome"). | Wait and ask again. If 429s persist, reduce traffic or move to a paid tier ([10.7](#remaining-risks)). Covered by `test_gemini_busy_ends_run_even_after_preview`, not by the controlled tests below. |
 | Gemini stalls before returning a tool call | The agent answers “Time limit reached. No changes were submitted.” Resuming the conversation shows the same answer. | The agent records a time-limit stop. In the controlled test, the product received zero workflow requests. | Retry the question once Gemini responds. If Gemini is rate-limiting requests, reduce traffic before retrying. |
 | Google Calendar fails while confirming a Focus Day | The booking reports partial completion and lists the events already created. | Check `failed_step`, `created`, `retryable`, and `may_have_applied` in the response. | When Calendar recovers, replay the returned plan with its created-event IDs and connection IDs so the product can finish the missing blocks. |
 | Postgres becomes unavailable | Operations that need a session or stored state can fail. The outcome of an interrupted confirmation may be uncertain. | Check product logs for database connection errors. Authentication store failures are recorded as `store_unavailable`. | Restore database connectivity and verify a signed-in read. For an interrupted write, inspect the plan and provider records before retrying. |
@@ -578,6 +579,16 @@ Record only elapsed times, counts, and errors with sensitive details removed.
 
 ### Rehearsal evidence
 
+**Alert delivery, recorded 2026-12-02** ([screenshots](evidence/alert-google-chat.md)). The Grafana alert rule "Focus Day production session working" fired at 22:51 UTC with state reason `NoData`. It reached the owner in the team's Google Chat space, carrying its summary ("users likely are not able to sign in and/or authenticate"), its first action ("open the runbook, then check the service in Render") and a `runbook_url` to [Runbook: service down](#runbook-service-down). It resolved at 22:56 UTC, 5 minutes later.
+
+Not yet recorded:
+
+- what was done to trigger it, and the recovery action;
+- that it ran against a disposable environment, as the runbook's drill asks (the rule is named for production);
+- that the runbook matches the rule. The runbook describes a synthetic `/readyz` check, but this rule is a Postgres session query.
+
+The alert's `runbook_url` also points at the branch `feat/163-detection-recovery`, not `main`. The rows below stay pending until the drill is run as written.
+
 | Observation | Result |
 | --- | --- |
 | Disposable service, release commit, probe settings | Pending |
@@ -608,7 +619,7 @@ The release candidate commit is recorded when Turki tags the review prerelease. 
 
 | Risk | User impact | Mitigation | Owner | Follow-up date |
 | --- | --- | --- | --- | --- |
-| Gemini free-tier quota (15 RPM, 500 RPD) | Agent answers fail with 429 under bursts or heavy days; no clear message or `Retry-After` yet (10.2 section 5 gap) | Concurrency cap `AGENT_MAX_CONCURRENT_RUNS` (10.3); gate on Gemini 429s; paid Tier 1 as fallback | Chan | 2026-12-09 |
+| Gemini free-tier quota (15 RPM, 500 RPD) | Under bursts or on heavy days the agent answers "The model is busy. Nothing was changed; try again in a minute." instead of a result, with no `Retry-After` ([10.2 section 5](#5-the-tightest-constraint-and-the-code-that-enforces-it)) | Concurrency cap `AGENT_MAX_CONCURRENT_RUNS` (10.3); gate on Gemini 429s; paid Tier 1 as fallback | Chan | 2026-12-09 |
 | Render free-plan cold starts (#162) | First request after idle is slow or times out | Wake both services first (#162); retry once `/readyz` is ready | Tyler | 2026-12-09 |
 | Free Postgres expires 30 days after creation and has no backups | All plans, sessions and connections lost at expiry or on failure | Check creation date; `pg_dump` backup runbook (10.6); upgrade or recreate before expiry, per the renewal note in [DEPLOYMENT.md](DEPLOYMENT.md) | Tyler | 2026-12-09 |
 | Clerk development instance: 100-user cap and per-IP sign-in limit | Sign-in refused past 100 users, or for many users behind one IP (e.g. a classroom network) | Shared account per sister team; move to a Clerk production instance before the class cohort grows | Tyler | 2026-12-09 |
