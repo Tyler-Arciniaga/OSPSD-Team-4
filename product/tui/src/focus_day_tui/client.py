@@ -111,8 +111,27 @@ class ProgressReview:
     descriptions: tuple[str, ...]
 
 
-def _describe_action(action: dict[str, Any]) -> str:
-    issue = _str(action.get("issue_id"))
+def _issue_titles(value: object) -> dict[str, str]:
+    """Display titles by issue ID. Older servers omit them: never an error."""
+    if not isinstance(value, dict):
+        return {}
+    return {
+        key: " ".join(title.split())
+        for key, title in value.items()
+        if isinstance(key, str) and isinstance(title, str) and title.strip()
+    }
+
+
+def _issue_label(issue: str, titles: dict[str, str]) -> str:
+    title = titles.get(issue)
+    if not title:
+        return issue
+    short = f"{issue[:8]}…" if len(issue) > 8 else issue
+    return f"{title} ({short})"
+
+
+def _describe_action(action: dict[str, Any], titles: dict[str, str]) -> str:
+    issue = _issue_label(_str(action.get("issue_id")), titles)
     match action.get("type"):
         case "record_remaining":
             remaining = _optional_int(action.get("remaining_percent"))
@@ -120,11 +139,9 @@ def _describe_action(action: dict[str, Any]) -> str:
                 raise _Unexpected
             return f"Record {remaining}% remaining on {issue}"
         case "mark_block_done":
-            return (
-                f"Mark calendar event {_str(action.get('event_id'))} done for {issue}"
-            )
+            return f"Mark the calendar block done for {issue}"
         case "delete_issue":
-            return f"Delete tracker issue {issue}"
+            return f"Delete tracker card {issue}"
         case _:
             raise _Unexpected
 
@@ -1011,6 +1028,7 @@ class ApiClient:
             proposal = _dict(data["proposal"])
             raw_id = proposal.get("approval_id")
             if "actions" in proposal:
+                titles = _issue_titles(proposal.get("issue_titles"))
                 actions = [_dict(a) for a in _list(proposal["actions"])]
                 return AgentReply(
                     answer,
@@ -1019,7 +1037,7 @@ class ApiClient:
                         _str(proposal.get("day")),
                         [_dict(r) for r in _list(proposal.get("reports"))],
                         actions,
-                        tuple(_describe_action(a) for a in actions),
+                        tuple(_describe_action(a, titles) for a in actions),
                     ),
                 )
             return AgentReply(

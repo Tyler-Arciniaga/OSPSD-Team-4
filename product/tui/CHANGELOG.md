@@ -20,6 +20,12 @@ published as the GitHub Release notes.
 
 ## [Unreleased]
 
+### Fixed
+
+- The progress preview names each card by title (with a shortened ID) instead
+  of the ID alone. It falls back to the ID against a service that does not
+  send titles (#199).
+
 ## [1.0.0] - 2026-12-03
 
 First public release.
