@@ -120,7 +120,7 @@ async def run_tool_call(
             query = IssueStatusQuery.model_validate(args)
             if (query.issue_id is None) == (query.title is None):
                 return {"error": "Provide exactly one of issue_id or title."}
-            return await get_issue_status(client, query)
+            return await get_issue_status(client, query, agent_timezone())
 
         if name == "propose_focus_day":
             plan = FocusDayArgs.model_validate(args)

@@ -95,6 +95,7 @@ def test_issue_id_is_answered_from_the_saved_plan(service: StatusService) -> Non
         "status": "answered",
         "issue": LOGIN,
         "owner": "tyler",
+        "owner_is_you": True,
         "day": "2026-11-20",
         "scheduled": {
             "start": "2026-11-20T09:00:00-05:00",
@@ -255,7 +256,7 @@ def test_owner_is_the_display_name_of_the_newest_plans_user(
     assert body["scheduled"] is None
 
 
-def test_day_defaults_to_today_in_the_default_timezone(service: StatusService) -> None:
+def test_no_day_with_a_plan_for_today(service: StatusService) -> None:
     seed(service)
     service.now(datetime(2026, 11, 21, 3, 0, tzinfo=UTC))  # still the 20th there
 
@@ -263,6 +264,65 @@ def test_day_defaults_to_today_in_the_default_timezone(service: StatusService) -
 
     assert body["day"] == "2026-11-20"
     assert body["scheduled"]["start"] == "2026-11-20T09:00:00-05:00"
+    assert body["last_planned_day"] == "2026-11-20"
+
+
+def test_no_day_with_a_plan_for_a_later_day(service: StatusService) -> None:
+    later = date(2026, 11, 25)
+    service.store.save_plan(service.user_id, later, [block(day=later)])
+
+    body = service.get(issue_id="card-c").json()
+
+    assert body["day"] == "2026-11-25"
+    assert body["scheduled"] == {
+        "start": "2026-11-25T09:00:00-05:00",
+        "end": "2026-11-25T09:23:00-05:00",
+    }
+    assert body["last_planned_day"] == "2026-11-25"
+
+
+def test_no_day_with_a_plan_for_an_earlier_day(service: StatusService) -> None:
+    service.store.save_plan(service.user_id, EARLIER, [block(day=EARLIER)])
+
+    body = service.get(issue_id="card-c").json()
+
+    assert body["day"] == "2026-11-18"
+    assert body["scheduled"]["start"] == "2026-11-18T09:00:00-05:00"
+    assert body["last_planned_day"] == "2026-11-18"
+
+
+def test_no_day_uses_the_newest_plans_block(service: StatusService) -> None:
+    service.store.save_plan(service.user_id, EARLIER, [block(day=EARLIER)])
+    service.store.save_plan(service.user_id, DAY, [block(start="13:00", end="14:00")])
+
+    body = service.get(issue_id="card-c").json()
+
+    assert body["day"] == "2026-11-20"
+    assert body["scheduled"]["start"] == "2026-11-20T13:00:00-05:00"
+
+
+def test_an_explicit_day_with_a_plan_and_one_without(service: StatusService) -> None:
+    service.store.save_plan(service.user_id, EARLIER, [block(day=EARLIER)])
+    service.store.save_plan(service.user_id, DAY, [block("card-d")])
+
+    planned = service.get(issue_id="card-c", day="2026-11-18").json()
+    unplanned = service.get(issue_id="card-c", day="2026-11-19").json()
+
+    assert planned["scheduled"]["start"] == "2026-11-18T09:00:00-05:00"
+    assert unplanned["day"] == "2026-11-19"
+    assert unplanned["scheduled"] is None
+    assert unplanned["last_planned_day"] == "2026-11-18"
+
+
+def test_owner_is_you_only_for_the_owner(service: StatusService) -> None:
+    seed(service)
+    service.store.save_plan(service.other_user("bob"), DAY, [block("card-d")])
+
+    mine = service.get(issue_id="card-c").json()
+    teammates = service.get(issue_id="card-d").json()
+
+    assert (mine["owner"], mine["owner_is_you"]) == ("tyler", True)
+    assert (teammates["owner"], teammates["owner_is_you"]) == ("bob", False)
 
 
 def test_drafts_are_never_reported(service: StatusService) -> None:

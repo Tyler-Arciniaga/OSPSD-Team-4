@@ -426,6 +426,7 @@ class StatusAnswered:
 
     issue: IssueRef
     owner: str
+    owner_is_you: bool
     day: date
     scheduled: Scheduled | None
     remaining_percent: int | None
@@ -487,6 +488,8 @@ def parse_issue_status(
                 return StatusAnswered(
                     issue=_issue(data.get("issue")),
                     owner=_str(data.get("owner")),
+                    # Older servers do not send it.
+                    owner_is_you=data.get("owner_is_you") is True,
                     day=_day(data.get("day")),
                     scheduled=None if scheduled is None else _scheduled(scheduled),
                     remaining_percent=remaining,

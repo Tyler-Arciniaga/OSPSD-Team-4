@@ -13,8 +13,13 @@ from ospsd_team4_product.models import ClockTime, FocusDayRequest, IssueStatusQu
 async def get_issue_status(
     client: httpx.AsyncClient,
     query: IssueStatusQuery,
+    timezone: str | None = None,
 ) -> dict[str, object]:
-    """Look up an issue by ID or title, optionally for a specific day."""
+    """Look up an issue by ID or title, optionally for a specific day.
+
+    For an answered status with a block, `scheduled_local` gives the block's
+    day and start and end as HH:MM in `timezone`, so the model reads them
+    instead of converting the UTC offsets."""
     if (query.issue_id is None) == (query.title is None):
         raise ValueError("Provide exactly one of issue_id or title.")
 
@@ -28,7 +33,25 @@ async def get_issue_status(
     result = response.json()
     if not isinstance(result, dict):
         raise TypeError("Expected an issue-status object from the product API.")
+    scheduled = result.get("scheduled")
+    if (
+        timezone is not None
+        and result.get("status") == "answered"
+        and isinstance(scheduled, dict)
+    ):
+        result["scheduled_local"] = _local_block(scheduled, ZoneInfo(timezone))
     return result
+
+
+def _local_block(scheduled: dict[str, object], zone: ZoneInfo) -> dict[str, str]:
+    start = datetime.fromisoformat(str(scheduled["start"])).astimezone(zone)
+    end = datetime.fromisoformat(str(scheduled["end"])).astimezone(zone)
+    return {
+        "day": start.date().isoformat(),
+        "start": f"{start:%H:%M}",
+        "end": f"{end:%H:%M}",
+        "timezone": zone.key,
+    }
 
 
 class ProgressReportInput(BaseModel):
