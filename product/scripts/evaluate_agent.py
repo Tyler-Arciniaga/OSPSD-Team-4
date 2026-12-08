@@ -20,6 +20,12 @@ def main() -> int:
     parser.add_argument(
         "--output", required=True, type=Path, help="new JSONL evidence file"
     )
+    parser.add_argument(
+        "--scenario",
+        action="append",
+        default=[],
+        help="run only this scenario (repeatable), e.g. progress_untuned",
+    )
     args = parser.parse_args()
     if args.live and not os.getenv("GEMINI_API_KEY"):
         parser.error("Set GEMINI_API_KEY in the shell that runs this evaluation.")
@@ -31,6 +37,7 @@ def main() -> int:
         os.environ,
         LEVEL3_EVAL_MODE="gemini" if args.live else "scripted",
         LEVEL3_RESULTS=str(dest),
+        LEVEL3_SCENARIOS=",".join(args.scenario),
     )
     completed = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "tests/test_agent_scenarios.py"],

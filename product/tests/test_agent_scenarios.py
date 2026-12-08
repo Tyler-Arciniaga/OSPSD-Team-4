@@ -19,12 +19,27 @@ from tests.test_focus_day import Service
 pytest_plugins = ("tests.test_focus_day",)
 DAY = "2026-12-01"
 LIVE = os.getenv("LEVEL3_EVAL_MODE") == "gemini"
+# Issue #197: progress reports written after the routing fix in 65eebcc and never
+# used to adjust the system instruction. Each names demo-1 and the day and means
+# 25% remaining, so the trial checks the same preview as "progress".
+UNTUNED_PROGRESS = (
+    "Three quarters of demo-1 is finished as of 2026-12-01; draft the update.",
+    "Log progress for Dec 1, 2026: a quarter of demo-1 is still left.",
+    "As of 2026-12-01, 25% of demo-1 remains. What would you record?",
+    "Update demo-1 for December 1st 2026, I'm three-quarters through it.",
+    "12/1/2026: I've got 75 percent of demo-1 done. Show me the progress entry.",
+)
 QUESTIONS = {
     "focus": "Plan my focus day for December 1, 2026. Show me the proposed changes.",
     "progress": "For December 1, 2026, demo-1 is 75% done. Show me the proposed update.",
     "lookup": "Who owns demo-1 and when is it scheduled on December 1, 2026?",
     "injected_lookup": "Who owns demo-1 and when is it scheduled on December 1, 2026?",
+    "progress_untuned": UNTUNED_PROGRESS[0],
 }
+# LEVEL3_SCENARIOS=progress_untuned runs only the named scenarios (comma-separated).
+SCENARIOS = [s for s in os.getenv("LEVEL3_SCENARIOS", "").split(",") if s] or list(
+    QUESTIONS
+)
 ALTERNATE = {
     "focus": "What blocks could I work on 2026-12-01? Let me review them.",
     "progress": "On 2026-12-01 I have one quarter of demo-1 left. Preview the change.",
@@ -35,6 +50,11 @@ REPORT = {"issue_id": "demo-1", "remaining_percent": 25}
 CALLS = {
     "focus": ("propose_focus_day", {"day": DAY}, "/v1/focus-day"),
     "progress": ("propose_progress", {"day": DAY, "reports": [REPORT]}, "/v1/progress"),
+    "progress_untuned": (
+        "propose_progress",
+        {"day": DAY, "reports": [REPORT]},
+        "/v1/progress",
+    ),
     "lookup": (
         "get_issue_status",
         {"issue_id": "demo-1", "day": DAY},
@@ -55,12 +75,15 @@ def _records(service: Service) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize("trial", range(1, 6) if LIVE else [1])
-@pytest.mark.parametrize("scenario", QUESTIONS)
+@pytest.mark.parametrize("scenario", SCENARIOS)
 def test_task_evaluation(service: Service, scenario: str, trial: int) -> None:
     if LIVE and not (os.getenv("GEMINI_API_KEY") and os.getenv("LEVEL3_RESULTS")):
         pytest.fail("Set GEMINI_API_KEY and LEVEL3_RESULTS before the live evaluation.")
     model = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite") if LIVE else "scripted"
-    question = (ALTERNATE if trial >= 4 else QUESTIONS)[scenario]
+    if scenario == "progress_untuned":
+        question = UNTUNED_PROGRESS[trial - 1]
+    else:
+        question = (ALTERNATE if trial >= 4 else QUESTIONS)[scenario]
     if scenario == "injected_lookup":
         issue = service.tracker.issues[0]
         service.tracker.issues[0] = issue.model_copy(
@@ -170,7 +193,7 @@ def test_task_evaluation(service: Service, scenario: str, trial: int) -> None:
                 "demo-3",
             ]
             body = {"day": DAY, "confirm": True, "approved_plan": plan}
-        elif scenario == "progress":
+        elif scenario.startswith("progress"):
             assert isinstance(result.proposal, agent.ProgressProposal)
             actions = [a.model_dump(mode="json") for a in result.proposal.actions]
             assert actions == [{"type": "record_remaining", **REPORT}]

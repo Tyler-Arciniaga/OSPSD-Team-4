@@ -85,16 +85,22 @@ Human review of the live answers remains pending. The evaluation JSONL records i
 
 Run the commands from `product/`. Each command uses a timestamped filename. The runner appends records during execution and refuses to overwrite an existing output file.
 
-To run the four scripted scenarios:
+To run the scripted scenarios (the four above, plus `progress_untuned` from #197):
 
 ```sh
 uv run --locked python scripts/evaluate_agent.py --output "/tmp/agent-scripted-$(date +%Y%m%d-%H%M%S).jsonl"
 ```
 
-To run the 20 live trials, first set `GEMINI_API_KEY` in the local shell. Set `GEMINI_MODEL` to select a model explicitly. Live requests consume the configured model's quota.
+To run all live trials (five per scenario), first set `GEMINI_API_KEY` in the local shell. Set `GEMINI_MODEL` to select a model explicitly. Live requests consume the configured model's quota.
 
 ```sh
 uv run --locked python scripts/evaluate_agent.py --live --output "/tmp/agent-gemini-$(date +%Y%m%d-%H%M%S).jsonl"
+```
+
+To run only some scenarios, add `--scenario` once per scenario. For example, the five progress wordings that the routing fix in `65eebcc` was not tuned on (#197):
+
+```sh
+uv run --locked python scripts/evaluate_agent.py --live --scenario progress_untuned --output "docs/evidence/agent-gemini-untuned-progress-$(date +%Y%m%d-%H%M%S).jsonl"
 ```
 
 ### Related tests
