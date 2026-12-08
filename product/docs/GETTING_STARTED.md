@@ -263,7 +263,8 @@ Cards that did not fit are listed under `Not scheduled (no free slot)`. Press
 
 **With the agent:** on the Agent tab, type
 `When am I working on <card title>?`. The agent answers with the card's
-block, its owner and how much is left. If several cards match, it lists them
+day and block time, its owner ("you" if it is yours) and how much is left
+(or "no progress reported yet"). If several cards match, it lists them
 so you can pick one.
 
 **With the Status screen (manual fallback):**
@@ -271,7 +272,8 @@ so you can pick one.
 1. Press `Esc` if a text box has focus, then `s`.
 2. In **Ask about an issue**, type part of a card title (any case), or
    `id:<id>` for a card ID. Press `Enter`. **Day** is optional
-   (`YYYY-MM-DD`); empty means today.
+   (`YYYY-MM-DD`); empty means the day the card was last planned,
+   whether that is today, earlier or later.
 3. If several titles match, choose one with the arrow keys and `Enter`.
 
 You get a card showing the title, a badge, who owns it, when its block is,
@@ -281,10 +283,11 @@ and how much is left, plus a timeline.
 | --- | --- |
 | `● Scheduled` | It has a block on the day you asked about |
 | `⚠ Block passed, no report` | Its last planned block has ended and no progress was reported |
-| `○ Not scheduled today` | Its owner's plan has no block for it that day; the card says when it was last planned |
+| `○ Not scheduled <day>` | You set a **Day** its owner's plan has no block for it; the card says when it was last planned |
 | `◌ Not planned` | No approved plan includes it yet |
 
-Set **Day** to the day you planned, or you will see `Not scheduled today`.
+Leave **Day** empty to see the block of the card's newest plan. If you set a
+day the card was not planned for, you will see `Not scheduled` for that day.
 
 **On the class list**, also ask about another group's card. You should see
 that group's plan for it and its owner's name.
