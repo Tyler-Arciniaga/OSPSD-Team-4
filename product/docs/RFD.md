@@ -123,7 +123,7 @@ One primary outcome per scenario, measured during launch week. The product API c
 | :---- | :---- | :---- | :---- |
 | Plan the day | Share of proposed plans approved. The size of duration edits is not measured yet: an edited plan has to be proposed again (412), so it needs its own follow-up. | 60 % | `focus_day_confirms` (`ok`, `partial` or `failed`: the approval was accepted) over `focus_day_proposals` (`proposed`). Replays are not counted. The Grafana row "Launch-week outcomes". |
 | Report progress | Share of reports where the user confirms the parsed actions unchanged | 70 % | `progress_confirms` (accepted) over `progress_proposals` (`proposed`). A confirm that edited the actions is `changed` (412) and does not count. Same dashboard row. |
-| Ask about an issue | Share of questions answered from an approved plan, rather than "no approved plan", ambiguous or no match | 50 % | `issue_status_answers{status="answered"}` over all `issue_status_answers` (`answered`, `no_approved_plan`, `ambiguous`, `not_found`). Same dashboard row. |
+| Ask about an issue | Share of questions answered from an approved plan, rather than "no approved plan", ambiguous or no match | 70 % | `issue_status_answers{status="answered"}` over all `issue_status_answers` (`answered`, `no_approved_plan`, `ambiguous`, `not_found`). Same dashboard row. |
 
 **Guardrails the agent must never break**
 
@@ -164,7 +164,7 @@ Ranked by the damage a wrong assumption would cause.
 | **Resolved.** Google Gemini Developer API free tier, `gemini-3.5-flash-lite`. See the [agent model decision](AGENT.md). | Turki | Nov 23 |
 | What format should weekly availability take: recurring hours plus meetings? | Turki | Nov 22 |
 | Which Dropbox account and folder hold the standup docs? | Vanchi | Nov 23 |
-| **Resolved.** Numeric targets are 60 %, 70 % and 50 %, in [Success metrics and guardrails](#success-metrics-and-guardrails) ([#189](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/189)). | Tyler | Nov 22 |
+| **Resolved.** Numeric targets are 60 %, 70 % and 70 %, in [Success metrics and guardrails](#success-metrics-and-guardrails) ([#189](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/189)). | Tyler | Nov 22 |
 | Do Google's testing-mode limits cover launch week? | Joseph | Nov 23 |
 
 &nbsp;

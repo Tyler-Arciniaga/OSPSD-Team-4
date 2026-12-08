@@ -980,7 +980,7 @@
       "id": 30,
       "type": "stat",
       "title": "Ask about an issue: answered from a plan",
-      "description": "Share of issue-status questions answered from an approved plan (the others: no approved plan, ambiguous, not found). Target 50% once there are at least 10 questions.",
+      "description": "Share of issue-status questions answered from an approved plan (the others: no approved plan, ambiguous, not found). Target 70% once there are at least 10 questions.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
