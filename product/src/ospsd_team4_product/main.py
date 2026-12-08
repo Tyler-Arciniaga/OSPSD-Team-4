@@ -40,7 +40,7 @@ import logging
 import os
 import re
 import uuid
-from collections.abc import AsyncIterator, Collection, Mapping
+from collections.abc import AsyncIterator, Callable, Collection, Mapping
 from contextlib import ExitStack, asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -623,6 +623,14 @@ def _check_focus_day_approval(
     return None
 
 
+def _record(record: Callable[[], None]) -> None:
+    """Run a metrics call; recording must never change a response."""
+    try:
+        record()
+    except Exception:
+        logger.warning("launch-week metric not recorded", exc_info=True)
+
+
 def _with_connection_ids(outcome: Outcome, connection_ids: dict[str, str]) -> Outcome:
     """Add the connections a run used to its response, for a later replay."""
     body = outcome.body
@@ -660,7 +668,9 @@ def focus_day(
             providers = _providers(request, user.id, FOCUS_DAY_NEEDS, "validate")
         except StepError as exc:
             outcome = failed_before_start(exc)
+            refused = exc.cause
         else:
+            refused = None
             operation = FocusDay(
                 tracker=TrackerAdapter(providers.tracker),
                 calendar=CalendarAdapter(providers.calendar),
@@ -677,6 +687,17 @@ def focus_day(
             outcome = _with_connection_ids(
                 operation.run(body), approvals.connection_ids
             )
+    if body.replay is None:  # a replay resumes an approved run: not a decision
+        _record(
+            lambda: telemetry.metrics().focus_day_decision(
+                confirm=body.confirm,
+                outcome=telemetry.decision_outcome(
+                    confirm=body.confirm,
+                    status=None if refused else outcome.body.status,
+                    refused_cause=refused,
+                ),
+            )
+        )
     _log_failure(outcome)
     return JSONResponse(
         status_code=outcome.status_code, content=outcome.body.model_dump(mode="json")
@@ -708,6 +729,17 @@ def _progress_response(outcome: ProgressOutcome) -> JSONResponse:
     )
 
 
+def _record_progress(confirm: bool, status: str | None, refused: str | None) -> None:
+    _record(
+        lambda: telemetry.metrics().progress_decision(
+            confirm=confirm,
+            outcome=telemetry.decision_outcome(
+                confirm=confirm, status=status, refused_cause=refused
+            ),
+        )
+    )
+
+
 @app.post(
     PROGRESS_PATH,
     response_model=ProgressProposal | ProgressResponse,
@@ -735,6 +767,7 @@ def report_progress(
                 approvals.take_progress(body)
             providers = _providers(request, user.id, PROGRESS_NEEDS, "validate")
         except StepError as exc:
+            _record_progress(body.confirm, None, exc.cause)
             return _progress_response(progress_failure(exc))
         operation = Progress(
             tracker=TrackerAdapter(providers.tracker),
@@ -744,6 +777,7 @@ def report_progress(
             record_approval=lambda actions: approvals.record_progress(body, actions),
         )
         outcome = operation.run(body, now=state.clock())
+    _record_progress(body.confirm, outcome.body.status, None)
     return _progress_response(outcome)
 
 
@@ -803,7 +837,10 @@ def issue_status(
         )
         body = operation.run(query, now=state.clock())
     except StepError as exc:
+        if exc.cause in ("no_match", "no_match_truncated"):
+            _record(lambda: telemetry.metrics().issue_status_answer("not_found"))
         return _issue_status_failure(exc)
+    _record(lambda: telemetry.metrics().issue_status_answer(body.status))
     return JSONResponse(content=body.model_dump(mode="json"))
 
 
