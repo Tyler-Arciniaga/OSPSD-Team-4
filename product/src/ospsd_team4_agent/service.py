@@ -71,6 +71,9 @@ class ProgressProposal(ProgressArgs):
 
     actions: list[ProgressAction]
     approval_id: UUID | None = None
+    # Display only: never sent back on confirm. None when absent, so a
+    # proposal saved before this field round-trips exactly.
+    issue_titles: dict[str, str] | None = None
 
 
 class AgentLimit(ValueError):
@@ -81,6 +84,14 @@ logger = logging.getLogger(__name__)
 RUN_SECONDS = 50
 MAX_MODEL_INPUT_BYTES = 48_000
 MAX_TOOL_CALLS = 8
+# Shown when the model's final answer has no letter or digit (empty, ".").
+PROGRESS_FALLBACK = (
+    "Here is the progress update to review. Nothing changes until you approve it."
+)
+FOCUS_DAY_FALLBACK = (
+    "Here is the focus day plan to review. Nothing changes until you approve it."
+)
+NO_ANSWER_FALLBACK = "I don't have an answer for that. Try rephrasing your request."
 REFUSAL = (
     "I can't help with that. I can check an issue's status, "
     "plan your focus day, or record progress."
@@ -183,7 +194,9 @@ def token_counts(reply: dict[str, object]) -> tuple[int, int]:
     )
 
 
-def get_model_turn(reply: dict[str, object]) -> dict[str, object]:
+def get_model_turn(
+    reply: dict[str, object], *, allow_empty: bool = False
+) -> dict[str, object]:
     """Extract Gemini's first response so the agent can inspect its parts."""
     candidates = reply.get("candidates")
     if not isinstance(candidates, list) or not candidates:
@@ -198,7 +211,7 @@ def get_model_turn(reply: dict[str, object]) -> dict[str, object]:
         raise TypeError("Gemini returned no content.")
 
     parts = content.get("parts")
-    if not isinstance(parts, list) or not parts:
+    if not isinstance(parts, list) or (not parts and not allow_empty):
         raise ValueError("Gemini returned no response parts.")
 
     return content
@@ -309,7 +322,7 @@ async def _run(
                 reason="safety_block",
             )
             return AgentResult(answer=REFUSAL, summary=DECLINED)
-        turn = get_model_turn(reply)
+        turn = get_model_turn(reply, allow_empty=proposal is not None)
         conversation.append(turn)
 
         parts = turn["parts"]
@@ -369,6 +382,7 @@ async def _run(
                                 **progress.model_dump(),
                                 "actions": result["actions"],
                                 "approval_id": result.get("approval_id"),
+                                "issue_titles": result.get("issue_titles"),
                             }
                         )
                 if name == "propose_focus_day":
@@ -405,7 +419,7 @@ async def _run(
                 feedback = {
                     key: value
                     for key, value in result.items()
-                    if key not in {"approval_id", "calendar_titles"}
+                    if key not in {"approval_id", "calendar_titles", "issue_titles"}
                 }
                 response = {
                     "name": name,
@@ -425,7 +439,7 @@ async def _run(
 
         if tool_responses:
             conversation.append({"role": "user", "parts": tool_responses})
-        elif answer_parts:
+        elif answer_parts or proposal is not None:
             logger.info(
                 "agent_stop reason=answer turns=%d calls=%d model_calls=%d "
                 "prompt_tokens=%d output_tokens=%d elapsed_ms=%d",
@@ -437,6 +451,13 @@ async def _run(
                 int((monotonic() - started) * 1000),
             )
             answer, counts = redact("\n".join(answer_parts))
+            if not any(ch.isalnum() for ch in answer):
+                if isinstance(proposal, ProgressProposal):
+                    answer = PROGRESS_FALLBACK
+                elif proposal is not None:
+                    answer = FOCUS_DAY_FALLBACK
+                else:
+                    answer = NO_ANSWER_FALLBACK
             if any(counts.values()):
                 security_log.emit(
                     security_log.Event.AGENT_OUTPUT_REDACTED,

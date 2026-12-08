@@ -318,7 +318,13 @@ async def confirm_review(
             )
         expected = saved.model_dump(
             mode="json",
-            exclude={"approval_id", "doc_preview", "calendar_titles", "skipped_issues"},
+            exclude={
+                "approval_id",
+                "doc_preview",
+                "calendar_titles",
+                "skipped_issues",
+                "issue_titles",
+            },
         )
         if "plan" in expected:
             expected["approved_plan"] = expected.pop("plan")
