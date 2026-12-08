@@ -51,8 +51,10 @@ The list is on this board: <https://trello.com/b/IAnpbGRl/my-trello-board>.
 - **Graders** have already been added. Nothing to do.
 - **Sister teams:** email [ta2585@nyu.edu](mailto:ta2585@nyu.edu) to
   request an invite. Include your group name and your group's Trello
-  username or email. Once you accept the invite, OSPSD-class-list appears
-  under **Choose list** in Focus Day.
+  username or email. Accept the invite, then open the board link above and
+  click **Join board**. An invite alone is not enough: Focus Day lists only
+  boards your Trello account has joined, so OSPSD-class-list appears under
+  **Choose list** only after you join.
 
 A free Trello workspace allows at most 10 members, so the class board can
 hold only a limited number of accounts. Use one Trello account per group.
@@ -170,6 +172,10 @@ to see how Focus Day works *between* people:
 3. Pick the other list and press `Enter`.
 
 Switching keeps your saved plans.
+
+If OSPSD-class-list is missing from **Choose list**, join the board on Trello
+first (open <https://trello.com/b/IAnpbGRl/my-trello-board> and click **Join
+board**), then reopen **Choose list**.
 
 ### Rules of the road
 
@@ -339,6 +345,7 @@ example the day after tomorrow.
 | `Agent request failed (HTTP 503).` or `(HTTP 504)` | A service was asleep. Run the two `curl` commands from section 3 until both print `"status":"ready"`, then send your request again. |
 | `Agent request failed (HTTP ...)` with another number | The agent could not finish. Wait a minute and try again. If it keeps failing, use the Focus day and Status screens, which do not use the agent. |
 | `<Provider> needs reconnecting` | Press **Reconnect** and approve again. Then press `f` and submit again; your form values are kept. |
+| OSPSD-class-list is not in **Choose list** | Accepting the invite is not enough. Open <https://trello.com/b/IAnpbGRl/my-trello-board>, click **Join board**, then reopen **Choose list**. |
 | `Choose a Trello list, then try again.` | Press `n`, then **Choose list** on the Trello row, and pick a list. |
 | `A standup doc already exists for this day; replay the earlier response instead` | That day is already booked. Pick another day, or delete that day's events and `standup-<day>.md` and try again (rule 2 in section 7). |
 | `The plan changed since you reviewed it: here is the new one. Submit the form again to approve it.` | Cards or the list changed since you proposed. Submit again, review, then press `b`. |
