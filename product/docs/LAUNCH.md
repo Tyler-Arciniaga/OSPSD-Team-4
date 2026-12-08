@@ -59,6 +59,16 @@ Each target is a number, a window and a method. Status comes from the 10.3 run.
 | Task correctness | 100 % of the 20 live agent evaluation cases pass on a run with no Gemini 429s (20 of 20), and 4 of 4 scripted scenarios pass. | Measured: all 4 scripted scenarios passed, and every one of the 20 live trial IDs has a passing run, with two separate 11 of 11 runs after the routing fix ([AGENT_LEVEL3.md](AGENT_LEVEL3.md#results)). Of the 32 tasks in which Gemini answered every call, 31 passed. The target is not lower than this. | `scripts/evaluate_agent.py` (`--live` for Gemini), as in [AGENT_LEVEL3.md](AGENT_LEVEL3.md#running-the-evaluation). | Met at Level 3. Re-run on the release candidate. |
 | Isolation and approval | 0 cross-user reads and 0 confirms without a valid approval, during and after the load. | The rubric's section 9 checks must hold under load, not only in a quiet test. | Locust assertions, plus `tests/security/` re-run against the same stack. | **Met**: 0 breaches in 497 checks, and the security suite passed during and after the burst. |
 
+### Launch-week outcomes
+
+These are the three outcomes of the product brief ([RFD](RFD.md#success-metrics-and-guardrails), [#189](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/189)). The product API counts them, so the TUI and the agent are both covered. A target is judged only once the sample is at least 10. Read them in the Grafana row "Launch-week outcomes" ([observability](../observability/README.md)).
+
+| Metric | Target | Justification | How measured | Status |
+| --- | --- | --- | --- | --- |
+| Plan the day: proposals confirmed | At least 60 % of proposals are confirmed | RFD assumption 1: if title-only estimates are good enough, users approve plans without heavy edits and without asking again. The brief is a first launch with no baseline, so most proposals should be approved, but the bar leaves room for people who only look. | `focus_day_confirms` over `focus_day_proposals`, on the dashboard row. | Not yet measured |
+| Report progress: confirmed unchanged | At least 70 % of progress proposals are confirmed with the actions unchanged | The parsed actions come from a short, structured report, so they should be right more often than a whole day's plan. A confirm with edited actions is `changed` and does not count. | `progress_confirms` over `progress_proposals`, on the dashboard row. | Not yet measured |
+| Ask about an issue: answered from a plan | At least 70 % of questions are answered from an approved plan | Users mostly ask about issues they have already planned for the day, so most questions should find an approved plan. A question about an unplanned issue gets "no approved plan", and an unclear title is ambiguous. Both are correct answers, which is why the bar is not higher. | `issue_status_answers{status="answered"}` over all `issue_status_answers`, on the dashboard row. | Not yet measured |
+
 Failed live tasks, checked against the data with the command in [section 2](#2-measured-model-usage-per-task): 13 of the 44 logged tasks failed. 12 of them contain a Gemini 429 and no passing task does, so those failures were the free-tier quota. The 13th is trial `progress-4`, where Gemini looked up the issue before proposing progress. It got all four answers (HTTP 200) and failed on the unneeded lookup. The routing instruction was changed, and the trial passed afterward.
 
 ## 10.2 Capacity across the request path
@@ -424,6 +434,7 @@ All of these must hold for the current cohort before Tyler advances.
 - No correctness regression. Tyler spot-checks at least 5 completed agent tasks from the cohort (the proposal matches the request and nothing is written without approval). Tyler also re-runs `scripts/evaluate_agent.py` on the release candidate as in 10.1.
 - No sustained Gemini 429s in the agent logs over the last day of the cohort. The Gemini free tier is the tightest constraint (see [section 5](#5-the-tightest-constraint-and-the-code-that-enforces-it)).
 - No open support thread reports lost or wrong calendar or plan data.
+- Each [launch-week outcome](#launch-week-outcomes) ratio with at least 10 samples is at or above its target on the dashboard row. A ratio with fewer than 10 samples is reported but does not block.
 
 ### Stop action
 
