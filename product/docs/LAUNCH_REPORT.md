@@ -75,7 +75,7 @@ So P2 stopped at **approval**. The preview they could have confirmed was erased 
 Two follow-ups:
 
 - The 404 itself is fixed: the app now tells users to use the date the card was scheduled for ([#207 reply](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/207)).
-- A failed request still erases a pending preview and leaves the session in `thinking`. That needs its own fix.
+- A failed request still erases a pending preview and leaves the session in `thinking`. That needs its own fix, recorded as follow-up work in [DESIGN.md, Known limitations](DESIGN.md#known-limitations-and-future-work).
 
 P1's approval was confirmed unchanged, but it was not an informed approval: the preview named the card only by its ID (#198). The fix shipped in #199.
 
