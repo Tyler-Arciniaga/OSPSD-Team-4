@@ -68,7 +68,7 @@ The brief says, "The product API counts them, so the TUI form path and the agent
 
 ### Every team member runs the getting-started guide before launch
 
-**What happened:** before launch, about two of our five members ran [GETTING_STARTED.md](GETTING_STARTED.md) end to end on the deployed product. The rest relied on the test suite and the evaluation driver. Those check IDs and times, use fixed dates, and confirm every preview. The outside users found problems that those checks pass but a person reading the screen sees:
+**What happened:** the plan had no step where every member confirmed they had run [GETTING_STARTED.md](GETTING_STARTED.md) end to end on the deployed product. At least one member did. Whether the others did was never asked, so it is unknown. Our checks before launch were the test suite and the evaluation driver. They check IDs and times, use fixed dates, and confirm every preview. The outside users found problems that those checks pass but a person reading the screen sees:
 
 - a progress approval that names the card only by its ID ([#199](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/199));
 - a status answer with no block time ([#200](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/200));
