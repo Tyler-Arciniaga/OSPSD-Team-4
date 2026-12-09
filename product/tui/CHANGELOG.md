@@ -20,11 +20,47 @@ published as the GitHub Release notes.
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-09
+
+Fixes from launch-week feedback (#198). No breaking changes: 1.0.1 works with
+the deployed service, and 1.0.0 keeps working against it too.
+
 ### Fixed
 
 - The progress preview names each card by title (with a shortened ID) instead
-  of the ID alone. It falls back to the ID against a service that does not
-  send titles (#199).
+  of the ID alone, so you can see which card you are approving. It falls back
+  to the ID against a service that does not send titles (#199).
+- The Status screen shows **You** as the owner of your own plans, and its
+  summary says "Owned by you", instead of your display name (#200). Against a
+  service that does not say who owns the plan, it shows the name as before.
+- After you sign in, the browser tab no longer ends on "127.0.0.1 refused to
+  connect" if it reloads. focus-day now redirects the tab to the service's
+  sign-in result page (`/auth/done`), which stays available after focus-day
+  closes its local listener. The redirect carries only the outcome, never the
+  login code or tokens (#202).
+
+### Changed
+
+- The README's Status section now says that an empty **Day** shows the
+  issue's most recently planned block, whether that day is today, earlier or
+  later, and that `○ Not scheduled <day>` appears only when you set a **Day**
+  with no block for the issue (#200). The lookup itself is done by the
+  service, which already behaves this way for every TUI version.
+
+### Service changes (no upgrade needed)
+
+These shipped with the product and agent services on 2026-12-09 and apply to
+every TUI version:
+
+- Asking the agent "When am I working on <card>?" without a date answers
+  with the most recently planned block: the day, its start and end time in
+  your time zone, and how much is left, or "no progress reported yet". It
+  says "you" when the plan is yours (#200).
+- The agent no longer replies with an empty or punctuation-only message (such
+  as a lone `.`); it shows a short fixed sentence instead (#199).
+- Reporting progress for a date with no booked focus day now says so and asks
+  you to use the date the card was scheduled for, instead of showing
+  `Agent request failed (HTTP 404)` (#207).
 
 ## [1.0.0] - 2026-12-03
 
@@ -47,5 +83,6 @@ First public release.
   `--agent-url`, `FOCUS_DAY_API_URL` or `FOCUS_DAY_AGENT_URL` to point it at a
   local service.
 
-[Unreleased]: https://github.com/Tyler-Arciniaga/OSPSD-Team-4/compare/focus-day-v1.0.0...HEAD
+[Unreleased]: https://github.com/Tyler-Arciniaga/OSPSD-Team-4/compare/focus-day-v1.0.1...HEAD
+[1.0.1]: https://github.com/Tyler-Arciniaga/OSPSD-Team-4/compare/focus-day-v1.0.0...focus-day-v1.0.1
 [1.0.0]: https://github.com/Tyler-Arciniaga/OSPSD-Team-4/releases/tag/focus-day-v1.0.0
