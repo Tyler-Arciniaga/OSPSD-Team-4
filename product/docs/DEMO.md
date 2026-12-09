@@ -50,7 +50,8 @@ product, using `focus-day` 1.0.0 installed with Homebrew.
 - You can report progress only on cards in your own booked plan, and
   reporting a card 100% done **deletes it from Trello**.
 - The shared **OSPSD-class-list** needs an invite to its Trello board: email
-  [ta2585@nyu.edu](mailto:ta2585@nyu.edu).
+  [ta2585@nyu.edu](mailto:ta2585@nyu.edu). After accepting, open the board
+  and click **Join board**, or the list will not appear in Focus Day.
 
 Questions or problems: the
 [support thread](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/discussions/175).
