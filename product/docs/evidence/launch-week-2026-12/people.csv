@@ -1,5 +1,5 @@
-person,cohort,new_this_week,sessions_in_window,active_days,days,providers_active,providers,fd_agent_previews,fd_left_unconfirmed,plans_approved,plan_days,progress_agent_previews,progress_left_unconfirmed,progress_applied,progress_not_applied,status_answered,status_no_plan,status_ambiguous,status_unavailable,agent_exchanges,agent_failed,agent_no_action
-P1,Team 7,t,2,1,2026-12-08,0,,1,0,0,0,0,0,1,0,1,0,0,0,3,0,0
-P2,Team 3,t,1,1,2026-12-09,2,google_calendar:active trello:active,0,0,2,1,0,0,0,0,1,0,0,0,2,0,0
-I1,Team 4 (shared team account),t,1,1,2026-12-09,0,,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
-I2,Team 4 (Tyler),t,2,2,2026-12-06 2026-12-09,3,dropbox:active google_calendar:active trello:active,0,0,2,2,0,0,2,0,1,0,0,0,3,0,0
+person,cohort,new_this_week,sessions_in_window,active_days,days,providers_active,providers,fd_agent_previews,fd_left_unconfirmed,plans_approved,plan_days,progress_agent_previews,progress_left_unconfirmed,progress_applied,progress_not_applied,status_answered,status_no_plan,status_ambiguous,status_unavailable,agent_exchanges,agent_failed,agent_no_action,summaries
+P1,Team 7,t,2,1,2026-12-08,0,,1,0,0,0,1,0,1,0,2,0,0,0,3,0,0,"Previewed focus day for 2026-12-10: 3 blocks, avoiding 1 busy time(s) (6b186c8cf0b0b9b61925af67, 6b186c8d3087aeb7554693bc, 6b186c8dd509e3d7c46f45ab). | Looked up status of 6b186c8d3087aeb7554693bc (answered). | Looked up status of 6b186c8cf0b0b9b61925af67 (answered). Previewed progress for 2026-12-10: 6b186c8cf0b0b9b61925af67 25% remaining."
+P2,Team 3,t,1,1,2026-12-09,2,google_calendar:active trello:active,0,0,2,1,1,0,0,0,2,0,0,0,2,0,0,"Looked up status of 6b1916b821995c41fbc0fe2e (answered). | Looked up status of 6b1916b821995c41fbc0fe2e (answered). Previewed progress for 2026-12-10: 6b1916b821995c41fbc0fe2e 25% remaining."
+I1,Team 4 (shared team account),t,1,1,2026-12-09,0,,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+I2,Team 4 (Tyler),t,2,2,2026-12-06 2026-12-09,3,dropbox:active google_calendar:active trello:active,0,0,2,2,2,0,2,0,3,0,0,0,3,0,0,

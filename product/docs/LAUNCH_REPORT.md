@@ -16,8 +16,8 @@ What users did with Focus Day during launch week, measured against the success m
 
 - **2 people outside our team used Focus Day**: one from Team 7 and one from Team 3. Both offered to try it. Neither was asked to come back.
 - **Plan the day:** 2 of 2 people finished it.
-- **Report progress:** 1 of 2 finished, and 1 of 2 gave up at the preview step.
-- **Ask about an issue:** 2 of 2 got an answer from an approved plan. One of those answers left out the block time and the amount left.
+- **Report progress:** 1 of 2 finished. 1 of 2 got a preview on a second try but never applied it.
+- **Ask about an issue:** 2 of 2 people got answers from an approved plan (4 of 4 questions). One answer left out the block time and the amount left.
 - **Returns:** 0 of 2 people came back on a later day. The window closed one day or less after each first visit, so this sample cannot show whether people return.
 - **Telemetry:** the brief's three ratios were **not measured by telemetry**. Production never exported metrics to Grafana (see [Telemetry gap](#telemetry-gap)). Every number below comes from the database or from what users wrote.
 
@@ -59,11 +59,16 @@ Brief metric: share of progress proposals confirmed with the actions unchanged (
 
 | | People | Evidence |
 | --- | ---: | --- |
-| Started | 2 of 2 | P1: 1 applied progress report. P2: [#207](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/207) describes the attempt. |
+| Started | 2 of 2 | P1: 1 agent progress preview. P2: 1 failed request ([#207](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/207)), then 1 agent progress preview. |
 | Finished (confirmed, applied) | 1 of 2 | P1: 1 report applied, actions unchanged. |
-| Gave up | 1 of 2 | P2 stopped at the **preview** step. |
+| Gave up | 1 of 2 | P2 stopped **after the preview, at approval**: no progress report was recorded. |
 
-P2 asked "On 2026-12-09 I am 75% with game dev final project", for a day that had no booked plan. The agent showed "Agent request failed (HTTP 404)", and no preview appeared. The database has no progress report for P2, so P2 did not try again with the right date. The failed request left no trace in the database either: the agent saves an exchange only when it completes. This row therefore rests on #207, not on telemetry. The cause is fixed: the app now tells users to use the date the card was scheduled for ([#207 reply](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/207)).
+P2 took two tries:
+
+1. First P2 asked "On 2026-12-09 I am 75% with game dev final project", for a day with no booked plan. The agent showed "Agent request failed (HTTP 404)" ([#207](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/207)). The agent saves an exchange only when it completes, so this attempt is known only from #207.
+2. P2 then asked again for 2026-12-10 and got a preview: 25 % remaining on one card. The database has no progress-log row for P2, so the report was never applied. The session ended in the `finished` phase, not left in review. So either no confirm was sent, or the confirm was rejected before the product recorded anything. The data cannot tell which.
+
+The 404 has been fixed: the app now tells users to use the date the card was scheduled for ([#207 reply](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/207)).
 
 P1's approval was confirmed unchanged, but it was not an informed approval: the preview named the card only by its ID (#198). The fix shipped in #199.
 
@@ -73,11 +78,11 @@ Brief metric: share of questions answered from an approved plan (target 70 %).
 
 | | People | Questions (tasks) |
 | --- | ---: | ---: |
-| Started | 2 of 2 | 2 |
-| Answered from an approved plan | 2 of 2 | 2 of 2 |
+| Started | 2 of 2 | 4 (2 each) |
+| Answered from an approved plan | 2 of 2 | 4 of 4 |
 | Gave up | 0 of 2 | 0 |
 
-Both answers count as "answered" under the brief's metric. P1 reported that their answer gave only the day, with no block time and no amount left (#198). That metric counts the answer as a success, but the user did not get what the guide promises. The fix shipped in #200.
+All 4 answers count as "answered" under the brief's metric. P1 reported that one answer gave only the day, with no block time and no amount left (#198). That metric counts the answer as a success, but the user did not get what the guide promises. The fix shipped in #200.
 
 Questions asked on the **Status** tab leave no record for each person, so only agent questions are counted.
 
@@ -86,10 +91,10 @@ Questions asked on the **Status** tab leave no record for each person, so only a
 | Person | Write requests seen | Ended in an approved change |
 | --- | ---: | ---: |
 | P1 | 2 (1 focus day, 1 progress) | 2 |
-| P2 | 3 (2 focus days, 1 progress) | 2 |
-| **Total** | **5 requests** | **4 of 5** |
+| P2 | 4 (2 focus days, 2 progress) | 2 |
+| **Total** | **6 requests** | **4 of 6** |
 
-P2's focus-day requests are counted as approved plans, because a proposal that was not approved leaves no record. If P2 also opened form proposals and abandoned them, the real denominator is larger than 5.
+P2's two progress requests are the failed 404 and the preview that was never applied. P2's focus-day requests are counted only through their approved plans, because a form proposal that was not approved leaves no record. If P2 opened form proposals and abandoned them, the real denominator is larger than 6.
 
 ### Return visits
 
@@ -110,7 +115,7 @@ P1's second session was on the same day as the first. It is most likely a second
 
 How differences in who ran the task affect the comparison:
 
-- **Wording and data.** The evaluation driver used fixed wording against fake providers whose fixtures always had a plan on the date asked about. P2 used their own wording and a date with no plan, a case no evaluation trial covered. That gap explains the progress failure: the evaluation tested a missing date (`ambiguous-date`), but never a date with nothing booked.
+- **Wording and data.** The evaluation driver used fixed wording against fake providers whose fixtures always had a plan on the date asked about. P2 used their own wording and a date with no plan, a case no evaluation trial covered. That gap explains the first progress failure: the evaluation tested a missing date (`ambiguous-date`), but never a date with nothing booked. The evaluation driver also confirmed every preview. A real user can stop at approval, as P2 did, and the evaluation has no measure for that.
 - **What counts as success.** The evaluation checked the answer against expected IDs and times, and the driver confirmed every preview. Real users judged answers by reading them. They caught two problems that the assertions pass: a card shown only by ID, and a status answer with no time. Both were fixed in #199 and #200.
 - **Who the users were.** Both users are classmates who offered to review the product and followed GETTING_STARTED.md closely. They probed edges (disconnecting, wrong dates) more than a typical user would, but they also knew the product was new. So they may have been more patient with errors.
 - **Sample size.** 2 people against 5 trials per scenario. No launch-week ratio reaches the brief's threshold of 10, so no target is judged as passed or failed.
