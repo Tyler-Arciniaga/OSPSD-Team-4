@@ -542,6 +542,7 @@ class _PersistingCalendarService:
                 hooks.save_tokens(changed)
                 self._loaded = changed
             except Exception as exc:  # noqa: BLE001  (never replaces the result)
+                # nosemgrep: python.lang.security.audit.logging.logger-credential-leak.python-logger-credential-disclosure -- logs only the exception class name, never token values
                 logger.error(
                     "could not save refreshed calendar tokens: %s", type(exc).__name__
                 )
