@@ -2,7 +2,7 @@
 
 ## Summary
 
-A planning agent for student project teams that turns each developer's claimed issues into a daily plan on their own calendar and a standup doc the whole team can read. The agent estimates each issue's duration from its title and proposes the day's focus blocks around the developer's weekly availability. The developer approves the plan, or edits it in plain language, before anything is created. Later the developer reports progress in plain language, and the agent proposes updates to the tracker, calendar and plan that apply only after confirmation. The team lead gets visibility into who is working on what, and when it will land, as a byproduct.
+A planning agent for student project teams that turns the issues on a developer's Trello list into a daily plan on their own calendar and a standup doc. The developer tells the agent, in plain language, which day to plan and when they are busy; code places focus blocks around that. The developer approves the exact plan before anything is created. Later the developer reports progress in plain language, and the agent proposes updates to the tracker, calendar and plan that apply only after confirmation. Teammates on the same list can ask about any issue and get its owner's approved plan, which gives the team lead visibility into who is working on what, and when it will land.
 
 ## Problem
 
@@ -47,54 +47,66 @@ Do student teams hold daily standups? Not always daily, but often once or twice 
 **What this means for the brief**
 
 - Supports the customer: one or two leads already chase team progress manually.  
-- Supports estimating from history: teams estimate from previously completed work. Our logged duration corrections and completion log are the same signal, so later estimates can use them.  
-- Challenges the daily horizon: standups are weekly or twice a week, so a daily plan may be more frequent than teams are used to. We keep daily planning for now and treat the cadence as a risk to test.  
+- Supports estimating from history: teams estimate from previously completed work. Our completion log and remaining shares are the same signal, so duration estimates (a Should) can use them when they are added.  
+- Challenges the daily horizon: standups are weekly or twice a week, so a daily plan may be more frequent than teams are used to. We keep daily planning for now and treat the cadence as a risk ([Test A](#assumptions-risks-and-tests)).  
 - Supports the standup pain: a big complaint was long standups spent aligning everyone on who does what, with people wishing they were shorter. This backs the Problem bullet on long standups. Preparation was also raised: those who prepare lose time to it, and uneven preparation by teammates still result in long standup meetings. An agent-written standup doc could give every person a readable update, which is a hypothesis to test.  
 - Supports the shared plan: GitHub commits and PRs show what each person is currently working on but people are unsure who is doing what beyond these single PRs. A plan everyone can read shows who works on what, and when, so the standup can be shorter.
 
 ## Key scenarios
 
+Each scenario names the outcome we measure during launch week and the guardrail the agent must never break. How each outcome is measured is under [Success metrics and guardrails](#success-metrics-and-guardrails).
+
 **1\. Plan the day (uses all three verticals)**
 
-1. A developer asks the agent to schedule their day.  
-2. The agent reads the developer's claimed issues from the tracker and carries over any partly finished work.  
-3. The model estimates each issue's duration from its title. Code places the blocks around the developer's weekly availability.  
-4. The agent shows the proposed plan. The developer approves it, or edits it in plain language, for example "the first block needs another hour."  
-5. Only after approval, the agent creates the events on the developer's own calendar and writes the standup doc to shared storage.
+1. A developer asks the agent to plan a day, in plain language, naming any busy times, working hours or block length, for example "Plan my focus day for tomorrow. I'm busy from noon to 2pm."  
+2. The agent reads the issues on the developer's chosen Trello list, leaves out issues a teammate planned in the last 7 days, and carries over any partly finished work at its remaining share.  
+3. Code places one focus block per issue around the busy times, at the default length (90 minutes, or the length the developer named).  
+4. The agent shows the proposed plan, the calendar event titles and the standup doc. The developer approves that exact plan, or asks again with different inputs.  
+5. Only after approval, the service creates the events on the developer's own Google Calendar, writes the standup doc to their own Dropbox, and saves the plan as approved.
+
+- **Outcome:** the share of proposed plans that are approved.  
+- **Guardrail:** nothing is created on the calendar, in storage or in the plan store unless the owner confirmed that exact plan. The API enforces this, not the client.
 
 **2\. Report progress**
 
-1. At the end of the day the developer tells the agent, for example, "today I the finished two morning tickets, about 75% through the evening one."
-2. The model parses this into proposed actions: remove the two finished issues from the tracker, mark their blocks done, record the remaining share of the evening issue.
-3. The developer confirms. The agent records each completion in its own log first, then applies the changes.  
-4. The next day's plan includes the remaining work (which will likely have a shorter estimated duration now that only 25% is left).
+1. At the end of the day the developer tells the agent, for example, "On 2026-12-04 I finished the login page and I'm about 75% through the docs."  
+2. The model parses this into proposed actions: delete the finished issue from the tracker, mark its block done, and record 25% remaining on the other.  
+3. The developer confirms. The service records each report in its own log first, then applies the changes.  
+4. The next day's plan gives the unfinished issue a shorter block for the 25% left.
+
+- **Outcome:** the share of progress reports whose parsed actions the user confirms unchanged.  
+- **Guardrail:** never delete an issue or change a calendar block without the owner's explicit confirmation of those exact actions.
 
 **3\. Ask about an issue**
 
-1. A user asks in plain language, for example "what's the status of the login page issue?" The model finds the issue by its title and asks which one is meant if several match.  
-2. The agent confirms the issue exists in the tracker, then looks up who claimed it in its own database.  
-3. If the owner is on the same team, the agent reports from the owner's approved plan: whether it is scheduled today and when, how much is left from earlier work, and whether its block passed with no report. For now, two users are on the same team if they share the same tracker list. This is the simple rule, to be fleshed out.  
-4. The agent answers only from approved plans, never from drafts. This workflow changes nothing, so it needs no approval step.
+1. A user asks in plain language, for example "what's the status of the login page issue?" The model finds the issue by its title, and asks which one is meant if several match.  
+2. The service confirms the issue is on the asker's own Trello list, then looks up who planned it in its own database.  
+3. It reports from the owner's approved plan: whether the issue is scheduled that day and when, how much is left from earlier work, and whether its block passed with no report. Two users are on the same team if they share the same Trello list.  
+4. It answers only from approved plans, never from drafts. This workflow changes nothing, so it needs no approval step.
+
+- **Outcome:** the share of questions answered from an approved plan, rather than "no approved plan" or no match.  
+- **Guardrail:** never show a plan its owner has not approved, and never reveal an issue (or who planned it) that is not on the asker's own list.
 
 ## Proposal
 
 The agent builds on the Milestone 1 service. It composes our Trello issue tracker, the shared calendar contract, and the shared storage contract, and adds a model and a database.
 
-- **The model does four jobs:** choose which workflow or endpoint to call from a plain-language request, estimate each block's duration from the issue title, parse a progress report into proposed actions, and match a user's question to an issue by its title.  
-- **Code does the rest:** place blocks around availability, enforce the approval policy, execute only approved actions, answer questions only from approved plans, and make retries safe.  
+- **The model does three jobs:** choose which workflow to call from a plain-language request and fill in its inputs (day, busy times, working hours, block length); parse a progress report into proposed actions; and match a user's question to an issue by its title.  
+- **Code does the rest:** place blocks around the busy times, size carried-over work from its remaining share, enforce the approval policy, execute only approved actions, answer questions only from approved plans, and make retries safe.  
 - **Approval:** nothing changes on the tracker, calendar or in storage until the owner confirms the specific plan or actions shown. Questions about an issue only read, so they need no confirmation.  
-- **State:** the agent's database holds each user's weekly availability, per-issue estimate and remaining share, calendar event IDs, a completion log, and per-user calendar credentials. The tracker holds only the issue title and ID, so claims and estimates live in the database.  
-- **Calendars:** each person's blocks go on their own calendar, so each user signs in with their own Google account. The shared calendar contract cannot read events, so availability is entered once a week.  
-- **Storage:** one shared team folder with one standup doc per person per day, so the team can read them.  
+- **State:** the database holds each user's approved plans with their calendar event IDs, the remaining share of unfinished issues, a completion log, pending approvals, sessions, and each user's provider tokens, encrypted. The tracker holds only the issue title and ID, so claims and remaining work live in the database.  
+- **Accounts:** each user signs in with Google and connects their own Trello, Google Calendar and Dropbox. Every provider call uses that user's own access.  
+- **Calendars:** each person's blocks go on their own calendar. The shared calendar contract cannot read events, so the user states busy times with each request.  
+- **Storage:** one standup doc per person per day, in that person's own Dropbox app folder. Teammates see each other's plans through "Ask about an issue".  
 - **Progress is self-reported.** Removing an issue from the tracker is the done signal, because the tracker has no status field to use.
 
 ## Scope
 
 **Must**
 
-- Claim issues and see your own claimed list.  
-- Propose a daily plan from title-based estimates and weekly availability.  
-- Approve the whole plan, then edit individual blocks in plain language.  
+- Plan from the issues on the user's chosen Trello list. An approved plan claims its issues for 7 days, so teammates' plans skip them.  
+- Propose a daily plan around the busy times the user states.  
+- Approve the exact plan before anything is created.  
 - After approval, create blocks on the user's own calendar and write the standup doc.  
 - Report progress in plain language and confirm the proposed actions before they apply.  
 - Carry the remaining share of unfinished work into the next day's plan.  
@@ -103,15 +115,20 @@ The agent builds on the Milestone 1 service. It composes our Trello issue tracke
 
 **Should**
 
-- Flag blocks whose time passed with no report in the standup doc.  
+- Estimate each issue's duration with the model from its title, instead of one default length. Deferred for time: blocks use the default length, or the remaining share of it.  
+- Edit individual blocks of a proposed plan in plain language, for example "the first block needs another hour". Deferred with estimation: today any change means asking for a new proposal.  
+- Save weekly availability once, instead of stating busy times with each request.  
+- List the issues you have claimed.  
+- Flag blocks whose time passed with no report in the standup doc. Today, "Ask about an issue" reports it.  
 - Log duration corrections as an estimate signal.
 
 **Won't, and why**
 
 - Enforce diligence or score people. That is the lead's or instructor's job, and a score would make the product read as a performance/surveillance tool.  
-- Read the user's real calendar. The shared calendar contract has no read operation, so availability is entered weekly.  
+- Read the user's real calendar. The shared calendar contract has no read operation, so busy times are stated by the user.  
 - Plan beyond one day. Daily planning is the chosen horizon, which keeps the first version small enough to ship and test in launch week.  
 - Verify reported progress. Progress is self-reported by design.  
+- Write standup docs to a shared team folder. Each user connects Dropbox with app-folder access only (least privilege), which cannot reach a shared folder. Teammates read plans through "Ask about an issue" instead.  
 - Serve industry teams. Our evidence and launch users are students.  
 - Run as a hand-off background agent. That is extra credit and the key scenarios do not need it.
 
@@ -125,7 +142,7 @@ One primary outcome per scenario, measured during launch week. The product API c
 | Report progress | Share of reports where the user confirms the parsed actions unchanged | 70 % | `progress_confirms` (accepted) over `progress_proposals` (`proposed`). A confirm that edited the actions is `changed` (412) and does not count. Same dashboard row. |
 | Ask about an issue | Share of questions answered from an approved plan, rather than "no approved plan", ambiguous or no match | 70 % | `issue_status_answers{status="answered"}` over all `issue_status_answers` (`answered`, `no_approved_plan`, `ambiguous`, `not_found`). Same dashboard row. |
 
-**Guardrails the agent must never break**
+**Guardrails the agent must never break.** These are the scenario guardrails above, collected, plus two that apply everywhere:
 
 - Never publish a teammate's schedule that its owner has not approved.  
 - Never be read as a performance score. It does not rank or score people.  
@@ -137,35 +154,36 @@ One primary outcome per scenario, measured during launch week. The product API c
 
 Ranked by the damage a wrong assumption would cause.
 
-1. Title-only estimates are good enough that users approve plans without heavy edits. If wrong, users reject most plans and the product is essentially a glorified calendar form.  
-2. A retry after a calendar timeout does not create duplicate events. The calendar contract's create is not idempotent. If wrong, users see double blocks.  
-3. Developers will report progress most days. If wrong, plans drift from reality and the standup doc goes stale.  
-4. Teammates will open the standup docs. If wrong, the lead gets no visibility.  
-5. Student teams read a daily plan or hold frequent standups. Unknown until the interviews.  
-6. Launch week fits Google's limits for apps in testing, including the test-user list and token lifetime. Check the current limits.
+1. A retry after a calendar timeout does not create duplicate events. The calendar contract's create is not idempotent. If wrong, users see double blocks.  
+2. Developers will report progress most days. If wrong, plans drift from reality and the standup doc goes stale.  
+3. Teammates will ask about each other's issues. If wrong, the lead gets no visibility.  
+4. Student teams hold standups often enough that a per-day plan and standup doc are useful. If wrong, the daily horizon is the wrong product.  
+5. Launch week fits Google's limits for the OAuth app, including the user cap and token lifetime. Resolved: the consent screen has been in production since 2026-12-01, so refresh tokens no longer expire after 7 days. The unverified-app cap of 100 users remains ([DESIGN.md, Known limitations](DESIGN.md#known-limitations-and-future-work)).
 
-**Test 1: estimates from titles**
+Title-only duration estimates were the riskiest assumption in the first draft. They are deferred with the feature (a Should), so their test was dropped.
 
-- Belief: a model estimate from the title alone is close enough that owners make small edits.  
-- Test: run the model on real issue titles from our own tracker (number to decide), ask each owner to adjust the estimate, and compare the size of the adjustments with a flat 90-minute baseline.  
-- Result and decision: to fill after the test.
+**Test A: standup cadence (assumption 4). Done.**
 
-**Test 2: retry after a timeout**
+- Belief: student teams hold standups often enough that a daily plan and standup doc fit how they work.  
+- Test: the interviews above, question 3 ("What have you tried to do in order to keep the team in sync?") and a direct question on standup frequency.  
+- What would have disproved it: teams that rarely or never hold standups, or that sync only in writing, so a standup doc has no meeting to serve.  
+- Observed: standups happen weekly, twice a week or "every other day", rarely daily. Long standups and uneven preparation were the main complaints.  
+- Decision: keep the standup doc, which answers the main complaint. Keep the daily plan horizon for now, although it is more frequent than teams meet, and treat the cadence as a risk. "Plan beyond one day" stays a Won't. The launch metrics show whether daily plans get approved.
+
+**Test B: retry after a timeout (assumption 1). Not run yet.**
 
 - Belief: the workflow can retry safely after the calendar times out.  
 - Test: with the real calendar implementation, let a create succeed, interrupt the response, then retry. Record whether a duplicate event appears and what the implementation reports.  
-- Result and decision: to fill after the test.
+- What would disprove it: a duplicate event after the retry, or a response that does not flag the uncertain create.  
+- Status: tracked in [#190](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/190). Related evidence so far: replays against real Google Calendar after a completed response duplicated nothing ([evidence/focus-day-live.md](evidence/focus-day-live.md)). With the fake calendar, an uncertain create is reported with `may_have_applied: true` and is not retried (`test_uncertain_create_is_reported_and_not_retried`).
 
 ## Open questions
 
 | Question | Owner | Date |
 | :---- | :---- | :---- |
-| If someone deletes a card in the tracker themselves, does it count as done or cancelled? | Chan | Nov 22 |
+| **Resolved.** A card someone deletes in the tracker themselves does not count as done: issue-status no longer finds it (404), and progress treats it as already handled ([DESIGN.md, Issue status](DESIGN.md#issue-status)). | Chan | Nov 22 |
 | **Resolved.** Google Gemini Developer API free tier, `gemini-3.5-flash-lite`. See the [agent model decision](AGENT.md). | Turki | Nov 23 |
-| What format should weekly availability take: recurring hours plus meetings? | Turki | Nov 22 |
-| Which Dropbox account and folder hold the standup docs? | Vanchi | Nov 23 |
+| **Resolved.** Availability is stated with each request: busy times and optional working hours ([DESIGN.md, Caller-supplied `busy`](DESIGN.md#caller-supplied-busy)). Saving weekly availability is a Should. | Turki | Nov 22 |
+| **Resolved.** Each user's own Dropbox, in the app's folder (#114). | Vanchi | Nov 23 |
 | **Resolved.** Numeric targets are 60 %, 70 % and 70 %, in [Success metrics and guardrails](#success-metrics-and-guardrails) ([#189](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/189)). | Tyler | Nov 22 |
-| Do Google's testing-mode limits cover launch week? | Joseph | Nov 23 |
-
-&nbsp;
-
+| **Resolved.** Google's limits: the consent screen has been in production since 2026-12-01 (assumption 5). | Joseph | Nov 23 |

@@ -235,6 +235,16 @@ Do these on your group's own list first.
 
 If the agent asks for a date, answer with `YYYY-MM-DD`.
 
+While the agent works, the answer area shows `Asking the agent…`. To stop
+it, press **Clear conversation**. The agent stops before its next step and
+replies `Conversation cleared. Previously completed changes remain.` Until
+you approve, the agent only previews, so nothing was booked or changed. A
+request also stops on its own after 4 model turns, 8 tool requests or 50
+seconds, with a reply saying which limit it reached; as with Clear, nothing
+was changed. Once you press **Approve**, the change is sent and cannot be
+cancelled; if the outcome is unclear, **Resume conversation** says so, and
+you should check your calendar and Trello before trying again.
+
 **With the form (manual fallback):**
 
 1. Press `f` for the **Focus day** screen. It says `Planning as <your name>`.
