@@ -956,8 +956,10 @@ Level 3 agent's job.
 2. `read_plan` reads every user's saved plan containing the issue, newest
    day first, with each owner's display name (a join on `users`).
    None: `no_approved_plan`. Otherwise the answer comes from the newest plan's
-   owner: their block for `day` (default: today in `DEFAULT_TIMEZONE`), the
-   remaining share, and the completion log. The issue's title comes from the
+   owner: their block for `day`, the remaining share, and the completion
+   log. Without `day`, the block is the newest plan's, and the response's
+   `day` equals `last_planned_day`, whether that day is today, earlier or
+   later. With `day`, there is a block only if the owner planned that day. The issue's title comes from the
    tracker, so a renamed issue shows its current title.
 
 **Visibility (#109).** A caller sees an issue only if their own Trello
@@ -976,6 +978,10 @@ claim ([A recent plan is a claim](#a-recent-plan-is-a-claim)): focus-day
 leaves out an issue another user planned within `CLAIM_WINDOW_DAYS`, so the
 owner is stable within the window. Only the owner's blocks are reported: another user's block on
 `day` gives `scheduled: null`.
+
+**`owner_is_you`.** True when the newest plan's owner is the authenticated
+caller, so a client can say "you" instead of the display name. It reveals
+nothing new: the store is still read only after `find_issue` succeeded.
 
 **`passed_without_report`.** True when the issue's block on
 `last_planned_day` (the owner's newest planned day) ended before now and the

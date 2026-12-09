@@ -276,12 +276,13 @@ After a focus day is booked, press `Esc` then `s`. Type into
 - `design`: any part of an issue's title, in any case.
 - `id:demo-1`: an issue ID.
 
-**Day** is optional (`YYYY-MM-DD`); empty means today. This box is a
+**Day** is optional (`YYYY-MM-DD`); empty means the day the
+issue was last planned, whether that is today, earlier or later. This box is a
 stand-in: the product's language box will replace it, and the answer below
 will look the same.
 
 The answer is a card for the issue: its title and ID, a badge, who owns
-it, when its block is (in your time zone, with "today", "tomorrow" and so
+it ("You" when it is yours), when its block is (in your time zone, with "today", "tomorrow" and so
 on), and how much is left. A timeline beside the card (under it in a narrow
 terminal) marks the block. The same answer as one sentence is under the card.
 
@@ -291,7 +292,7 @@ terminal) marks the block. The same answer as one sentence is under the card.
 | --- | --- |
 | `● Scheduled` | It has a block on the day you asked about |
 | `⚠ Block passed, no report` | Its last planned block has ended and no progress was reported; a warning under the card says when |
-| `○ Not scheduled today` | Its owner's plan has no block for it that day; the card says when it was last planned |
+| `○ Not scheduled <day>` | You set a **Day** its owner's plan has no block for it; the card says when it was last planned |
 | `◌ Not planned` | No approved plan includes it yet |
 
 ![Status: a block that passed with no report](docs/status-passed.svg)

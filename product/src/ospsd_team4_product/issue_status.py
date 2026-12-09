@@ -12,22 +12,25 @@ lists it. The store is not touched until `find_issue` has found one, and an
 issue the caller cannot see (missing, or on a list they cannot read) gets
 exactly the response of a nonexistent one, so the answer never reveals that
 someone else planned it. Once found, plans from any user for that issue are
-read, and the answer names the plan owner's display name. Lookup is by the
-caller's list, never the provider's `get_issue`, which also returns issues
-of other lists.
+read, and the answer names the plan owner's display name and says whether
+that owner is the caller (`owner_is_you`). Lookup is by the caller's list,
+never the provider's `get_issue`, which also returns issues of other lists.
+
+Without a `day`, the answer is the newest plan's block and `day` is its day
+(`last_planned_day`), whether that is today, earlier or later. With a `day`,
+there is a block only if the owner planned that day.
 
 It writes nothing, so it has no approval step, and it reports only saved
 plans, so a draft is never shown. All input is validated before the tracker
 is called.
 """
 
+import uuid
 from datetime import date, datetime
-from zoneinfo import ZoneInfo
 
 from issue_tracker_contract.errors import ErrorCode, ErrorDetail
 
 from ospsd_team4_product.adapters.tracker import TrackerAdapter
-from ospsd_team4_product.config import ProductConfig
 from ospsd_team4_product.errors import StepError
 from ospsd_team4_product.models import (
     IssueModel,
@@ -40,7 +43,7 @@ from ospsd_team4_product.models import (
 )
 from ospsd_team4_product.orchestrator import INVALID_REQUEST
 from ospsd_team4_product.planner import PlanIssue
-from ospsd_team4_product.store import StateStore, StoreError
+from ospsd_team4_product.store import CalendarBlock, StateStore, StoreError
 
 NO_MATCH = "No issue matches"
 NO_MATCH_TRUNCATED = (
@@ -65,15 +68,14 @@ def _issue(issue: PlanIssue) -> IssueModel:
 
 
 class IssueStatus:
-    def __init__(
-        self, *, tracker: TrackerAdapter, store: StateStore, config: ProductConfig
-    ) -> None:
+    def __init__(self, *, tracker: TrackerAdapter, store: StateStore) -> None:
         self._tracker = tracker
         self._store = store
-        self._timezone = ZoneInfo(config.default_timezone)
 
-    def run(self, query: IssueStatusQuery, *, now: datetime) -> IssueStatusResponse:
-        """Answer the query; raises StepError if a step fails."""
+    def run(
+        self, query: IssueStatusQuery, *, now: datetime, caller: uuid.UUID
+    ) -> IssueStatusResponse:
+        """Answer the query for `caller`; raises StepError if a step fails."""
         if (query.issue_id is None) == (query.title is None):
             raise invalid_query(
                 [
@@ -90,9 +92,8 @@ class IssueStatus:
             return IssueStatusAmbiguous(
                 status="ambiguous", matches=[_issue(issue) for issue in found]
             )
-        day = query.parsed_day() or now.astimezone(self._timezone).date()
         try:
-            return self._read_plan(found[0], day, now)
+            return self._read_plan(found[0], query.parsed_day(), now, caller)
         except StoreError as exc:
             raise StepError(
                 "read_plan",
@@ -131,16 +132,20 @@ class IssueStatus:
         return found
 
     def _read_plan(
-        self, issue: PlanIssue, day: date, now: datetime
+        self, issue: PlanIssue, day: date | None, now: datetime, caller: uuid.UUID
     ) -> IssueStatusResponse:
         plans = self._store.find_plans_with_issue(issue.id)
         if not plans:
             return IssueStatusNoPlan(status="no_approved_plan", issue=_issue(issue))
         newest = plans[0]
         owner = newest.user_id
-        scheduled = next(
-            (p.block for p in plans if p.user_id == owner and p.day == day), None
-        )
+        scheduled: CalendarBlock | None
+        if day is None:
+            day, scheduled = newest.day, newest.block
+        else:
+            scheduled = next(
+                (p.block for p in plans if p.user_id == owner and p.day == day), None
+            )
         reported = any(
             entry.issue_id == issue.id
             for entry in self._store.get_log(owner, newest.day)
@@ -149,6 +154,7 @@ class IssueStatus:
             status="answered",
             issue=_issue(issue),
             owner=newest.display_name,
+            owner_is_you=owner == caller,
             day=day,
             scheduled=(
                 ScheduledModel(start=scheduled.start, end=scheduled.end)

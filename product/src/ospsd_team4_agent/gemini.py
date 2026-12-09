@@ -12,10 +12,15 @@ ISSUE_STATUS_TOOL = {
     "name": "get_issue_status",
     "description": (
         "Look up an issue in the team's tracker. Provide exactly one of "
-        "issue_id or title. If the issue appears in a teammate's approved "
-        "plan, the result includes the owner and can include the scheduled "
-        "block, remaining percentage, and whether the block passed without "
-        "a progress report. Returns no_approved_plan if nobody has planned it."
+        "issue_id or title. Leave day out unless the user names one: the "
+        "result then covers the issue's newest approved plan, whatever its "
+        "day. If the issue appears in an approved plan, the result includes "
+        "the owner, owner_is_you (true when the owner is the signed-in "
+        "user), the day, the scheduled block (scheduled_local has its day "
+        "and start and end times in the user's time zone), remaining_percent "
+        "(null until progress is reported), and whether the block passed "
+        "without a progress report. Returns no_approved_plan if nobody has "
+        "planned it."
     ),
     "parameters": {
         "type": "object",
@@ -151,8 +156,13 @@ async def ask_gemini(
         "tomorrow or Friday. Never assume today's date for a focus plan. "
         "If the user says 'Plan my day' without specifying a date, ask "
         "which date they want before calling propose_focus_day. "
-        "When the tool returns "
-        "an owner, name that person in your answer. If several issues match, "
+        "When get_issue_status returns an answered status, always state the "
+        "day, the block's local start and end time from scheduled_local (or "
+        "that it has no block that day, and when it was last planned), and "
+        "the remaining share: 'N% left' for remaining_percent N, or 'no "
+        "progress reported yet' when it is null. When owner_is_you is true, "
+        "address the user as 'you' and never use their name; otherwise name "
+        "the owner. If several issues match, "
         "list their titles and IDs so the user can ask again by exact ID. "
         "When the user reports how much work remains and gives an issue ID "
         "and a date, call propose_progress directly. Use the supplied ID as "

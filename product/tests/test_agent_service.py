@@ -93,6 +93,78 @@ def test_agent_sends_lookup_result_back_to_gemini() -> None:
     assert calls == ["gemini", "product", "gemini"]
 
 
+def test_answered_lookup_gives_the_model_you_remaining_and_local_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DEFAULT_TIMEZONE", "America/New_York")
+    lookup_result = {
+        "status": "answered",
+        "issue": {"issue_id": "42", "title": "login bug"},
+        "owner": "Tyler",
+        "owner_is_you": True,
+        "day": "2026-12-10",
+        "scheduled": {
+            "start": "2026-12-10T14:00:00+00:00",
+            "end": "2026-12-10T15:30:00+00:00",
+        },
+        "remaining_percent": None,
+        "last_planned_day": "2026-12-10",
+        "passed_without_report": False,
+    }
+    seen: list[dict[str, object]] = []
+
+    def fake_gemini(request: httpx.Request) -> httpx.Response:
+        contents = json.loads(request.content)["contents"]
+        part: dict[str, object]
+        if len(contents) == 1:
+            part = {
+                "functionCall": {
+                    "name": "get_issue_status",
+                    "args": {"title": "login bug"},
+                }
+            }
+        else:
+            seen.append(contents[-1]["parts"][0]["functionResponse"]["response"])
+            part = {"text": "You are working on it."}
+        content = {"role": "model", "parts": [part]}
+        return httpx.Response(200, json={"candidates": [{"content": content}]})
+
+    def fake_product_api(request: httpx.Request) -> httpx.Response:
+        assert "day" not in request.url.params
+        return httpx.Response(200, json=lookup_result)
+
+    async def run() -> AgentResult:
+        async with (
+            httpx.AsyncClient(transport=httpx.MockTransport(fake_gemini)) as gemini,
+            httpx.AsyncClient(
+                base_url="http://product",
+                transport=httpx.MockTransport(fake_product_api),
+            ) as product,
+        ):
+            return await run_agent(
+                "When am I working on the login bug?",
+                gemini_client=gemini,
+                product_client=product,
+                model="test-model",
+                api_key="test-key",
+                check_tool=allow_scripted_tool,
+            )
+
+    asyncio.run(run())
+
+    data = seen[0]["data"]
+    assert isinstance(data, dict)
+    assert data["owner_is_you"] is True
+    assert data["remaining_percent"] is None
+    assert data["day"] == "2026-12-10"
+    assert data["scheduled_local"] == {
+        "day": "2026-12-10",
+        "start": "09:00",
+        "end": "10:30",
+        "timezone": "America/New_York",
+    }
+
+
 def test_agent_recovers_from_invalid_lookup() -> None:
     calls: list[str] = []
     answer = "There is no approved plan for demo-1."

@@ -274,6 +274,7 @@ class IssueStatusAnswered(BaseModel):
     status: Literal["answered"]
     issue: IssueModel
     owner: str
+    owner_is_you: bool
     day: date
     scheduled: ScheduledModel | None
     remaining_percent: int | None

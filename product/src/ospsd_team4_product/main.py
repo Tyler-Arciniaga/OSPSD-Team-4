@@ -833,9 +833,8 @@ def issue_status(
         operation = IssueStatus(
             tracker=TrackerAdapter(providers.tracker),
             store=state.store,
-            config=state.config,
         )
-        body = operation.run(query, now=state.clock())
+        body = operation.run(query, now=state.clock(), caller=user.id)
     except StepError as exc:
         if exc.cause in ("no_match", "no_match_truncated"):
             _record(lambda: telemetry.metrics().issue_status_answer("not_found"))
