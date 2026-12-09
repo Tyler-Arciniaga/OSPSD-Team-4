@@ -15,12 +15,13 @@ storage is Team 3's Dropbox package, each chosen by configuration.
 | Document | What it covers |
 | --- | --- |
 | [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md) | New users: sign in, connect accounts and run a scenario on the deployed product |
+| [docs/API.md](docs/API.md) | The API contract: request fields, a sample request and its response, the invalid-input error, where to check each provider, every endpoint |
 | [docs/AGENT_LEVEL3.md](docs/AGENT_LEVEL3.md) | Agent workflows, review controls, test evidence and the Gemini evaluation command |
 | [docs/DESIGN.md](docs/DESIGN.md) | Architecture, a real request trace, decisions, failure modes |
 | [docs/AGENT.md](docs/AGENT.md) | Level 3 model choice for workflow selection, estimates, progress reports and issue matching |
 | [docs/ERRORS.md](docs/ERRORS.md) | Every error the service can return, and every startup error |
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | The release pipeline, Terraform and the one-time human setup |
-| [docs/evidence/](docs/evidence/) | Partner installs, the Dropbox round trip, a live focus-day run, a storage swap to Team 1's package, a controlled calendar failure, the TUI walkthrough, the Clerk setup |
+| [docs/evidence/](docs/evidence/) | Recorded runs and checks; what each file shows is in [Evidence](#evidence) below |
 | [tui/README.md](tui/README.md) | `focus-day`, the terminal interface: [installation matrix](tui/README.md#installation) (Homebrew, Scoop, PyPI, binaries), screens, key bindings |
 | [docs/INSTALL.md](docs/INSTALL.md) | Install `focus-day` on Windows, macOS or Linux, step by step: checksums, security warnings, upgrade, uninstall |
 
@@ -92,9 +93,10 @@ connections](docs/DESIGN.md#provider-connections)). Connector values:
 Each fake connector has an in-memory OAuth server whose accounts each have
 their own in-memory tracker, calendar or storage, so two users really see
 different data. `ospsd_team4_product.fakes.connectors:FakeGoogleCalendarOutageConnector`
-is a calendar whose second `create` reports an outage, for showing the
-documented `create_events` error through a running service
-([evidence/calendar-failure.md](docs/evidence/calendar-failure.md)).
+is a calendar whose second `create` reports an outage, the documented
+`create_events` error ([evidence/calendar-failure.md](docs/evidence/calendar-failure.md)
+recorded it through a running service, before #111; see
+[Evidence](#evidence) for repeating it now).
 
 **Removed (#111):** `TRACKER_PROVIDER`, `CALENDAR_PROVIDER`,
 `STORAGE_PROVIDER`, and the shared developer credentials `TRELLO_TOKEN`,
@@ -139,136 +141,12 @@ docker compose up -d db
 export STATE_DB_URL=postgresql://focus_day:focus_day@localhost:55432/focus_day
 ```
 
-Then, from another shell, signed in (`$TOKEN` is the access token from
-`POST /auth/token`, which needs the real Clerk values) and with each
-provider connected (open each `authorize_url` and approve):
-
-```sh
-curl -s localhost:8000/readyz
-curl -s -X POST localhost:8000/v1/connections/trello -H "Authorization: Bearer $TOKEN"
-# {"authorize_url": "https://...", "expires_at": "..."}
-curl -s localhost:8000/v1/connections -H "Authorization: Bearer $TOKEN"
-
-BODY='{"day": "2026-11-19",
-       "busy": [{"start": "2026-11-19T12:00:00-05:00", "end": "2026-11-19T13:00:00-05:00"}]}'
-
-# 1. Propose: returns {"status": "proposed", "approval_id": "...", "plan": {...}}
-#    and books nothing.
-curl -s -X POST localhost:8000/v1/focus-day -H "Authorization: Bearer $TOKEN" \
-    -H 'content-type: application/json' \
-  -d "$BODY" | tee proposal.json
-
-# 2. Confirm: the same body plus "confirm": true, and the approval_id and plan
-#    from step 1.
-jq -c --argjson body "$BODY" \
-  '$body + {confirm: true, approval_id: .approval_id, approved_plan: .plan}' proposal.json \
-  | curl -s -X POST localhost:8000/v1/focus-day -H "Authorization: Bearer $TOKEN" \
-    -H 'content-type: application/json' -d @-
-```
-
-(`jq` only copies the plan into the second body; pasting it by hand works
-too.) Issues a teammate planned within the last `CLAIM_WINDOW_DAYS` days are
-left out of the plan and listed in `skipped_issues` with their owner.
-Without a needed connection, focus-day, issue-status and progress
-return 409 `reconnect_required` before any provider call
-([ERRORS.md](docs/ERRORS.md#reconnect_required)).
-
-The proposal runs `validate`, `check_doc`, `list_issues` and `plan`
-and marks the other steps `skipped`. The confirm lists all seven steps
-(`validate`, `check_doc`, `list_issues`, `plan`, `create_events`,
-`write_standup_doc`, `save_plan`) as `ok`, and the doc is written to
-`/standup-2026-11-19.md`, at the root of the caller's own Dropbox App
-Folder. If the plan changed in between (for
-example an issue was added to the tracker), the confirm returns 412
-`precondition_failed` on `plan`, books nothing, and carries the new plan to
-review and propose again (its approval was used up). **A confirm needs its
-`approval_id`** (a breaking change in #116): an approval belongs to the user and
-session that proposed it, is used once and expires after 30 minutes, and
-signing out, signing out everywhere or disconnecting a provider cancels it
-(404 `not_found`); reconnecting a provider since the proposal is a 412
-([ERRORS.md](docs/ERRORS.md#approvals)). **A request without `"confirm": true` never
-books anything** (a breaking change in #90: before it, the first call
-booked the day). **There is no `assignee` field** (#109, a breaking
-change): the service takes the user from the session, so a body that still
-sends one is rejected with 422 on `assignee`, and every operation without a
-valid `Authorization` header returns 401 `unauthenticated`. A second
-confirm by the same user while one is running returns 409
-`request_in_progress`. No folder is needed: the doc is at the root of each user's own
-storage, so nobody creates one ([DESIGN.md, Provider
-connections](docs/DESIGN.md#provider-connections)).
-
-To retry or resume a confirmed run, send the same request with
-`"confirm": true` and `"replay": {"plan": ..., "created": ..., "connection_ids": ...}`
-copied from the response (`connection_ids` is the response's own top-level
-field; the replay is refused with 412 if a connection was disconnected or
-reconnected since)
-([DESIGN.md, 4.2](docs/DESIGN.md#replay-not-recompute)). Sending the same
-request again without `replay` once its doc exists returns 412
-`precondition_failed` on `check_doc` and books nothing.
-
-### Reporting progress
-
-After confirming a focus-day plan, the caller can report progress on
-the issues scheduled for that day.
-
-With the in-memory providers and the approved plan from the previous
-example:
-
-```sh
-PROGRESS='{"day": "2026-11-19",
-           "reports": [
-             {"issue_id": "demo-1", "remaining_percent": 0},
-             {"issue_id": "demo-3", "remaining_percent": 25}
-           ]}'
-
-# 1. Propose: returns the actions without modifying any state.
-curl -s -X POST localhost:8000/v1/progress -H "Authorization: Bearer $TOKEN" \
-  -H 'content-type: application/json' \
-  -d "$PROGRESS" | tee progress-proposal.json
-
-# 2. Confirm: send the same reports, the approved actions and the approval_id.
-jq -c --argjson body "$PROGRESS" \
-  '$body + {confirm: true, approval_id: .approval_id, actions: .actions}' progress-proposal.json \
-  | curl -s -X POST localhost:8000/v1/progress -H "Authorization: Bearer $TOKEN" \
-      -H 'content-type: application/json' -d @-
-```
-
-A remaining percentage of 0 marks an issue as completed. Its calendar
-block is renamed to `Done: <issue title>` without changing its times,
-and the issue is deleted from the tracker.
-
-Values from 1 to 99 record unfinished work. Issues omitted from the
-report remain unchanged. Reported issues must belong to the saved
-approved plan for your own plan on the supplied day.
-
-A proposal performs no writes. Besides `actions`, it carries
-`issue_titles` (issue ID to card title for every issue in `actions`) so a
-client can show names. It is display only: do not send it back on confirm.
-Confirmation requires the returned
-actions unchanged; modified, reordered or removed actions are rejected
-with 412 `precondition_failed`.
-
-A successful confirmation returns `status: ok` with all five steps:
-
-- `validate`
-- `log_progress`
-- `mark_blocks_done`
-- `delete_issues`
-- `record_remaining`
-
-Subsequent focus-day plans adjust block durations using the stored
-remaining percentage. For example, 25 percent remaining with a default
-duration of 90 minutes produces a 23-minute block, rounded up.
-
-If a provider fails during confirmation, the response identifies the
-failed step and whether the operation partially succeeded. After
-addressing the failure, the caller can retry the same confirmed request
-without duplicating applied progress entries.
-
-See [DESIGN.md, Report progress](docs/DESIGN.md#report-progress) and
-[ERRORS.md](docs/ERRORS.md#post-v1progress) for the workflow, recovery
-behavior and error mappings.
-
+Then, signed in (`$TOKEN`, see [API.md, Before calling
+it](docs/API.md#before-calling-it); signing in needs the real Clerk values)
+and with each provider connected, set `API=http://localhost:8000` and run
+the requests in [docs/API.md](docs/API.md): propose and confirm a focus day,
+report progress, ask an issue's status, and replay a run that failed part
+way.
 
 ### Several instances
 
@@ -309,47 +187,57 @@ which the service now refuses.
 
 ## Endpoints
 
-| Method and path | Purpose |
+Every endpoint, with its request, response and errors, is in
+[docs/API.md](docs/API.md#all-endpoints).
+
+## Evidence
+
+Recorded runs and checks, in [docs/evidence/](docs/evidence/). Each file
+names the commit it ran on, its setup and inputs, and what was expected and
+observed. Files marked *historical* were recorded before per-user sign-in
+and connections (#109, #111): they name an `assignee` and use shared
+developer credentials that the service now refuses. Their result still
+holds, but follow the current steps below to repeat them.
+
+**The three Milestone 1 runs**
+
+| Run | File | Commit | What it shows |
+| --- | --- | --- | --- |
+| Success | [focus-day-live.md](docs/evidence/focus-day-live.md) (historical) | `ae94c6a` | One `POST /v1/focus-day` against real Trello, Google Calendar and Dropbox, with screenshots of each provider; then a replay that changed nothing, and a replay after deleting one event by hand that recreated only that event |
+| Provider switch | [storage-swap.md](docs/evidence/storage-swap.md) (historical) | `d18a415` | The same request with storage switched by configuration from Team 3's to Team 1's Dropbox package, no workflow code changed; the doc lands in Dropbox and a replay rewrites it with no new revision |
+| Controlled failure | [calendar-failure.md](docs/evidence/calendar-failure.md) (historical) | `d18a415` | A calendar that fails on its second `create`, swapped in by configuration: the 502 names `create_events`, `created` holds the first event, the doc is not written, and a replay creates only the missing events |
+
+**Other evidence**
+
+| File | What it shows |
 | --- | --- |
-| `GET /healthz` | Liveness: the process is serving |
-| `GET /readyz` | Readiness: configuration loaded; reports the deployed commit |
-| `POST /v1/focus-day` | The operation: propose a plan, then confirm it to book it; request, response and errors in [DESIGN.md](docs/DESIGN.md) and [ERRORS.md](docs/ERRORS.md) |
-| `POST /v1/progress` | Propose and confirm progress reports, complete issues and record remaining work; see [DESIGN.md](docs/DESIGN.md#report-progress) |
-| `GET /v1/issue-status` | Whether an issue is scheduled, how much is left, and whether its block passed with no report. The issue is looked up in your own Trello list (one you cannot see is a 404, as if it did not exist), and `owner` is the plan owner's display name (`owner_is_you` says whether that is you). Without `day`, the block and `day` are those of the newest plan. Read-only; exactly one of `issue_id` and `title`, and an optional `day` ([DESIGN.md](docs/DESIGN.md#issue-status), [ERRORS.md](docs/ERRORS.md#get-v1issue-status)) |
-| `GET /auth/start` | Browser: begins "Continue with Google" through Clerk. Query: `redirect_uri=http://127.0.0.1:<port>/callback`, `state`, `code_challenge`, `code_challenge_method=S256` (the terminal's PKCE). Redirects to Clerk |
-| `GET /auth/callback` | Browser: Clerk's redirect back. Redirects to the terminal's `redirect_uri` with a one-time `code` (60 seconds) and its `state` |
-| `POST /auth/token` | `{code, code_verifier, redirect_uri}` → `{access_token, access_expires_in, refresh_token, refresh_expires_in, user: {id, display_name}}`. Access tokens (`fd_at_…`) last 1 hour |
-| `POST /auth/refresh` | `{refresh_token}` → new tokens, same shape. The refresh token (`fd_rt_…`) rotates on every use; reusing an old one revokes the session. Sessions end after 30 days without a refresh, 90 days at most |
-| `POST /auth/logout`, `POST /auth/logout-all` | `Authorization: Bearer <access token>`. Revoke this session, or every session of the user. 204. Signing out this session is idempotent (for 7 days after the session ends; a sign-in then deletes ended sessions); signing out everywhere needs a valid (unexpired, unrevoked) session, so a revoked token cannot sign the user out elsewhere |
-| `GET /v1/me` | `Authorization: Bearer <access token>` → `{id, display_name, created_at, connections}`. `connections` has the same entries as `GET /v1/connections` |
-| `PATCH /v1/me` | `{display_name}`: 1 to 40 characters after trimming, no control characters → the account, as for `GET`. Needs a sign-in in the last 15 minutes, otherwise 403 `reauthentication_required` (refreshing does not count) |
-| `DELETE /v1/me` | `{"confirm": true}` → 204. Deletes the account and everything stored for it, and the Clerk user. Needs a sign-in in the last 15 minutes ([DESIGN.md, Account lifecycle and data removal](docs/DESIGN.md#account-lifecycle-and-data-removal)) |
-| `POST /v1/connections/{provider}` | Signed in. Start connecting `trello`, `google_calendar` or `dropbox` → `{authorize_url, expires_at}` (10 minutes). Unknown provider: 404 |
-| `GET /v1/connections/{provider}/callback` | Browser: the provider's redirect back (`code`, `state`). Stores the connection under the user who started it and shows "Connected as <account>"; any problem shows a 400 page and stores nothing ([ERRORS.md](docs/ERRORS.md#connection-errors)) |
-| `GET /v1/connections` | Signed in. For each provider: `{provider, status: connected \| reconnect_required \| not_connected, account_label, scopes, connected_at, settings}`. Never tokens |
-| `GET /v1/connections/trello/lists` | Signed in, Trello connected. The caller's open boards and lists, read with their own token: `[{board_id, board_name, lists: [{list_id, list_name}]}]`. 409 `reconnect_required` if Trello is not connected or rejects the token; retryable 502 `provider_error` on a 429 or 5xx |
-| `PUT /v1/connections/trello/settings` | Signed in, Trello connected. `{"list_id"}` (nothing else: 422) chooses the list to plan from; only a list in the caller's own `/lists` is accepted (404 otherwise). Returns the connection (`settings.list_id`). Until a list is chosen, focus-day, issue-status and progress answer 412 `precondition_failed` with a detail on `list_id` |
-| `DELETE /v1/connections/{provider}` | Signed in. Disconnect: deletes the connection (and, for `trello` or `google_calendar`, the user's saved plans), then revokes it at the provider → 200 `{revoked_at_provider}` (plus `revoke_url` if revoking failed); 204 if there was no connection |
+| [partner-installs.md](docs/evidence/partner-installs.md) | The three contracts and three implementations install together from their tags and resolve to the expected commits |
+| [dropbox-roundtrip.md](docs/evidence/dropbox-roundtrip.md) (historical) | Team 3's package against a real Dropbox: create, read, replace and delete, and that `create` makes missing folders |
+| [tui-walkthrough.md](docs/evidence/tui-walkthrough.md) (historical), [tui-focus-day-partial.svg](docs/evidence/tui-focus-day-partial.svg), [tui-focus-day-retry.svg](docs/evidence/tui-focus-day-retry.svg) | The terminal app with the in-memory fakes: a calendar outage on block 2 shown on screen, then finished with Retry without booking anything twice. (Its teammate-walkthrough section is still pending) |
+| [clerk-setup.md](docs/evidence/clerk-setup.md), [clerk-signin.png](docs/evidence/clerk-signin.png) | The real Clerk instance's settings and one real Google sign-in, checked against the fake Clerk the tests use |
+| [trello-oauth.md](docs/evidence/trello-oauth.md) | Trello OAuth 2.0 checked live: token URL, scopes, refresh rotation, and that revocation does not work for these tokens |
+| [level4-1-verification.md](docs/evidence/level4-1-verification.md) | Each Level 4.1 security requirement mapped to the test or evidence that checks it |
+| [agent-scripted.jsonl](docs/evidence/agent-scripted.jsonl), `agent-gemini-*.jsonl` | Level 3 agent evaluation records: the scripted scenarios, and the live Gemini runs with the failed retry and the fix ([AGENT_LEVEL3.md](docs/AGENT_LEVEL3.md)) |
+| [load-2026-12-02/](docs/evidence/load-2026-12-02/) | The Locust load test on the compose stack: request counts, latency percentiles, failures ([LAUNCH.md](docs/LAUNCH.md#103-declared-load-tested)) |
+| [alert-google-chat.md](docs/evidence/alert-google-chat.md) | The production Grafana alert firing and resolving in the team's Google Chat space |
 
-Sign-in errors and the 401 `unauthenticated` response are in
-[ERRORS.md](docs/ERRORS.md#sign-in-errors), the account errors in
-[ERRORS.md](docs/ERRORS.md#account-errors). `/v1/focus-day`,
-`/v1/progress`, `/v1/issue-status` and the connection endpoints (except the
-browser callback) require a session.
+**Repeating the three runs on the current code**
 
-```sh
-curl -s -X PATCH $API/v1/me -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
-  -d '{"display_name": "Tyler A."}'
-curl -s -X DELETE $API/v1/me -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
-  -d '{"confirm": true}'
-```
-
-After the focus-day request above, with the fakes:
-
-```sh
-curl -s 'localhost:8000/v1/issue-status?title=design&day=2026-11-19' \
-  -H "Authorization: Bearer $TOKEN"
-```
+- **Success:** sign in, connect the three real accounts, choose a Trello
+  list, and run the sample request in
+  [API.md](docs/API.md#sample-request). Check each provider as in
+  [API.md, Checking the result](docs/API.md#checking-the-result-in-each-provider).
+- **Provider switch:** restart the service with
+  `DROPBOX_CONNECTOR=ospsd_team4_product.connectors.dropbox:Team1DropboxConnector`,
+  reconnect Dropbox, and send the same request for another day. Both storage
+  connectors are also tested in `tests/connections/test_dropbox_connector.py`.
+- **Controlled failure:** run
+  `uv run pytest tests/test_focus_day.py -k "calendar_failure_on_block_two or replay_after_a_calendar_failure or doc_failure_after_events or save_failure"`.
+  They make the calendar fail on block 2 of 3, the doc write fail after
+  every event, and the plan save fail, then check the error body and that a
+  replay creates only the missing events.
+  `FakeGoogleCalendarOutageConnector` fails the same way, but its OAuth
+  server is in memory, so it can only be connected from tests.
 
 ## Checks
 
