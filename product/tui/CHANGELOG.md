@@ -33,6 +33,11 @@ the deployed service, and 1.0.0 keeps working against it too.
 - The Status screen shows **You** as the owner of your own plans, and its
   summary says "Owned by you", instead of your display name (#200). Against a
   service that does not say who owns the plan, it shows the name as before.
+- After you sign in, the browser tab no longer ends on "127.0.0.1 refused to
+  connect" if it reloads. focus-day now redirects the tab to the service's
+  sign-in result page (`/auth/done`), which stays available after focus-day
+  closes its local listener. The redirect carries only the outcome, never the
+  login code or tokens (#202).
 
 ### Changed
 
@@ -53,6 +58,9 @@ every TUI version:
   says "you" when the plan is yours (#200).
 - The agent no longer replies with an empty or punctuation-only message (such
   as a lone `.`); it shows a short fixed sentence instead (#199).
+- Reporting progress for a date with no booked focus day now says so and asks
+  you to use the date the card was scheduled for, instead of showing
+  `Agent request failed (HTTP 404)` (#207).
 
 ## [1.0.0] - 2026-12-03
 
