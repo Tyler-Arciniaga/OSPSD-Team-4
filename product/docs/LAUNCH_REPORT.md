@@ -63,12 +63,19 @@ Brief metric: share of progress proposals confirmed with the actions unchanged (
 | Finished (confirmed, applied) | 1 of 2 | P1: 1 report applied, actions unchanged. |
 | Gave up | 1 of 2 | P2 stopped **after the preview, at approval**: no progress report was recorded. |
 
-P2 took two tries:
+What P2's session shows:
 
-1. First P2 asked "On 2026-12-09 I am 75% with game dev final project", for a day with no booked plan. The agent showed "Agent request failed (HTTP 404)" ([#207](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/207)). The agent saves an exchange only when it completes, so this attempt is known only from #207.
-2. P2 then asked again for 2026-12-10 and got a preview: 25 % remaining on one card. The database has no progress-log row for P2, so the report was never applied. The session ended in the `finished` phase, not left in review. So either no confirm was sent, or the confirm was rejected before the product recorded anything. The data cannot tell which.
+1. P2 got a progress preview for 2026-12-10: 25 % remaining on one card.
+2. P2 did not confirm it. P2 sent another agent request, and that request failed. The session is still in the `thinking` phase with no result. The agent sets that phase, and clears the pending preview, when a message starts ([main.py](../src/ospsd_team4_agent/main.py)). Nothing restores it when the run fails with an HTTP error.
+3. #207 reports the failure P2 saw: "On 2026-12-09 I am 75% with game dev final project", for a day with no booked plan, returned "Agent request failed (HTTP 404)". The agent saves an exchange only when it completes, so the failed request itself left no record.
+4. The database has no progress-log row for P2, so no report was applied.
 
-The 404 has been fixed: the app now tells users to use the date the card was scheduled for ([#207 reply](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/207)).
+So P2 stopped at **approval**. The preview they could have confirmed was erased by a later request that failed, and they did not ask again.
+
+Two follow-ups:
+
+- The 404 itself is fixed: the app now tells users to use the date the card was scheduled for ([#207 reply](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/207)).
+- A failed request still erases a pending preview and leaves the session in `thinking`. That needs its own fix.
 
 P1's approval was confirmed unchanged, but it was not an informed approval: the preview named the card only by its ID (#198). The fix shipped in #199.
 
@@ -94,7 +101,7 @@ Questions asked on the **Status** tab leave no record for each person, so only a
 | P2 | 4 (2 focus days, 2 progress) | 2 |
 | **Total** | **6 requests** | **4 of 6** |
 
-P2's two progress requests are the failed 404 and the preview that was never applied. P2's focus-day requests are counted only through their approved plans, because a form proposal that was not approved leaves no record. If P2 opened form proposals and abandoned them, the real denominator is larger than 6.
+P2's two progress requests are the preview that was never applied and the request that failed with the 404. P2's focus-day requests are counted only through their approved plans, because a form proposal that was not approved leaves no record. If P2 opened form proposals and abandoned them, the real denominator is larger than 6.
 
 ### Return visits
 
