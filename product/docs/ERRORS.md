@@ -187,6 +187,11 @@ Trello account keeps the list; connecting a different account clears it.
 
 ## Sign-in errors
 
+After the TUI handles the callback, the browser follows a 302 to
+`GET /auth/done?result=signed_in|cancelled|failed`. This public page displays
+a fixed message and can be reloaded after the TUI closes its listener. A missing
+or unknown result displays a generic message. Responses use `Cache-Control: no-store`.
+
 `GET /auth/start` and `GET /auth/callback` are browser pages
 (`src/ospsd_team4_product/auth/`). A problem returns a 400 HTML page and
 never redirects:
