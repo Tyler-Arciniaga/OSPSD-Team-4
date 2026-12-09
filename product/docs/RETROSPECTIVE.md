@@ -11,14 +11,21 @@ The five assumptions numbered in the brief ([RFD, Assumptions, risks and tests](
 | 1. A retry after a calendar timeout creates no duplicate events | **Not tested** | Test B was never run ([#190](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/190)). No user saw a duplicate, and P1's events "matched it exactly" (#198). One booking per person cannot test a retry. |
 | 2. Developers report progress most days | **Not shown** | 1 of 2 users applied a progress report. 0 of 2 came back on a later day, so "most days" cannot be judged. |
 | 3. Teammates ask about each other's issues | **Not shown** | 4 of 4 questions were about the asker's **own** card, for example "When am I working on the flaky login test?" (#198). The cross-team case could not be reached: the class board never appeared in the list picker (#198, item 3). |
-| 4. Standups are frequent enough for a daily plan | **Held, in part** | 2 of 2 users planned a single day and approved it. Both planned a **later** day, not today (see assumption 6). |
+| 4. Standups are frequent enough for a daily plan | **Held** | 2 of 2 users planned a single day and approved it, and no request asked for more than one day. See below. |
 | 5. Launch week fits Google's OAuth limits | **Held** | The consent screen was published on 2026-12-01. Both outside users signed in with Google without being added as test users, and both reviews praised sign-in: "Installation ... and sign-in (through browser using Google account) was flawless" ([#207](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/207)). |
 | 6. *(Unstated)* Users plan, report and ask about **today** | **Wrong** | See below. |
 | 7. *(Unstated)* The product API measures the brief's outcomes during launch week | **Wrong** | See below. |
 
-### Held: launch week fits Google's limits (assumption 5)
+### Held: standups are frequent enough for a daily plan (assumption 4)
 
-The brief treated the OAuth app's limits as a launch risk: test users only, and refresh tokens that expire after 7 days. Publishing the consent screen before launch removed both. Two people from other teams, on their own Google accounts, signed in on their first try. 2 of 2 connected Trello and Google Calendar, and 2 of 2 finished Plan the day ([report, Plan the day](LAUNCH_REPORT.md#plan-the-day)).
+Our interviews found that teams hold standups weekly or twice a week, not daily. So the brief kept the one-day plan as a risk to watch ([Test A](RFD.md#assumptions-risks-and-tests)). Launch week supports the one-day unit:
+
+- 2 of 2 users planned a single day and approved the plan ([report, Plan the day](LAUNCH_REPORT.md#plan-the-day)).
+- Of their 5 agent exchanges, every preview covered a single day. No exchange asked for a longer horizon, and the agent turned none away ([people.csv](evidence/launch-week-2026-12/people.csv): 0 failed, 0 no-action).
+- P1's standup doc for the planned day matched the plan: "the calendar events and `standup-2026-12-10.md` matched it exactly" ([#198](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/198)).
+- Neither review asked for a plan covering more than one day.
+
+The day users chose was not always today (see [assumption 6](#wrong-users-work-on-today-assumption-6)). No standup was held with one of these docs during the window, so this sample cannot show whether a doc shortened a meeting.
 
 ### Wrong: users work on today (assumption 6)
 
