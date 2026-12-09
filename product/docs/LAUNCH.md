@@ -63,6 +63,8 @@ Each target is a number, a window and a method. Status comes from the 10.3 run.
 
 These are the three outcomes of the product brief ([RFD](RFD.md#success-metrics-and-guardrails), [#189](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/189)). The product API counts them, so the TUI and the agent are both covered. A target is judged only once the sample is at least 10. Read them in the Grafana row "Launch-week outcomes" ([observability](../observability/README.md)).
 
+What users did in launch week (2026-12-03 to 2026-12-09) is in the [launch-week report](LAUNCH_REPORT.md). Production did not export these metrics that week, so the report rebuilds them from the database.
+
 | Metric | Target | Justification | How measured | Status |
 | --- | --- | --- | --- | --- |
 | Plan the day: proposals confirmed | At least 60 % of proposals are confirmed | RFD assumption 1: if title-only estimates are good enough, users approve plans without heavy edits and without asking again. The brief is a first launch with no baseline, so most proposals should be approved, but the bar leaves room for people who only look. | `focus_day_confirms` over `focus_day_proposals`, on the dashboard row. | Not yet measured |

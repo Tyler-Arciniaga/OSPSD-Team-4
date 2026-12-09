@@ -77,17 +77,22 @@ exchanges AS (
 agent AS (
     SELECT user_id,
            count(*) AS agent_exchanges,
-           count(*) FILTER (WHERE summary LIKE 'Previewed focus day%') AS fd_previews,
-           count(*) FILTER (WHERE summary LIKE 'Previewed progress%') AS progress_previews,
-           count(*) FILTER (WHERE summary LIKE 'Looked up status of % (answered).') AS status_answered,
-           count(*) FILTER (WHERE summary LIKE 'Looked up status of % (no approved plan).') AS status_no_plan,
-           count(*) FILTER (WHERE summary LIKE 'Looked up an issue status (ambiguous%') AS status_ambiguous,
-           count(*) FILTER (WHERE summary = 'Looked up an issue status (unavailable).') AS status_unavailable,
-           count(*) FILTER (WHERE summary IN ('Request did not complete.',
-                                              'A tool call was rejected.')) AS agent_failed,
+           -- One exchange can hold several tool calls ("Looked up ... Previewed
+           -- progress ..."), so match anywhere; the columns may overlap.
+           count(*) FILTER (WHERE summary LIKE '%Previewed focus day for%') AS fd_previews,
+           count(*) FILTER (WHERE summary LIKE '%Previewed progress for%') AS progress_previews,
+           count(*) FILTER (WHERE summary LIKE '%Looked up status of % (answered).%') AS status_answered,
+           count(*) FILTER (WHERE summary LIKE '%Looked up status of % (no approved plan).%') AS status_no_plan,
+           count(*) FILTER (WHERE summary LIKE '%Looked up an issue status (ambiguous%') AS status_ambiguous,
+           count(*) FILTER (WHERE summary LIKE '%Looked up an issue status (unavailable).%') AS status_unavailable,
+           count(*) FILTER (WHERE summary LIKE '%Request did not complete.%'
+                              OR summary LIKE '%A tool call was rejected.%') AS agent_failed,
            count(*) FILTER (WHERE summary IN ('Asked the user to clarify.',
                                               'Replied without using a tool.',
-                                              'Declined the request.')) AS agent_no_action
+                                              'Declined the request.')) AS agent_no_action,
+           -- Summaries are built by our code from IDs and dates, never model
+           -- text or titles; listed for a check by hand.
+           string_agg(summary, ' | ') AS summaries
     FROM exchanges
     GROUP BY user_id
 ),
@@ -126,7 +131,8 @@ SELECT
     coalesce(agent.status_unavailable, 0) AS status_unavailable,
     coalesce(agent.agent_exchanges, 0) AS agent_exchanges,
     coalesce(agent.agent_failed, 0) AS agent_failed,
-    coalesce(agent.agent_no_action, 0) AS agent_no_action
+    coalesce(agent.agent_no_action, 0) AS agent_no_action,
+    agent.summaries
 FROM people p
 JOIN users u ON u.id = p.user_id
 CROSS JOIN win
