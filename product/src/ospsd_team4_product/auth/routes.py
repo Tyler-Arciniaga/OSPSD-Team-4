@@ -3,7 +3,8 @@ endpoints, `GET`, `PATCH` and `DELETE /v1/me` (#110, auth/account.py).
 
 `/auth/start` and `/auth/callback` are browser pages: a 302 redirect, or a
 minimal HTML page for a problem (never a redirect to an unchecked address),
-including a database outage (503). The rest are JSON. Every credential
+including a database outage (503). `/auth/done` displays the final browser message.
+The rest are JSON. Every credential
 problem is the one 401 `unauthenticated` response, and a database outage
 the 500 `internal_error` response (dependencies.py).
 """
@@ -148,6 +149,19 @@ def auth_callback(
     except StoreError as exc:
         return _unavailable_page(exc)
     return _redirect(url)
+
+
+@router.get("/auth/done", response_class=HTMLResponse)
+def auth_done(result: str = "") -> HTMLResponse:
+    """A reloadable browser message after the TUI has finished signing in."""
+    messages = {
+        "signed_in": "Signed in, you can close this tab and go back to focus-day.",
+        "cancelled": "Sign-in cancelled. You can close this tab.",
+        "failed": "Sign-in failed. Go back to focus-day and try again.",
+    }
+    return _page(
+        messages.get(result, "Go back to focus-day to check your sign-in."), 200
+    )
 
 
 @router.post("/auth/token", response_model=TokenResponse, dependencies=IP_LIMITED)
