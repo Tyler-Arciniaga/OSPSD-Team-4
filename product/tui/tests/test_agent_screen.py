@@ -261,8 +261,8 @@ async def test_progress_review_shows_each_change_before_approval(
         await pilot.press("enter")
         await settle(pilot)
         shown = str(app.screen.query_one("#agent-answer", Static).render())
-        assert "Delete tracker issue demo-1" in shown
-        assert "Mark calendar event event-1 done for demo-1" in shown
+        assert "Delete tracker card demo-1" in shown
+        assert "Mark the calendar block done for demo-1" in shown
         assert [r.url.path for r in api.requests if r.method == "POST"] == [
             "/v1/agent/messages"
         ]

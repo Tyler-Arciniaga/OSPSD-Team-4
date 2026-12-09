@@ -850,7 +850,9 @@ error code and a step-based response containing:
 | `failed_step` | The step that failed, matching `error.step` |
 | `error` | The same error fields used by focus-day |
 
-A proposal that succeeds returns HTTP 200 with `status: proposed`.
+A proposal that succeeds returns HTTP 200 with `status: proposed`, `steps`,
+`actions`, `approval_id` and `issue_titles` (issue ID to card title for every
+issue in `actions`; display only, not sent back on confirm).
 A confirmation that succeeds returns HTTP 200 with `status: ok`.
 
 ### Recovery and logging

@@ -620,6 +620,9 @@ The operation follows the same propose-then-confirm approach as focus-day:
 1. A proposal validates the reports against the saved approved plan and
    returns the actions without modifying providers or stored state.
 2. The caller reviews the proposed actions.
+   The proposal also carries `issue_titles` (issue ID to card title, for
+   every issue in `actions`) for display; confirmation neither sends nor
+   compares it.
 3. A confirmation sends the same reports with `confirm: true`, the
    returned `actions` unchanged and the proposal's `approval_id` (#116).
 4. The service uses up the approval (the caller's own, from this session,
