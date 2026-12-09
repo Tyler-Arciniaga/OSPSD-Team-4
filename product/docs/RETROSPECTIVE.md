@@ -39,7 +39,7 @@ The brief and the design took "the day" to mean today. Issue status without a da
 - On 2026-11-23, when issue status shipped with "default: today" in DESIGN.md. Nobody asked whether a user would ask about a plan for a later day.
 - On 2026-12-06 at the latest. The live ambiguous-date trials went 0 of 5 because "Gemini assumed today's date" ([AGENT_SECURITY.md](AGENT_SECURITY.md#live-evaluation-results)). The fix changed only the prompt, not the server's today-only lookup, so the same assumption stayed in the product API.
 
-Status now returns the newest planned block ([#205](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/pull/205)). An unbooked progress date now gets a clear error ([#208](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/pull/208)).
+Status now returns the newest planned block ([#205](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/pull/205)). Why we changed the default, the trade-off and the objection are in the [decision record](DECISION_RECORD.md). An unbooked progress date now gets a clear error ([#208](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/pull/208)).
 
 ## 2. What users did that we did not expect
 
