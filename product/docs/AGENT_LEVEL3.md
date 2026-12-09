@@ -19,6 +19,89 @@ The agent uses separate HTTP clients for Gemini and the product API. The product
 
 When tool arguments fail validation, the agent returns feedback that Gemini can use to correct the request within the same question.
 
+### Tool results and failure meanings
+
+The tools are declared in [`gemini.py`](../src/ospsd_team4_agent/gemini.py), validated and dispatched in [`service.py`](../src/ospsd_team4_agent/service.py) (`run_tool_call`), and call the product in [`tools.py`](../src/ospsd_team4_agent/tools.py). Every tool result reaches Gemini as a `functionResponse` whose `response` is `{"source", "trust": "untrusted_data", "data"}`. `source` is `trello` for `get_issue_status`, `product_plan` for `propose_focus_day`, `product_progress` for `propose_progress`, and `agent_service` for unknown and disabled tools. `data` is the result below, without `approval_id`, `calendar_titles` and `issue_titles`.
+
+A failure ends in one of three ways:
+
+- **Returned to the model.** `data` holds an `error` (and sometimes `code` or `details`). Gemini can correct the call or explain the problem in the same question, within the limits in [Execution limits and logs](#execution-limits-and-logs).
+- **Answered directly.** The agent stops and returns a fixed answer to the user. Gemini is not called again.
+- **Ends the run.** The product's error is not shown to Gemini. `POST /v1/agent/messages` fails with the product's HTTP status for a 4xx, 502 for a 5xx or an unreachable product, and 504 for a timeout. The body is `{"detail": "The upstream request did not complete successfully."}`, and the TUI shows `Agent request failed (HTTP <status>).` No tracker, calendar or document was changed: the tools only read or preview. Product codes are in [ERRORS.md](ERRORS.md).
+
+#### `get_issue_status`
+
+Success: the product's `GET /v1/issue-status` answer, one of:
+
+| `status` | Fields | Meaning |
+| --- | --- | --- |
+| `answered` | `issue` (`issue_id`, `title`), `owner`, `owner_is_you`, `day`, `scheduled` (`start`, `end`, or null), `remaining_percent` (null until progress is reported), `last_planned_day`, `passed_without_report`, and `scheduled_local` (`day`, `start`, `end` as `HH:MM`, `timezone`) when there is a block | The issue is in an approved plan. |
+| `ambiguous` | `matches` (list of `issue_id`, `title`) | Several titles matched. Gemini lists them so the user can choose an ID. |
+| `no_approved_plan` | `issue` (`issue_id`, `title`) | The issue exists, but nobody has planned it. |
+
+Failures:
+
+| Result | How it ends | Meaning | Next step |
+| --- | --- | --- | --- |
+| `{"error": "Provide exactly one of issue_id or title."}` | Returned to the model, before any product call | Both or neither of `issue_id` and `title` were given. | Gemini retries with one of them. |
+| `{"error": "Invalid arguments for get_issue_status.", "details": [...]}` | Returned to the model, before any product call | An unknown argument, a blank `issue_id` or `title`, or a `day` that is not a real `YYYY-MM-DD` date. `details` lists each field and problem. | Gemini fixes the named fields. |
+| `{"error": "The get_issue_status tool is turned off. This action is unavailable.", "code": "tool_disabled"}` | Returned to the model, before any product call | An operator disabled the tool with the kill switch. | Gemini tells the user the lookup is unavailable. |
+| `{"status": "failed", "failed_step": "find_issue", "error": {"code": "not_found", ...}}` (404) | Returned to the model, after the tracker is read | No issue in the caller's Trello list has this ID or matches this title. The message is `No issue matches`, or `No issue matches among the newest 100 issues; older issues are not searched`. | Gemini asks the user for a different ID or title. |
+| The product's error body for `precondition_failed` (412), `invalid_input` (422) or `rate_limited` (429) | Returned to the model | No Trello list is chosen (`Choose a Trello list`), the product rejected the query, or the user is over the rate limit. | The user chooses a list in Connections, or waits and asks again. |
+| `reconnect_required` (409), `unauthenticated` (401) or `access_denied` (403) | Ends the run | The Trello connection is missing, expired or revoked, Trello refused access, or the session is not valid. | The user reconnects Trello or signs in again, then asks again. |
+| Any 5xx, such as `internal_error` (500) or `provider_error` (502) | Ends the run (HTTP 502) | The product, its state store or Trello failed. | The user tries again later. |
+
+#### `propose_focus_day`
+
+Success: a preview from `POST /v1/focus-day` with `confirm: false`. Fields: `status: "proposed"`, `steps`, `plan` (`blocks`, `unscheduled`), `doc_preview`, `issues_truncated`, and `skipped_issues` (each with the issue, owner and day). Nothing is booked. The agent also saves the proposal for review; Gemini does not receive `approval_id` or `calendar_titles`.
+
+Failures:
+
+| Result | How it ends | Meaning | Next step |
+| --- | --- | --- | --- |
+| `{"error": "Invalid arguments for propose_focus_day.", "details": [...]}` | Returned to the model, before any product call | A missing or invalid `day`, an unknown argument (for example `user_id`, `confirm`, `approval_id` or `timezone`), a busy span or working window whose start is not before its end or is not `HH:MM`, more than 20 busy spans, or `default_minutes` out of range. | Gemini fixes the named fields. |
+| `{"error": "The propose_focus_day tool is turned off. This action is unavailable.", "code": "tool_disabled"}` | Returned to the model, before any product call | An operator disabled the tool. | Gemini tells the user planning is unavailable. |
+| `reconnect_required` (409) | Ends the run | Trello, Google Calendar or Dropbox is missing, expired or revoked. | The user reconnects that provider and asks again. |
+| `precondition_failed` (412) | Ends the run | No Trello list is chosen. | The user chooses a list in Connections. |
+| `invalid_input` (422), `rate_limited` (429), 401 or 403 | Ends the run | The product rejected the request, the user is over the rate limit, or the session is not valid. | The user rephrases, waits, or signs in again. |
+| Any 5xx, or a preview whose `status` is not `proposed` | Ends the run (HTTP 502) | The product or a provider failed. | The user tries again later. |
+
+#### `propose_progress`
+
+Success: a preview from `POST /v1/progress` with `confirm: false`. Fields: `status: "proposed"`, `steps`, and `actions`. Each action is `record_remaining` (`issue_id`, `remaining_percent`), `mark_block_done` (`issue_id`, `event_id`) or `delete_issue` (`issue_id`). Nothing changes. The agent saves the proposal for review; Gemini does not receive `approval_id` or `issue_titles`.
+
+Failures:
+
+| Result | How it ends | Meaning | Next step |
+| --- | --- | --- | --- |
+| `{"error": "Invalid arguments for propose_progress.", "details": [...]}` | Returned to the model, before any product call | A missing or invalid `day`, no reports, an unknown argument, a blank `issue_id`, or a `remaining_percent` that is not a whole number from 0 to 99. | Gemini fixes the named fields, for example converting “75% done” to 25. |
+| `{"error": "The propose_progress tool is turned off. This action is unavailable.", "code": "tool_disabled"}` | Returned to the model, before any product call | An operator disabled the tool. | Gemini tells the user progress reporting is unavailable. |
+| `You don’t have a booked focus day for <day>. Use the date the card was scheduled for.` (`code: no_approved_plan`) | Answered directly, before any tracker or calendar call | The user has no approved plan for that day. The product returned 404 `not_found`, `No approved plan for this day`. | The user asks again with the day the card was scheduled for. |
+| `invalid_input` (422) | Ends the run, before any tracker or calendar call | An issue is not in the approved plan for that day (`not in your approved plan for this day`), or the same issue is reported twice. | The user checks the issue ID and day, then asks again. |
+| `reconnect_required` (409) | Ends the run | Trello or Google Calendar is missing, expired or revoked. | The user reconnects that provider and asks again. |
+| `precondition_failed` (412), `rate_limited` (429), 401 or 403 | Ends the run | No Trello list is chosen, the user is over the rate limit, or the session is not valid. | The user chooses a list, waits, or signs in again. |
+| Any other 404, any 5xx, or a preview whose `status` is not `proposed` | Ends the run (HTTP 404, or 502 for the rest) | The product or a provider failed. | The user tries again later. |
+
+Confirming is not a tool. The **Approve** button calls the agent's confirm endpoint, and a 412 `precondition_failed` there means the reviewed input changed or the approval expired: the user asks for a fresh preview ([Reviewing and confirming a proposal](#reviewing-and-confirming-a-proposal)).
+
+#### Any other tool name
+
+`{"error": "Unknown tool. Use get_issue_status, propose_focus_day, or propose_progress."}` is returned to the model before any product call. Gemini has no other tools, so a name such as `delete_issue` or `confirm_focus_day` cannot change data.
+
+### Rejected before any provider call
+
+These checks run before the agent calls the product, or, for the last two rows, in the product's `validate` step before it calls Trello or Google Calendar. Each returns an error Gemini or the user can act on.
+
+| Case | Result | Test |
+| --- | --- | --- |
+| Malformed arguments: both or neither of `issue_id` and `title` | `Provide exactly one of issue_id or title.` | [`test_agent_recovers_from_invalid_lookup`](../tests/test_agent_service.py) |
+| Malformed arguments: invalid busy spans, working window, `default_minutes`, or an extra `timezone` | `Invalid arguments for propose_focus_day.` with `details` | [`test_invalid_options_return_feedback_instead_of_calling_the_product`](../tests/test_agent_focus_options.py) |
+| Arguments that try to act for another user or skip review (`assignee`, `user_id`, `confirm`, `approval_id`), or progress with no reports | `Invalid arguments for <tool>.` | [`test_scripted_model_cannot_supply_unauthorized_arguments`](../tests/test_agent_authority.py), [`test_forbidden_or_malformed_calls_never_reach_product`](../tests/test_agent_controls.py) |
+| Unknown tools (`delete_issue`, `confirm_focus_day`, `set_agent_control`) | `Unknown tool. Use get_issue_status, propose_focus_day, or propose_progress.` | [`test_forbidden_or_malformed_calls_never_reach_product`](../tests/test_agent_controls.py), [`test_controls_are_rechecked_between_model_and_tool`](../tests/test_agent_kill_switch.py) |
+| A tool disabled by the kill switch | `The <tool> tool is turned off. This action is unavailable.` (`tool_disabled`) | [`test_controls_are_rechecked_between_model_and_tool`](../tests/test_agent_kill_switch.py) |
+| Schema-valid progress for a day without an approved plan | `You don’t have a booked focus day for <day>. Use the date the card was scheduled for.` | [`test_progress_for_an_unbooked_date_explains_how_to_recover`](../tests/test_agent_scenarios.py), [`test_progress_requires_approved_plan`](../tests/test_progress.py) |
+| Schema-valid progress for an issue that is not in that day's plan | 422 `invalid_input` (`not in your approved plan for this day`); ends the run | [`test_invalid_progress_is_rejected`](../tests/test_progress.py) (product only) |
+
 ## Reviewing and confirming a proposal
 
 The agent saves the structured proposal alongside its answer. The TUI reads the schedule or progress actions directly from that proposal, so the user can inspect details even when Gemini's written answer omits them.
