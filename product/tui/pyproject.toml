@@ -10,6 +10,7 @@ dependencies = [
     "httpx>=0.28.1",
     "keyring>=25.7.0",
     "textual>=8.2.8",
+    "tzdata",
 ]
 
 [project.scripts]

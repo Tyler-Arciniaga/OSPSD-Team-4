@@ -125,6 +125,7 @@ jobs:
           --name "${{ matrix.asset }}"
           --collect-data focus_day_tui
           --collect-data textual
+          --collect-data tzdata
           --collect-submodules keyring
           --copy-metadata keyring
           --copy-metadata focus-day-tui
