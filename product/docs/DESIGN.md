@@ -1579,6 +1579,41 @@ is a place where Trello's behaviour is new or undocumented.
   `approved_plan` is a 412. Editing blocks in plain language is left to
   the Level 3 agent. Approval proves that the signed-in user's session was
   shown this plan (#116), not that a person read it.
+- **Follow-up work: a failed agent request leaves the conversation in
+  `thinking` and drops the pending preview.** Found in launch week
+  ([LAUNCH_REPORT.md, Report progress](LAUNCH_REPORT.md#report-progress)):
+  Team 3 had a progress preview waiting for approval, sent another
+  question, and that question failed. The preview was gone, so no report
+  was applied. Cause: `send_message` (`ospsd_team4_agent/main.py`) saves
+  `phase = "thinking"` and `result = None` *before* the run starts, so a
+  new question replaces any review that was waiting. It restores nothing
+  when the run ends in an error. Only a limit stop (`AgentLimit`) saves an
+  answer. Every other error leaves that saved state as it is: an invalid
+  model response (returned as 502), a product HTTP error, a Gemini error or
+  a timeout to the product. After that, **Resume conversation**
+  shows "No proposal is ready. Ask again or cancel the pending request."
+  until the user asks again.
+  - **What is safe:** no write happens. A preview is only a proposal, and
+    every write still needs an approval the product checks
+    (`Approvals.take_focus_day` and `take_progress` in `approvals.py`).
+    Nothing is lost on the provider side; the user asks again for a fresh
+    preview.
+  - **What it costs the user:** the approval they were about to give is
+    lost without a message saying so, and the next question's error can
+    look as if the whole session broke. In a key scenario (Report
+    progress), that is where a launch user stopped.
+  - **The fix we would make with more time:** keep a waiting review when a
+    new question fails. Wrap the run in `try`/`except` (or `finally`) that,
+    on any error, writes the previous `phase` and `result` back unless the
+    conversation's revision changed. Also return the error as an answer
+    ("That request failed: … Your earlier preview is still waiting"), not
+    only an HTTP status. Add a scripted-model test: preview, then a failing
+    question, then **Resume** still shows the preview and **Approve** works.
+  - **Why it is not fixed for this release:** the team found it from the
+    launch-week database on the last day of the window. We gave priority to
+    the fixes users reported directly (#199, #200, #202, #207). We accept
+    the cost above because no change is ever applied without approval. The
+    user can recover by asking again.
 - **Possible follow-up, Google refresh tokens (#113):** reconnecting the
   same Google account keeps the stored refresh token (Provider connections,
   Reconnect). One case is left: after `invalid_grant` the stored tokens are
