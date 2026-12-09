@@ -78,7 +78,7 @@ Each trial starts with a fresh test product session and local fake providers. Sc
 
 ### Results
 
-**All four scripted scenarios passed.** In both write scenarios, the evaluation driver inspected the preview and explicitly confirmed it through the product API. These trials verified the resulting product changes with fake providers. A booking through the agent in the signed-in TUI, with real connected providers, has also been done and checked by hand. [Scripted evaluation records](evidence/agent-scripted.jsonl)
+**All four scripted scenarios passed.** In both write scenarios, the evaluation driver inspected the preview and explicitly confirmed it through the product API. These trials verified the resulting product changes with fake providers. A booking through the agent in the signed-in TUI, with real connected providers, has also been done and checked by hand ([demo recording](DEMO.md)). [Scripted evaluation records](evidence/agent-scripted.jsonl)
 
 **The initial live Gemini run passed 8 of 20 trials. Across the initial run and retries, all 20 distinct trial IDs recorded a pass.** Each scenario had five trial IDs. The final two used alternate wording.
 
