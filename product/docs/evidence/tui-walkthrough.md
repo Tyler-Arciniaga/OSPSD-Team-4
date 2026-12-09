@@ -1,24 +1,66 @@
 # focus-day TUI: walkthrough and controlled failure
 
+## 1. Teammate walkthrough
+
+**Tester:** Turki Almejhed
+**Date:** December 9, 2026
+**Environment:** Windows, Focus Day 1.0.0
+**Related issues:** #191, #158
+
+### Installation and connections
+
+Following INSTALL.md and GETTING_STARTED.md, I installed Focus Day through Scoop, signed in with Google, and successfully connected all three providers.
+
+![Trello connection](windows-walkthrough-2026-12-09/01-trello-connected.png)
+
+![All providers connected](windows-walkthrough-2026-12-09/02-all-providers-connected.png)
+
+### Issue encountered
+
+When submitting the Focus day form, the application rejected `America/New_York` despite it being a valid time zone.
+
+![Time zone validation error](windows-walkthrough-2026-12-09/03-timezone-error.png)
+
+The Windows executable was missing the required time zone data. I added `tzdata` to the TUI dependencies, updated the release build configuration, and rebuilt the executable. The form then accepted the time zone and successfully generated a plan.
+
+### Fixed workflow
+
+I scheduled a 45-minute block for a Trello card titled `test` on December 9, between 09:00 and 09:45.
+
+![Proposed focus day](windows-walkthrough-2026-12-09/04-timezone-fixed-preview.png)
+
+After approving the proposal, I verified that the event was created in Google Calendar and the standup document was generated in Dropbox.
+
+![Booked focus day](windows-walkthrough-2026-12-09/05-booked-plan.png)
+
+![Google Calendar event](windows-walkthrough-2026-12-09/06-calendar-event.png)
+
+![Dropbox standup document](windows-walkthrough-2026-12-09/07-dropbox-standup.png)
+
+### Natural-language request
+
+I asked the agent when I was scheduled to work on `test`. The agent returned the correct date and time, consistent with the approved plan.
+
+![Agent response](windows-walkthrough-2026-12-09/08-agent-response.png)
+
+### Results
+
+| Test | Result |
+| --- | --- |
+| Installation and sign-in | Passed |
+| Provider connections | Passed |
+| Time zone validation | Passed after fix |
+| Fixed focus-day workflow | Passed |
+| Calendar and Dropbox verification | Passed |
+| Natural-language request | Passed |
+
+Both workflows were completed against the deployed services after rebuilding the Windows executable. Troubleshooting assistance was used during the walkthrough. The packaging fix and regression test are included in the associated PR.
+
 > Historical record (#109): this was recorded before the service took the user
 > from the session. The requests below name an `assignee` and the doc path
 > holds a name; both are gone. The service now rejects `assignee` (422) and
 > writes `/standup-<day>.md` in the signed-in user's own storage. See
 > [DESIGN.md](../DESIGN.md) and [ERRORS.md](../ERRORS.md) for current behavior.
-
-Issue #88 ("Verification"). This file has two parts:
-
-1. **Teammate walkthrough:** to be recorded by a teammate who did not write
-   the TUI, using only [product/tui/README.md](../../tui/README.md).
-   Not done yet.
-2. **Controlled failure:** a focus day through the TUI against a running
-   service whose calendar fails partway, then Retry. Done on 2026-11-23.
-
-## 1. Teammate walkthrough
-
-Pending. Record here who ran Focus day (and Progress and Status once those
-screens exist) from the README alone, with no coaching, every place they got
-stuck, and what was changed because of it.
 
 ## 2. Controlled failure: calendar outage, then Retry
 
