@@ -377,6 +377,10 @@ async def _run(
                     int((monotonic() - started) * 1000),
                 )
                 if name == "propose_progress":
+                    if result.get("code") == "no_approved_plan":
+                        return AgentResult(
+                            answer=str(result["error"]), summary=INCOMPLETE
+                        )
                     proposal = None
                     if result.get("status") == "proposed":
                         progress = ProgressArgs.model_validate(call.get("args"))
