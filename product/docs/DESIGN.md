@@ -4,20 +4,22 @@
 
 #### Tyler, Chan, Turki, Vanchi, Joseph
 
-#### Reviewers: Team 3 (ashik-ece)
+#### Reviewers: Team 3 (ashik-ece), and within Team 4 (TurkiAlmejhed), on [PR #72](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/pull/72) ([Design review](#design-review))
 
-#### Status: Implemented (HW3 Milestone 1); review follow-ups F1 to F7 implemented ([Follow-up work](#follow-up-work-from-design-review))
+#### Status: Implemented (HW3 Milestone 1); every review comment resolved ([Design review](#design-review))
 
-#### Last Update Date: 11/24/2026
+#### Last Update Date: 12/06/2026
 
 #### Relevant Links
 
+- The API contract, with a sample request and response: [API.md](API.md)
 - Errors, in full: [ERRORS.md](ERRORS.md)
 - Deployment and the human-only setup: [DEPLOYMENT.md](DEPLOYMENT.md)
-- Evidence:
+- Evidence, with what each file shows: [README, Evidence](../README.md#evidence)
   - [Partner package installs](evidence/partner-installs.md)
-  - [Dropbox live round trip](evidence/dropbox-roundtrip.md)
   - [Live focus-day run with all three real providers](evidence/focus-day-live.md)
+  - [Provider switch: Team 1's storage package](evidence/storage-swap.md)
+  - [Controlled calendar failure](evidence/calendar-failure.md)
 - Contracts consumed:
   - [`issue-tracker-contract-v1.1.0`](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/tree/issue-tracker-contract-v1.1.0/contract) (ours)
   - [`calendar-contract` `v0.1.0`](https://github.com/Airbus-A330/OSPSD-Calendar/tree/v0.1.0)
@@ -40,7 +42,7 @@ is the signed-in user, never a name in the request (#109). Given a day and
 the times that user is busy, it:
 
 1. checks that no standup doc exists yet for that user and day, so the
-   same request sent twice does not book the day twice (F5),
+   same request sent twice does not book the day twice,
 2. reads the issues in our tracker (our Trello implementation),
 3. plans one focus block per issue in the available free time. A proposal
    stops here and returns the plan and its `approval_id` with `status:
@@ -83,11 +85,75 @@ caller sends, and conflict avoidance is only as good as that list.
 | Standup doc | Pure: the doc path from validated input and the doc bytes from the plan |
 | Adapters | The only code that knows contract exceptions. Turns each provider failure into a HW1 compatible `StepError` naming its step |
 | Configuration | Reads the environment once, resolves the `module:attr` paths, applies any defaults |
-| Factories | The only code that calls a provider constructor, and the only place provider-specific arguments are supplied (i.e. Team 5's `token_file`) |
+| Connectors | `connectors/`: one per provider, chosen by `*_CONNECTOR`. The only code that imports an implementation package or SDK, runs that provider's OAuth flow, and builds its contract provider from one user's tokens ([Provider connections](#provider-connections)) |
+| Connection service | `connections/`: per request, reads the caller's connection rows, decrypts and refreshes their tokens, and asks each connector to build that user's provider |
+| Factories | `factories.py`: at startup, connects the state store, the sign-in store and the connection repository to `STATE_DB_URL`. Builds no provider |
 | State store | `store.py`: approved plans, remaining work and the completion log in a Postgres database shared by every instance. The only code that knows the database ([State store](#state-store)) |
 | Fakes | In-memory tracker, calendar, storage and state store with failure injection, for tests and the disposable service |
 
 ### Diagram
+
+**Components, configuration and credentials.** Letters mark where each
+configuration value or credential goes.
+
+```
+ CONFIGURATION: environment variables, read once at startup by config.py. In production they
+ come from the Render environment group ospsd-team4-product-secrets, locally from the shell.
+ Never in the repository or the image.
+   [A] TRELLO_CONNECTOR, GOOGLE_CALENDAR_CONNECTOR, DROPBOX_CONNECTOR   which implementation
+   [B] TRELLO_CLIENT_ID/_SECRET, GOOGLE_CALENDAR_CLIENT_ID/_SECRET,     the service's own OAuth
+       DROPBOX_APP_KEY/_SECRET                                          clients (not a user's)
+   [C] TOKEN_ENCRYPTION_KEYS   [D] STATE_DB_URL   [E] CLERK_ISSUER, CLERK_CLIENT_ID/_SECRET, ...
+
+ Caller: focus-day TUI, Level 3 agent, or curl
+   |  Authorization: Bearer <access token>, issued by POST /auth/token after
+   |  "Continue with Google" through Clerk [E]
+   v
+ +--------------------------------- Product API (FastAPI) ----------------------------------+
+ |  main.py         schema validation, current_user (session row in Postgres), HW1 errors  |
+ |  orchestrator.py / progress.py / issue_status.py    our fixed workflow steps             |
+ |  planner.py, doc.py                                  pure: no I/O                        |
+ |  connections/    providers_for(user): the user's connection rows -> tokens decrypted     |
+ |                  with [C], refreshed with the OAuth client [B] -> connector.build(tokens)|
+ |  connectors/     one per provider, chosen by [A]; the only code that imports an          |
+ |                  implementation package or SDK                                           |
+ |  adapters/       tracker.py, calendar.py, storage.py: call the contract, map its errors  |
+ +-------+------------------------------+--------------------------------+-----------------+
+         |                              |                                |
+   SHARED CONTRACTS (tagged HW2 packages, pinned in pyproject.toml)      |
+         | IssueProvider                | CalendarService                | DocumentStorage
+         | issue-tracker-contract       | calendar-contract v0.1.0       | cloud-storage-api 0.3.1
+         | v1.1.0 (ours)                | (Airbus-A330/OSPSD-Calendar)   | (Dayana20/ospsd26-cloud-storage)
+         v                              v                                v
+   IMPLEMENTATIONS (selected by [A])
+   team_4_issue_tracker_trello    team5_calendar                  dropbox_client_impl (Team 3)
+   (ours)                         (Team 5)                        or team1_dropbox (Team 1)
+         |                              |                                |
+         v                              v                                v
+   Trello: the user's chosen      Google Calendar: the user's     Dropbox: the user's App Folder
+   list                           primary calendar                (Apps/<app name>/)
+
+ STATE STORE: Postgres at [D] (store.py; every instance shares it)
+   users, sessions            sign-in
+   provider_connections       each user's tokens, AES-GCM ciphertext under [C]
+   pending_approvals          proposals awaiting confirm
+   approved_plans, plan_blocks, remaining_work, progress_log    product state
+```
+
+**Test credentials.** No user credential is configured on the server.
+Each tester signs in with their own Google account and connects their own
+Trello, Google Calendar and Dropbox test accounts on each provider's consent
+screen. The provider sends the grant to
+`/v1/connections/{provider}/callback`, which stores the tokens encrypted
+under [C] against that user. Every request then builds that user's
+providers from their own tokens, with no fallback to another account.
+Startup refuses the old shared credentials (`TRELLO_TOKEN`,
+`DROPBOX_REFRESH_TOKEN`, `CALENDAR_TOKEN_FILE`). Automated tests and the
+disposable environment set [A] to the fake connectors and [D] to
+`memory://`, so they need no credentials at all. Where each secret is
+entered: [DEPLOYMENT.md](DEPLOYMENT.md).
+
+**Request flow** of one focus-day confirm, step by step:
 
 ```
 Caller
@@ -112,7 +178,7 @@ orchestrator.FocusDay.run
   |                                                 '-> team5_calendar  -> Google Calendar, primary calendar
   |-- 4. write_standup_doc --> StorageAdapter  --> DocumentStorage  (cloud-storage-api 0.3.1)
   |                                                 '-> dropbox_client_impl  -> Dropbox
-  |-- 5. save_plan ----------> StateStore      --> PostgresStateStore -> Postgres (shared by all instances)
+  |-- 5. save_plan ----------> StateStore      --> PostgresStateStore -> Postgres approved_plans + plan_blocks
   v
 6. response: status (proposed or ok), steps (7 in total, validate first), plan, issues_truncated,
    and on ok also created, doc  (or the error body with failed_step details)
@@ -129,17 +195,15 @@ Per request: current_user -> providers_for(user, needs) builds the caller's own 
 
 A real run on 2026-11-16, with the three real implementations (product
 commit `ae94c6a`). Full output and screenshots are in
-[evidence/focus-day-live.md](evidence/focus-day-live.md). The run predates
-the `save_plan` step ([#85](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/85)),
-so it shows four steps; a run today ends with a fifth,
-`{"name": "save_plan", "status": "ok", "error": null}`, after which
-the three blocks and their event IDs are tyler's approved plan for
-2026-11-19. It also predates propose and confirm (#90). Today the same
-request first returns the three blocks below with `status: proposed`
-and steps 3 onward `skipped`; the run traced here is the
-second call, the same body plus `"confirm": true`, that `plan` as
-`"approved_plan"` and the proposal's `"approval_id"` (#116), whose `plan`
-step also checks the recomputed plan equals it.
+[evidence/focus-day-live.md](evidence/focus-day-live.md). The provider
+calls, IDs and the doc below are from that recording. Three things were
+added after it, and each is traced here as the current code runs it,
+marked *not in this recording*: the approval check (#90, #116), the
+`check_doc` step, and the `save_plan` step that writes to Postgres (#85).
+Today the same body is sent twice. The first call returns the three blocks
+below with `status: proposed` and writes nothing. The call traced here is
+the second one: the same body plus `"confirm": true`, that `plan` as
+`"approved_plan"`, and the proposal's `"approval_id"`.
 
 **Request**
 
@@ -149,33 +213,44 @@ step also checks the recomputed plan equals it.
  "busy": [{"start": "2026-11-19T12:00:00-05:00", "end": "2026-11-19T13:00:00-05:00"}]}
 ```
 
-**0. Validate (before any provider call).** The body matches the schema
+**0. `validate` (owner: `main.py` and the orchestrator; before any
+provider call).** The body matches the schema
 (`models.FocusDayRequest`, extra fields rejected: a body naming `assignee`,
 or any user, is a 422 on that field). The caller was identified before this
-step, from the session (`current_user`), and the caller's own connections
-were checked: a missing or expired one is 409 `reconnect_required` here,
-before any provider call. `default_minutes` is
+step, from the session (`current_user`). On a confirm, `main.py` takes the
+user's write lock (a second confirm by the same user is 409
+`request_in_progress`) and `approvals.take_approval` finds the approval row
+by its id and this user, checks it is unexpired and that the request and
+connections match the proposal, and deletes it, so it is used once (*not in
+this recording*). Then `providers_for` checks the caller's own connections:
+a missing or expired one is 409 `reconnect_required` here, before any
+provider call. `default_minutes` is
 absent, so the configured default, 90, applies. The planner checks its
 inputs with no issues: `America/New_York` is a valid zone, 09:00 is before
 17:00, and the busy interval is RFC 3339 with whole seconds, an offset, and
 start before end. The doc path is built now, `/standup-2026-11-19.md`, from
 the validated `day` alone: it is in the root of the user's own Dropbox App
 Folder, so it needs no name or folder (#114, and #109 removed the assignee
-it used to hold, F1; this recorded run, from before #114, wrote
+it used to hold; this recorded run, from before #114, wrote
 `/standups/2026-11-19/tyler.md`, as the steps below show). There is no
 `replay`.
 
-**0b. `check_doc` (since F5, not in this recording).** Because there is no
+**0b. `check_doc` (owner: `StorageAdapter`; *not in this recording*).** Because there is no
 `replay`, `StorageAdapter.check_doc_absent` calls `get_metadata` on the doc
 path. It raises `NotFoundError` (no doc for this user and day yet), so
 the run continues. Had the doc existed, the run would stop here with 412
 `precondition_failed` and book nothing.
 
-**1. `list_issues`.** `TrackerAdapter.list_issues` calls
+**1. `list_issues` (owner: `TrackerAdapter`, through the tracker
+contract).** `TrackerAdapter.list_issues` calls
 `IssueProvider.list_issues(limit=MAX_LIST_LIMIT)` on
-`TrelloIssueProvider`, which reads the list named by `TRELLO_LIST_ID` (our
-`HW3-Product` list). It returns three issues, reduced to `id` and `title`. Three is below the
-contract's maximum of 100, so (since F6) `issues_truncated` is `false`:
+`TrelloIssueProvider`, built from the caller's own Trello token and the
+list they chose (`settings.list_id`; this recorded run read the
+`HW3-Product` list named by the old shared `TRELLO_LIST_ID`). It returns
+three issues, reduced to `id` and `title`. Three is below the contract's
+maximum of 100, so `issues_truncated` is `false`. Today the claim filter
+then drops any issue a teammate planned in the last `CLAIM_WINDOW_DAYS`
+(none here, so `skipped_issues` is `[]`):
 
 | id | title |
 | --- | --- |
@@ -183,9 +258,12 @@ contract's maximum of 100, so (since F6) `issues_truncated` is `false`:
 | `6afbc54ac1bb3fbab0aa7860` | update deployment docs |
 | `6afbc55430fecf9043bc30e4` | fix flaky idempotency test |
 
-**2. `plan`.** `plan_day` clips the busy interval to the window, which
+**2. `plan` (owner: `planner.plan_day`, a pure function).** `plan_day` clips the busy interval to the window, which
 leaves two free gaps, 09:00-12:00 and 13:00-17:00. Issues are ordered by ID.
 Each gets the earliest gap that fits 90 minutes; blocks are never split.
+On a confirm the orchestrator then compares this recomputed plan with
+`approved_plan`; any difference is 412 `precondition_failed` and nothing
+is booked (*not in this recording*).
 
 | issue | start | end |
 | --- | --- | --- |
@@ -193,7 +271,8 @@ Each gets the earliest gap that fits 90 minutes; blocks are never split.
 | `6afbc54a...` | `2026-11-19T10:30:00-05:00` | `2026-11-19T12:00:00-05:00` |
 | `6afbc554...` | `2026-11-19T13:00:00-05:00` | `2026-11-19T14:30:00-05:00` |
 
-**3. `create_events`.** For each block, in order,
+**3. `create_events` (owner: `CalendarAdapter`, through the calendar
+contract).** For each block, in order,
 `CalendarAdapter.create_block` sends `CreateEvent(title="Focus: fix auth bug",
 start=..., end=...)` to Calendar provider's `create`, which inserts the event into the
 test account's primary calendar. The result is the response's
@@ -206,13 +285,14 @@ event ID booked for it:
  "6afbc55430fecf9043bc30e4": "jrvuc224n5m4hcejog2uva9egg"}
 ```
 
-**4. `write_standup_doc`.** `render_doc` builds the Markdown from the plan
+**4. `write_standup_doc` (owner: `StorageAdapter`, through the storage
+contract).** `render_doc` builds the Markdown from the plan
 (not from the calendar), and `StorageAdapter.write_doc` upserts it: it
 tries `replace` first, and when the file does not exist yet (`NotFoundError`)
 it calls `create`. On this run Dropbox also created the missing
 `/standups/2026-11-19` folder, but the storage contract does not promise
-that, so the design no longer relies on it: F2 made the path flat in a
-folder the operator created, and #114 put the doc at the root of each user's
+that, so the design no longer relies on it: after Team 3's review the path
+was first made flat in a folder the operator created, and #114 put the doc at the root of each user's
 own App Folder, `/standup-2026-11-19.md`, which always exists, so there is
 no folder to create or to miss. Result of this recorded run: path
 `/standups/2026-11-19/tyler.md`, id `id:oinkehfsr60AAAAAAAAADA`.
@@ -233,7 +313,37 @@ Times are in America/New_York.
 None.
 ```
 
-**5. Response, 200.**
+**5. `save_plan` (owner: `StateStore`, `store.py`; *not in this
+recording*).** Runs only after every earlier step succeeded, so the store
+never holds a draft or a half-booked day. The orchestrator pairs each block
+with its event ID from `created` and calls
+`PostgresStateStore.save_plan(user_id, day, blocks)`, which runs in **one
+transaction** on the Postgres database at `STATE_DB_URL` that every
+instance shares:
+
+1. `INSERT INTO approved_plans (user_id, day) ... ON CONFLICT (user_id,
+   day) DO UPDATE SET saved_at = now()`. This creates or locks the one row
+   for this user and day, so two saves of the same day run one after the
+   other.
+2. `DELETE FROM plan_blocks WHERE user_id = ... AND day = ...`, then one
+   `INSERT INTO plan_blocks` per block: `position`, `issue_id`, `title`,
+   `start_at`, `end_at` and `event_id` (here the three Trello card IDs
+   and the three Google event IDs from step 3).
+
+Saving again replaces the day's plan instead of adding to it, so a replay
+can repeat this step safely. Primary keys and `UNIQUE (user_id, day,
+issue_id)` are database constraints, so concurrent requests on two
+instances end with one whole plan. If the database fails, the transaction
+rolls back and nothing is saved (an earlier plan for the day is kept).
+The step then fails with 500 `internal_error`, `retryable: true`, and
+status `partial`, because the events and the doc exist. A replay finishes
+it. After this step, `GET /v1/issue-status` and `POST /v1/progress`, on
+any instance, read these rows: the three blocks are tyler's approved plan
+for 2026-11-19. Rows are keyed by the session's `user_id` and are deleted
+with the user (`ON DELETE CASCADE`). The tables and migrations are under
+[State store](#state-store).
+
+**6. Response, 200.**
 
 ```json
 {
@@ -272,11 +382,11 @@ None.
   `failed` (4.3).
 - `steps` always lists every step in order. Each is `ok`, `failed` or
   `skipped`, and `error` is set only on the step that failed. On a replay,
-  `check_doc`, `list_issues` and `plan` are `skipped`. This run, recorded
-  before F3, has four steps. Since F3 `validate` comes first (`ok` on
-  success and on replay, `failed` for invalid input), since F5 `check_doc`
-  follows it, and since #85 `save_plan` comes last, for seven steps.
-- `issues_truncated` (since F6, not in this recording) is `true` when
+  `check_doc`, `list_issues` and `plan` are `skipped`. This recorded run
+  has four steps; today there are seven: `validate` first (`ok` on success
+  and on replay, `failed` for invalid input), then `check_doc`, the four
+  above, and `save_plan` last.
+- `issues_truncated` (not in this recording) is `true` when
   `list_issues` returned the contract maximum of 100, so older issues may
   be missing from the plan; `false` when it returned fewer; `null` when it
   did not run (replay, or a failure before it). It is on the error body
@@ -433,7 +543,7 @@ Contract quotes are from `calendar-contract` `v0.1.0`
   write per event, and a storage outage could then stop booking.
 - **Tradeoff:** a caller that loses the response must check the calendar by
   hand. In return: no database, cleanup or key-reuse rules. Sending the same
-  request again without `replay` is caught by the doc check (F5), as long
+  request again without `replay` is caught by the doc check, as long
   as the first run got as far as writing its doc.
 - **Evidence:** the [live run](evidence/focus-day-live.md) replayed twice
   against Google Calendar: nothing duplicated, and only a deleted event was
@@ -544,8 +654,8 @@ Contract quotes are from `calendar-contract` `v0.1.0`
   instance, does not wait: it fails at once with 409 `request_in_progress`
   on `validate`, before any provider call, `retryable`. Different users
   never block each other, and proposals take no lock. The lock goes with its
-  connection, so a crashed instance never locks a user out. This closes the
-  F5 gap (two simultaneous runs) for one user.
+  connection, so a crashed instance never locks a user out. This stops two
+  simultaneous runs by one user, which the doc check alone cannot catch.
 
   Focus-day saves its plan in a fifth step, `save_plan`, only after every
   other step succeeded, so the store never holds a draft ("answer only from
@@ -952,7 +1062,7 @@ Level 3 agent's job.
    `get_issue`, because Trello's `get_issue` returns archived cards and cards
    of any list the token can read, and the configured list is what defines
    "same team". The cost is the list's limit: only the 100 newest issues can
-   be found (F6).
+   be found.
 2. `read_plan` reads every user's saved plan containing the issue, newest
    day first, with each owner's display name (a join on `users`).
    None: `no_approved_plan`. Otherwise the answer comes from the newest plan's
@@ -1033,13 +1143,13 @@ call, so a rejected request has no side effect:
 2. The orchestrator: the time zone, the window, the busy intervals and any
    replayed plan, using the planner's own rules. The doc path holds only the
    validated day, so there is no name to validate (#109 deleted
-   `validate_assignee` and the lowercase rule, F1).
+   `validate_assignee` and the lowercase rule).
 3. The contracts check again on the way out (`CreateEvent`'s title and time
    rules, the storage path rule). Our input always passes, so a failure there
    is a bug in this service (`internal_error`).
 
 A problem found in stages 1 or 2 is reported as its own step, `validate`,
-so the response shows the request never reached the planner (F3).
+so the response shows the request never reached the planner.
 
 **How implementations are selected.** `TRELLO_CONNECTOR`,
 `GOOGLE_CALENDAR_CONNECTOR` and `DROPBOX_CONNECTOR` each name a
@@ -1081,7 +1191,7 @@ environment variables and one mounted secret file:
    developer credential, or an unreachable state database stops startup. The service never serves requests
    half-configured.
 8. A run without `replay` books nothing if the doc for its user and day
-   exists, or if storage cannot say whether it does (F5). The check is in the
+   exists, or if storage cannot say whether it does. The check is in the
    user's own storage, so another user's doc never blocks it.
 9. Only a run whose every other step succeeded saves a plan, and a plan is
    saved whole or not at all.
@@ -1252,7 +1362,7 @@ failure of a read step during the proposal has the same body.
 
 | Case | HTTP, status | What exists afterwards | What the caller should do | Test |
 | --- | --- | --- | --- | --- |
-| Invalid input (bad zone, window, busy interval, a field the request does not have such as `assignee`, or replay plan) | 422 `invalid_input`, `failed`, step `validate` (F3) | Nothing: rejected before any provider call | Fix the field named in `error.details` | `test_invalid_input_is_rejected_before_any_call`, `test_invalid_replay_is_rejected_before_any_call` |
+| Invalid input (bad zone, window, busy interval, a field the request does not have such as `assignee`, or replay plan) | 422 `invalid_input`, `failed`, step `validate` | Nothing: rejected before any provider call | Fix the field named in `error.details` | `test_invalid_input_is_rejected_before_any_call`, `test_invalid_replay_is_rejected_before_any_call` |
 | `confirm: true` without `approved_plan` or `approval_id`, `replay` without `confirm: true`, `approved_plan` or `approval_id` without `confirm: true` or together with `replay`, or a `confirm` that is not a JSON boolean | 422 `invalid_input`, `failed`, step `validate`, detail on `approved_plan`, `approval_id` or `confirm` (#90, #116) | Nothing | Send the proposal's plan as `approved_plan` and its `approval_id` with `confirm: true` | `test_confirm_without_approved_plan_is_rejected`, `test_replay_without_confirm_is_rejected`, `test_invalid_approval_fields_are_rejected`, `test_a_confirm_needs_its_approval_id` |
 | A confirm whose `approval_id` is another user's, random, used, cancelled (sign-out, sign-out everywhere, any disconnect) (#116) | 404 `not_found`, `failed`, step `validate`: `This approval does not exist or was cancelled`, the same body for every one of those | Nothing: no provider is called | Propose again | `test_another_users_approval_is_a_404_identical_to_a_random_one`, `test_control_confirming_twice_with_the_same_approval_is_a_404`, `test_signing_out_cancels_that_sessions_approvals`, `test_signing_out_of_one_session_leaves_the_others_and_logout_all_cancels_all`, `test_disconnecting_any_provider_cancels_the_approvals` |
 | A confirm after the approval's 30 minutes (#116) | 412 `precondition_failed`, step `validate`: `This approval expired; propose again` | Nothing | Propose again | `test_an_expired_approval_is_a_412_and_books_nothing` |
@@ -1261,14 +1371,14 @@ failure of a read step during the proposal has the same body.
 | The approval cannot be saved (proposal) or checked (confirm) because the state store fails (#116) | 500 `internal_error`, retryable, step `plan` (focus-day proposal) or `validate` | Nothing | Send the request again | `test_a_proposal_that_cannot_save_its_approval_fails_retryably`, `test_a_confirm_that_cannot_check_its_approval_changes_nothing` |
 | Proposal (no `confirm`) | 200, `proposed` | Nothing: no event, doc or saved plan | Show the plan; confirm it to book | `test_a_request_without_confirm_is_a_proposal`, `test_a_proposal_books_writes_and_saves_nothing` |
 | The plan changed between proposal and confirm (an issue added or closed on the tracker) | 412 `precondition_failed`, `failed`, step `plan`, not retryable (#90) | Nothing: checked before the first write. The approval was used up. The body's `plan` is the new plan | Show the new plan, propose again, and confirm that proposal if the owner approves it | `test_an_issue_added_after_the_proposal_is_rejected`, `test_the_plan_in_a_412_can_be_reviewed_and_confirmed` |
-| Same request sent again without `replay` after a run that wrote its doc (for example after a timeout or a lost response), or a new proposal for that day | 412 `precondition_failed`, `failed`, step `check_doc`, not retryable (F5) | Nothing new: no tracker read, no event, the earlier doc untouched | Replay with the earlier response, or remove the earlier events and doc by hand to plan the day again | `test_same_request_again_is_rejected_before_any_event`, `test_proposing_a_booked_day_is_rejected`, `test_a_doc_written_by_anyone_stops_the_run` |
-| Same request sent again without `replay` after a run that failed before writing its doc | 200 `ok` (not caught: there is no doc to find) | A second set of events for the blocks the first run booked | Replay instead; if it was sent anyway, remove the duplicate events by hand | Known gap (F5), documented in ERRORS.md |
+| Same request sent again without `replay` after a run that wrote its doc (for example after a timeout or a lost response), or a new proposal for that day | 412 `precondition_failed`, `failed`, step `check_doc`, not retryable | Nothing new: no tracker read, no event, the earlier doc untouched | Replay with the earlier response, or remove the earlier events and doc by hand to plan the day again | `test_same_request_again_is_rejected_before_any_event`, `test_proposing_a_booked_day_is_rejected`, `test_a_doc_written_by_anyone_stops_the_run` |
+| Same request sent again without `replay` after a run that failed before writing its doc | 200 `ok` (not caught: there is no doc to find) | A second set of events for the blocks the first run booked | Replay instead; if it was sent anyway, remove the duplicate events by hand | Known gap, documented in ERRORS.md |
 | Two confirms by the same user at the same time (#109) | 409 `request_in_progress`, `failed`, step `validate`, `retryable: true` for the second | The first run's events, doc and plan only: the second never reached a provider | Wait for the first to finish, then retry (or replay it) | `test_two_simultaneous_confirms_by_A_one_succeeds_and_one_is_request_in_progress` |
 | Storage fails during `check_doc` | Storage's code (for example 502 `provider_error`, retryable), `failed`, step `check_doc`, `may_have_applied: false` | Nothing: fails closed, before the tracker or calendar are called | Retry the same request later if `retryable` | `test_doc_check_failure_books_nothing`, `test_check_failures_are_reads_that_applied_nothing` |
-| 100 or more issues in the list | 200, `ok`, `issues_truncated: true` (F6) | Only the 100 newest issues are planned (`list_issues(limit=MAX_LIST_LIMIT)`, newest first). Older ones are in neither `blocks` nor `unscheduled`. Exactly 100 also sets the flag: the contract cannot tell it from more | Close or move issues so the list is under 100 | `test_more_than_100_issues_plans_the_newest_100_and_says_so`, `test_a_full_page_is_reported_as_truncated` |
+| 100 or more issues in the list | 200, `ok`, `issues_truncated: true` | Only the 100 newest issues are planned (`list_issues(limit=MAX_LIST_LIMIT)`, newest first). Older ones are in neither `blocks` nor `unscheduled`. Exactly 100 also sets the flag: the contract cannot tell it from more | Close or move issues so the list is under 100 | `test_more_than_100_issues_plans_the_newest_100_and_says_so`, `test_a_full_page_is_reported_as_truncated` |
 | Another user planned a listed issue within `CLAIM_WINDOW_DAYS` of the request day | 200, `skipped_issues` lists it with the owner's display name and day | The issue is in neither `blocks` nor `unscheduled`. A confirm that was approved before the claim gets 412 `plan_changed` | Work on something else, ask the owner, or wait for the window to lapse. No override | `test_an_issue_another_user_planned_recently_is_skipped`, `test_confirm_after_another_user_claims_an_issue_is_rejected` |
 | The claim lookup fails because the state store fails | 500 `internal_error`, retryable, `failed`, step `plan` | Nothing | Send the request again | `test_a_store_failure_in_the_claim_lookup_fails_the_plan_step` |
-| Unauthenticated caller (F7) | 401 `unauthenticated` | Nothing: refused before any provider or the store is touched | Sign in, then retry with the access token | `test_each_protected_route_returns_401_unauthenticated_with_no_credential` |
+| Unauthenticated caller | 401 `unauthenticated` | Nothing: refused before any provider or the store is touched | Sign in, then retry with the access token | `test_each_protected_route_returns_401_unauthenticated_with_no_credential` |
 | A connection the operation needs is missing, expired or revoked | 409 `reconnect_required`, `failed`, step `validate` (`find_issue` for issue-status) | Nothing: no provider is called | Connect the provider again, then retry | `test_with_As_calendar_needing_a_reconnect_confirm_is_409_on_validate_and_nothing_is_called` |
 | Tracker fails | Tracker's code (for example 502 `provider_error`, retryable), `failed`, step `list_issues` | Nothing | Retry the same request later if `retryable` | `test_tracker_failure`, `test_unexpected_tracker_exception_does_not_leak` |
 | Partial fit: some issues do not fit | 200, `ok` | All fitting blocks booked, doc written; the rest in `plan.unscheduled` with `no_free_slot` | Nothing; not an error | `test_partial_fit_is_a_success` |
@@ -1276,8 +1386,8 @@ failure of a read step during the proposal has the same body.
 | Calendar fails on block k of n | 502 `provider_error`, `partial` | Blocks 1 to k-1 booked and in `created`; no doc | Replay: existing events are kept, only the missing ones are created, then the doc is written. If k is 1, `created` is empty and nothing was booked: confirm again instead | `test_calendar_failure_on_block_two_of_three`, `test_replay_after_a_calendar_failure_creates_only_the_missing_events`, `test_a_run_that_booked_nothing_is_confirmed_again_not_replayed` |
 | Uncertain create | 502 `provider_error`, `may_have_applied: true`, not retryable | Events before it in `created`; this one may exist with no known ID | Check the calendar first. Replaying anyway can create a duplicate | `test_uncertain_create_is_reported_and_not_retried` |
 | Calendar grant revoked or expired (Google rejects the user's refresh token, or team5-calendar reports `PROVIDER_UNAVAILABLE`, retryable=False) | 409 `reconnect_required` (`details.provider: google_calendar`) on the failing step (`create_events`, or `mark_blocks_done` for progress); `created` lists only the events that exist. The connection is marked `reconnect_required` and its tokens dropped | Events booked before the failure stay | The user reconnects (`POST /v1/connections/google_calendar`), then replays, or confirms again if `created` is empty. A temporary Google outage (`retryable=True`) is a retryable `provider_error` and leaves the connection `active` | `test_revoked_calendar_grant_needs_a_reconnect`, `test_ac7_ac9_a_revoked_grant_during_create_events_is_409_reconnect_required`, `test_ac6_a_revoked_refresh_token_needs_a_reconnect_and_calls_no_calendar`, `test_ac8_a_retryable_calendar_outage_keeps_the_connection` |
-| Doc write fails after all events exist | Storage's code (for example 502 `provider_error`, `retryable: true` (F4)), `partial`, step `write_standup_doc` | Every event booked and in `created`; no doc, or possibly the doc (`may_have_applied`), which is harmless because rewriting it gives the same bytes | Replay: every event is confirmed with `get`, none recreated, and only the doc is written | `test_doc_failure_after_events_is_partial`, `test_replay_after_a_doc_failure_only_writes_the_doc` |
-| ~~Doc folder missing (the operator has not created it)~~ | Retired by #114 (was 503 `service_not_configured`, F2). The doc is at the root of the user's own App Folder, which always exists, so the failure cannot happen and `storage_doc_folder_missing` was removed | None | None: no operator step | Root writes: `test_no_doc_folder_is_needed`, `test_no_doc_folder_is_needed_and_none_is_created` |
+| Doc write fails after all events exist | Storage's code (for example 502 `provider_error`, `retryable: true`), `partial`, step `write_standup_doc` | Every event booked and in `created`; no doc, or possibly the doc (`may_have_applied`), which is harmless because rewriting it gives the same bytes | Replay: every event is confirmed with `get`, none recreated, and only the doc is written | `test_doc_failure_after_events_is_partial`, `test_replay_after_a_doc_failure_only_writes_the_doc` |
+| ~~Doc folder missing (the operator has not created it)~~ | Retired by #114 (was 503 `service_not_configured`). The doc is at the root of the user's own App Folder, which always exists, so the failure cannot happen and `storage_doc_folder_missing` was removed | None | None: no operator step | Root writes: `test_no_doc_folder_is_needed`, `test_no_doc_folder_is_needed_and_none_is_created` |
 | Dropbox rejects the user's token while the doc is checked or written (revoked, or expired between the refresh check and the call) | 409 `reconnect_required`, `details {provider: dropbox, reason}`, step `check_doc` (`failed`, no events) or `write_standup_doc` (`partial`: every event booked is in `created`), `may_have_applied: false` | The connection is marked `reconnect_required` and its tokens deleted, so the next request fails fast; other users unaffected | The user reconnects Dropbox (`POST /v1/connections/dropbox`), then replays | `test_an_auth_error_while_writing_the_doc_is_a_partial_409_reconnect`, `test_an_auth_error_while_checking_the_doc_fails_before_any_event`, `test_a_rejected_token_during_the_doc_write_is_a_partial_409`; control: `test_a_denied_path_is_still_access_denied_and_does_not_mark_the_connection` |
 | Doc write fails with no events (empty plan) | Storage's code, `failed` | Nothing | Replay or retry | `test_storage_failure_with_no_events_is_failed` |
 | Any step before `save_plan` fails | That step's error | No plan saved for the day (an earlier saved plan is kept) | As in that step's row; a successful replay saves the plan | `test_partial_run_saves_nothing`, `test_failed_run_saves_nothing`, `test_successful_replay_saves_the_plan` |
@@ -1298,6 +1408,88 @@ short internal cause, never the message, issue titles or provider text.
 A rollback to an earlier release does not undo calendar events or docs a
 faulty release created; they have to be removed by hand
 ([DEPLOYMENT.md, Roll back](DEPLOYMENT.md#roll-back)).
+
+### Recovery and retry
+
+There is no transaction across Trello, Google Calendar, Dropbox and
+Postgres, so a confirm can stop part way. This section walks through one
+partial failure: what is left behind, how a retry recognises the work that
+already succeeded, and how the behaviour is checked.
+
+**The failure.** A confirm of the three-block plan from the [request
+trace](#request-trace), where the calendar fails on block 2 with a
+retryable outage.
+
+**The state left behind.**
+
+| Where | State |
+| --- | --- |
+| Trello | Unchanged: focus-day only reads the tracker |
+| Google Calendar | Event 1 exists. Events 2 and 3 do not |
+| Dropbox | No standup doc: `write_standup_doc` runs only after every event exists |
+| Postgres | No saved plan for the day: `save_plan` runs last. The approval was used up when the confirm started |
+| Response (502) | `status: partial`, `failed_step: create_events`, `retryable: true`, `may_have_applied: false`; `created` = `{issue 1: event 1}`; `plan` and `connection_ids` of this run; `write_standup_doc` and `save_plan` `skipped` |
+
+The response is the only record of the run. The calendar contract has no
+idempotency key and cannot list events ([Caller-held
+state](#caller-held-state)), so `created` is what lets a retry tell its own
+events apart.
+
+**How a retry recognises finished work.** The caller sends the same body
+with `"confirm": true` and `replay: {plan, created, connection_ids}` copied
+from the response:
+
+1. `validate` checks that `replay.connection_ids` still equals the user's
+   current connections. A disconnect or reconnect since the run is a 412,
+   so a replay never books into another account. It also checks that the
+   replayed plan is valid and that `created` names at least one booked
+   event.
+2. `check_doc`, `list_issues` and `plan` are `skipped`: the replay reuses
+   the plan it was sent ([Replay, not recompute](#replay-not-recompute)),
+   so a tracker change since the run cannot move or duplicate a block.
+3. `create_events` walks the blocks in order (`orchestrator._create_events`).
+   A block with an event ID in `created` is checked with the calendar's
+   `get`. If it exists, it is kept and not created again (event 1). If it
+   is `NOT_FOUND` (deleted by hand), it is dropped from `created` and
+   created again. If the check itself fails, the replay stops there. A
+   block with no event ID is created (events 2 and 3).
+4. `write_standup_doc` upserts the doc. The bytes depend only on the plan,
+   so writing it twice gives the same file.
+5. `save_plan` replaces the day's plan in one transaction, so repeating it
+   is safe.
+
+Each step is therefore safe to repeat given `created`. The same replay
+finishes the other partial failures: a doc write that failed after every
+event exists (every event is kept and only the doc is written), and a
+`save_plan` that failed (no event is created, the doc is rewritten, and
+the plan is saved).
+
+**Effects that make a retry uncertain.**
+
+- An uncertain `create` (for example a timeout after the request was sent)
+  is `may_have_applied: true` and `retryable: false`. The event may exist
+  without being in `created`, so a replay could duplicate it. The caller
+  checks the calendar first.
+- A doc write can also be `may_have_applied`. That is harmless, since
+  rewriting it gives the same bytes.
+- Sending the request again *without* `replay` is not a retry. If the doc
+  exists, `check_doc` stops it with 412 before anything is booked. If the
+  failed run never wrote its doc, it books a second set of events (a known
+  gap, in 4.3 and Known limitations).
+- A `created` that is empty means nothing was booked. The caller confirms
+  again instead of replaying.
+
+**How the behaviour is checked.**
+
+| Kind of evidence | What it is good for | Where |
+| --- | --- | --- |
+| Controlled behaviour, automated | Making a provider fail at an exact point (block k of n, the doc write, the save, an uncertain create, a failed `get`), repeatably, and checking the error body, the provider state and the replay. Runs in CI with no credentials | `tests/test_focus_day.py`: `test_calendar_failure_on_block_two_of_three`, `test_replay_after_a_calendar_failure_creates_only_the_missing_events`, `test_doc_failure_after_events_is_partial`, `test_replay_after_a_doc_failure_only_writes_the_doc`, `test_save_failure_is_a_retryable_internal_error`, `test_replay_after_a_save_failure_saves_without_new_events`, `test_uncertain_create_is_reported_and_not_retried`, `test_replay_stops_when_an_event_cannot_be_checked` |
+| Controlled behaviour through a running service | Showing the same failure end to end over HTTP, with the real tracker and storage, by swapping only the calendar by configuration | [evidence/calendar-failure.md](evidence/calendar-failure.md): the outage calendar fails on its second `create`; the replay created only the missing events |
+| Real providers | Confirming what the fakes only assume: that Google's `get` returns `NOT_FOUND` for a deleted event, and that Dropbox accepts rewriting the doc with the same bytes. A real provider cannot be made to fail on demand, so these runs check the replay, not the failure | [evidence/focus-day-live.md](evidence/focus-day-live.md): a replay changed nothing, and a replay after deleting one event by hand recreated only that one. [evidence/storage-swap.md](evidence/storage-swap.md): a replay rewrote the doc and Dropbox kept a single revision |
+
+After a change to the workflow, rerun the automated tests above, and
+repeat the live replay if the change touches an adapter or a provider
+package.
 
 ### Trello OAuth 2.0 limitations
 
@@ -1360,11 +1552,12 @@ is a place where Trello's behaviour is new or undocumented.
   package, predates #114: it used one account's environment credentials
   (`from_env`), which the product no longer reads.
 - At most 100 issues are read per request, the newest first; when the
-  limit is reached the response sets `issues_truncated` (F6).
-- The doc check (F5) catches a repeated request only once its doc exists:
-  a run that failed before writing the doc, or two runs at the same time,
-  can still book a day twice. A run record in storage (Team 3's
-  alternative in 4.2) would close both gaps.
+  limit is reached the response sets `issues_truncated`.
+- The doc check catches a repeated request only once its doc exists: a
+  repeat without `replay` of a run that failed before writing the doc can
+  still book a day twice. (Two runs by one user at the same time are stopped
+  by the per-user write lock.) A run record in storage (Team 3's alternative
+  in 4.2) would close this gap.
 - **Clerk development instance in production (#119).** The launch signs
   users in through the Clerk **development** instance
   ([evidence/clerk-setup.md](evidence/clerk-setup.md)), not a production
@@ -1382,7 +1575,6 @@ is a place where Trello's behaviour is new or undocumented.
   `CLERK_SECRET_KEY`) is a development secret that must be replaced when the
   team moves. The steps are in
   [DEPLOYMENT.md](DEPLOYMENT.md#clerk-the-development-instance-on-purpose).
-- No caller authentication until Level 4 (F7).
 - A proposal cannot be edited before it is confirmed (#90): any change to
   `approved_plan` is a 412. Editing blocks in plain language is left to
   the Level 3 agent. Approval proves that the signed-in user's session was
@@ -1412,17 +1604,53 @@ is a place where Trello's behaviour is new or undocumented.
   (`STATE_DB_URL=memory://`), since the one free database is production's.
   Its state is lost on restart and is not shared between instances.
 
-## Follow-up work from design review
+## Design review
 
-Changes agreed after Team 3's review of this document. Each becomes a
-GitHub issue; the IDs F1 to F7 are used above.
+**Where.** [PR #72](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/pull/72)
+(merged 2026-11-18) holds the review of the first version of this document.
 
-| ID | Change | Comment it answers | Status |
-| --- | --- | --- | --- |
-| F1 | `validate_assignee` accepts only lowercase, so every storage provider gives the same result | Assignee case on Dropbox | Done; removed by #109 (the doc path has no name) |
-| F2 | Stop relying on `create` making parent folders: the doc path becomes flat, `/standups/<YYYY-MM-DD>-<assignee>.md`, in one folder created at setup, and a missing folder is reported as `service_not_configured` | Parent folders aren't part of the contract | Done; since #109 the path is `/standup-<YYYY-MM-DD>.md` at the root, with no folder |
-| F3 | Report invalid input as a separate first step, `validate`, instead of `plan` | Small clarity point | Done |
-| F4 | Storage provider errors in `write_standup_doc` are `retryable: true`, since rewriting the doc is safe | `retryable` seems inconsistent with this row | Done |
-| F5 | A run without `replay` checks the doc path first (new step `check_doc`) and returns 412 `precondition_failed` if the doc exists | Cases to add: same request without `replay` | Done |
-| F6 | Report when `list_issues` returned the full 100 (`issues_truncated`), so dropped issues are visible | Cases to add: more than 100 issues | Done |
-| F7 | Caller authentication (Level 4) | Cases to add: no caller authentication | Done (#107 sign-in; #109 requires it on every operation) |
+- **Another team:** ashik-ece, for Team 3, the maintainers of the Dropbox
+  implementation we call through `cloud-storage-api`. Seven inline comments
+  and a summary.
+- **Within Team 4:** TurkiAlmejhed approved PR #72, and reviewed and
+  approved each follow-up pull request below (#78, #79, #81).
+
+**What the reviewers examined.** Team 3 read the document as someone who
+had not seen our code. They checked the request trace, the boundaries
+table, the failure-mode table (4.3) and the tests each row cites. They
+compared `adapters/storage.py`'s error mapping with the 4.3 rows. They also
+tested two behaviours the design relied on against their implementation
+on real Dropbox: `create` making missing parent folders, and
+case-insensitive paths.
+
+**How each comment was resolved.** Every comment that asked for a change
+became an issue, F1 to F7, and was implemented:
+
+| ID | Comment | What we did | Issue, PR | Status |
+| --- | --- | --- | --- | --- |
+| F1 | Assignee case on Dropbox: `Tyler` and `tyler` overwrite each other's doc | `validate_assignee` accepted only lowercase, so every storage provider behaves the same | [#74](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/74), [#78](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/pull/78) | Done; later superseded by #109: the doc path has no name |
+| F2 | Parent folders aren't part of the storage contract | Stopped relying on `create` making folders: a flat path in one folder made at setup, a missing folder reported as `service_not_configured` | #74, #78 | Done; since #114 the doc is at the root of each user's App Folder, so no folder exists to miss |
+| F3 | Invalid input is reported as step `plan`, while 4.1 calls it "validate" | Invalid input is now its own first step, `validate` | #74, #78 | Done |
+| F4 | `retryable: false` on doc-write errors contradicts "Replay" in 4.3 | Storage errors in `write_standup_doc` are `retryable: true`, since rewriting the doc gives the same bytes | [#75](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/75), [#79](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/pull/79) | Done |
+| F5 | Case to add: the same request sent again without `replay` books twice | New step `check_doc`: a run without `replay` returns 412 if the day's doc exists | [#76](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/76), [#81](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/pull/81) | Done; the remaining gap is in [Known limitations](#known-limitations-and-future-work) |
+| F6 | Case to add: more than 100 issues are dropped silently | `issues_truncated` reports when the tracker returned its maximum | #76, #81 | Done |
+| F7 | Case to add: no caller authentication | Sign-in, and a session required on every operation | [#107](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/107), [#109](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/109) | Done |
+
+**Suggestions we did not adopt, and why.**
+
+- **Keep a run record in storage** (`/standup-<day>.run.json`, written
+  before the first event and after each one) so a caller that lost the
+  response could still replay. We kept caller-held replay state and listed
+  this as an alternative under [Caller-held state](#caller-held-state). It
+  costs a storage write per event, and a storage outage would then stop
+  booking, not just the doc. `check_doc` (F5) and the per-user write lock
+  now catch a repeated request once its doc exists, and two runs at the
+  same time. The case left, a repeat without `replay` of a run that failed
+  before writing its doc, is listed in Known limitations. We would revisit
+  this if callers report lost responses.
+- **Open an issue on the shared calendar contract asking for a list or
+  free/busy operation.** Not opened. The service works within the contract
+  as it is, by trusting the caller's `busy` intervals
+  ([Caller-supplied `busy`](#caller-supplied-busy)), which keeps the
+  calendar swappable by configuration. The decision's "Revisit when" names
+  this contract change.

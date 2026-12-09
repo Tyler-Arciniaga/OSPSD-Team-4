@@ -355,8 +355,9 @@ example the day after tomorrow.
 
 | What you see | What to do |
 | --- | --- |
+| “You don’t have a booked focus day for …” | The card can exist in Trello even if you have no booked plan for that date. Submit the progress report with the date the card was scheduled for. If it has never been scheduled, book a focus day containing the card first. |
 | `Agent request failed (HTTP 503).` or `(HTTP 504)` | A service was asleep. Run the two `curl` commands from section 3 until both print `"status":"ready"`, then send your request again. |
-| `Agent request failed (HTTP ...)` with another number | The agent could not finish. Wait a minute and try again. If it keeps failing, use the Focus day and Status screens, which do not use the agent. |
+| `Agent request failed (HTTP ...)` with another number | Check the request details and use the Focus day and Status screens, which do not use the agent. |
 | `<Provider> needs reconnecting` | Press **Reconnect** and approve again. Then press `f` and submit again; your form values are kept. |
 | OSPSD-class-list is not in **Choose list** | Accepting the invite is not enough. Open <https://trello.com/b/IAnpbGRl/my-trello-board>, click **Join board**, then reopen **Choose list**. |
 | `Choose a Trello list, then try again.` | Press `n`, then **Choose list** on the Trello row, and pick a list. |

@@ -4,10 +4,15 @@ from datetime import date, datetime, time
 from zoneinfo import ZoneInfo
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from ospsd_team4_product.config import MAX_MINUTES
-from ospsd_team4_product.models import ClockTime, FocusDayRequest, IssueStatusQuery
+from ospsd_team4_product.models import (
+    ClockTime,
+    FocusDayRequest,
+    IssueStatusQuery,
+    ProgressErrorResponse,
+)
 
 
 async def get_issue_status(
@@ -173,11 +178,30 @@ async def propose_progress(
     if not reports:
         raise ValueError("Provide at least one progress report.")
 
-    return await _post_preview(
-        client,
-        "/v1/progress",
-        {
-            "day": day.isoformat(),
-            "reports": [report.model_dump() for report in reports],
-        },
-    )
+    try:
+        return await _post_preview(
+            client,
+            "/v1/progress",
+            {
+                "day": day.isoformat(),
+                "reports": [report.model_dump() for report in reports],
+            },
+        )
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code != 404:
+            raise
+        try:
+            failure = ProgressErrorResponse.model_validate_json(exc.response.content)
+        except ValidationError:
+            raise exc from None
+        if (
+            failure.failed_step != "validate"
+            or failure.error.code != "not_found"
+            or failure.error.message != "No approved plan for this day"
+        ):
+            raise
+        return {
+            "code": "no_approved_plan",
+            "error": f"You don’t have a booked focus day for {day.isoformat()}. "
+            "Use the date the card was scheduled for.",
+        }
