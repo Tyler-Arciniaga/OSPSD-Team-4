@@ -8,7 +8,7 @@
 
 #### Status: Implemented (HW3 Milestone 1); every review comment resolved ([Design review](#design-review))
 
-#### Last Update Date: 12/06/2026
+#### Last Update Date: 12/09/2026
 
 #### Relevant Links
 
@@ -90,6 +90,7 @@ caller sends, and conflict avoidance is only as good as that list.
 | Factories | `factories.py`: at startup, connects the state store, the sign-in store and the connection repository to `STATE_DB_URL`. Builds no provider |
 | State store | `store.py`: approved plans, remaining work and the completion log in a Postgres database shared by every instance. The only code that knows the database ([State store](#state-store)) |
 | Fakes | In-memory tracker, calendar, storage and state store with failure injection, for tests and the disposable service |
+| Agent service | `ospsd_team4_agent`, a separate FastAPI app (`POST /v1/agent/messages`, `POST /v1/agent/approvals/{approval_id}/confirm`). Asks Gemini to pick one of three fixed tools, validates its arguments and calls the product routes above with the user's forwarded bearer token. Holds the Gemini key and no product credential; its conversation and controls live in the product's Postgres store ([Agent request trace](#agent-request-trace-plan-the-day)) |
 
 ### Diagram
 
@@ -105,7 +106,9 @@ configuration value or credential goes.
        DROPBOX_APP_KEY/_SECRET                                          clients (not a user's)
    [C] TOKEN_ENCRYPTION_KEYS   [D] STATE_DB_URL   [E] CLERK_ISSUER, CLERK_CLIENT_ID/_SECRET, ...
 
- Caller: focus-day TUI, Level 3 agent, or curl
+ Caller: focus-day TUI, or curl           Agent service (ospsd_team4_agent): the TUI's Agent tab
+   |                                         posts the question here; Gemini picks a tool, and the
+   |                                         agent calls the routes below with the same bearer token
    |  Authorization: Bearer <access token>, issued by POST /auth/token after
    |  "Continue with Google" through Clerk [E]
    v
@@ -162,8 +165,8 @@ Caller
   |                       confirm, approval_id, approved_plan, replay}
   v
 main.py  (schema validation, HW1-shaped errors, failure log line;
-  |       confirm: approvals.take_approval, replay: connection_ids check,
-  |       both before any provider is built; proposal: approvals.create_approval)
+  |       confirm: Approvals.take_focus_day, replay: Approvals.check_replay,
+  |       both before any provider is built; proposal: Approvals.record_focus_day)
   v
 orchestrator.FocusDay.run
   |  0. validate everything (planner rules, doc path, replay plan)
@@ -219,8 +222,8 @@ provider call).** The body matches the schema
 or any user, is a 422 on that field). The caller was identified before this
 step, from the session (`current_user`). On a confirm, `main.py` takes the
 user's write lock (a second confirm by the same user is 409
-`request_in_progress`) and `approvals.take_approval` finds the approval row
-by its id and this user, checks it is unexpired and that the request and
+`request_in_progress`) and `Approvals.take_focus_day` (through the store's
+`take_approval`) finds the approval row by its id and this user, checks it is unexpired and that the request and
 connections match the proposal, and deletes it, so it is used once (*not in
 this recording*). Then `providers_for` checks the caller's own connections:
 a missing or expired one is 409 `reconnect_required` here, before any
@@ -409,6 +412,140 @@ with the user (`ON DELETE CASCADE`). The tables and migrations are under
   returned as is.
 - `failed_step` is always `null` on success. It is there so success and
   failure bodies have the same top-level fields.
+
+## Agent request trace: Plan the day
+
+The same focus-day operation, started from the TUI's Agent tab instead of
+`curl`. The agent service (`ospsd_team4_agent`) adds identity forwarding,
+context and a review step in front of the routes traced above; the product
+still decides who the user is and whether a write may happen. Tools and
+limits: [AGENT_LEVEL3.md](AGENT_LEVEL3.md). Containment and threat model:
+[AGENT_SECURITY.md](AGENT_SECURITY.md). Routes:
+[API.md](API.md#all-endpoints).
+
+The run traced here is the `normal-focus` row of
+[evidence/agent-level42-scripted.jsonl](evidence/agent-level42-scripted.jsonl)
+([what it shows](evidence/agent-level42-demo.md)): real agent and product
+HTTP calls, a scripted model and fake providers. The question is "Plan my
+focus day for 2026-12-01. Show me the preview." With the real connectors
+the calls are the same and the records land in Google Calendar and Dropbox.
+
+```
+TUI Agent tab              Agent service (main.py, service.py)        Product API (main.py)
+  | POST /v1/agent/messages   send_message
+  |  Bearer <token>             product_client: forwards the header
+  |                             read_controls  -------------------->  GET  /v1/agent-controls
+  |                             conversation.load  ---------------->  GET  /v1/agent-context
+  |                             conversation.save (phase thinking) ->  PUT  /v1/agent-context
+  |                             run_agent -> ask_gemini -> Gemini
+  |                               functionCall propose_focus_day
+  |                             run_tool_call -> propose_focus_day ->  POST /v1/focus-day  confirm: false
+  |                                                                      Approvals.record_focus_day
+  |                             Conversation.remember, save (review) ->  PUT  /v1/agent-context
+  |<-- answer + proposal
+  | "Approve focus day"
+  | POST /v1/agent/approvals/{approval_id}/confirm
+  |                             confirm_review -> submit  --------->  POST /v1/focus-day  confirm: true
+  |                                                                      Approvals.take_focus_day
+  |                                                                      FocusDay.run (7 steps)
+  |<-- "Booked 3 calendar blocks. Standup document: /standup-2026-12-01.md"
+```
+
+**1. Identity.** The TUI's `ask_agent` sends the question to
+`POST /v1/agent/messages` with the user's bearer token. `send_message`
+opens `product_client`, which refuses a request without a bearer token
+(401) and puts the same `Authorization` header on every product call. The
+agent has no product credential of its own. Each product route resolves
+the user from the session with `current_user` (`write_user` for writes,
+which adds the write rate limit). No user ID comes from Gemini or from a
+request body: `FocusDayRequest` rejects unknown fields, and the tool
+arguments (`FocusDayArgs`) have no user field. Before anything else,
+`read_controls` reads `GET /v1/agent-controls`; a disabled agent or a
+failed lookup is a 503 and nothing runs
+([Kill switch](AGENT_SECURITY.md#kill-switch)).
+
+**2. Context.** `conversation.load` reads `GET /v1/agent-context`, the
+`agent_conversations` row keyed by the session's `session_id`, so another
+session or user never sees it. A conversation in phase `executing` is a
+409. The agent saves phase `thinking` and calls `run_agent` with the
+`history`: at most six `Exchange` items, each the user's question and a
+`summary` built by our code (`summary.py`), never model text
+(`Conversation.remember`). `_run` replays each summary behind the
+`[Agent service summary]` marker. `ask_gemini` sends the question, that
+history, the system instruction and the three tool declarations in
+`gemini.py` (`get_issue_status`, `propose_focus_day`, `propose_progress`).
+Issue titles reach the model only inside tool results, which are labeled
+`"trust": "untrusted_data"`, and the planner has already removed links
+from them with `planner.sanitize_title`
+([History replay](AGENT_SECURITY.md#history-replay),
+[Tool results are labeled](AGENT_SECURITY.md#tool-results-are-labeled)).
+
+**3. Proposal.** Gemini answers with
+`functionCall propose_focus_day {"day": "2026-12-01"}`. `_run` counts the
+call against `MAX_TOOL_CALLS`, checks the tool's flag (`check_tool`) and
+that the run is still current (`check_active`), and calls
+`run_tool_call`. It validates the arguments with `FocusDayArgs` (invalid
+arguments go back to Gemini as an error, and nothing is sent to the
+product), and `tools.propose_focus_day` builds the request with
+`focus_day_request` and posts it to `POST /v1/focus-day` with
+`confirm: false`. The product runs `validate`, `check_doc`, `list_issues`
+and `plan`, skips the three writing steps, saves a `pending_approvals` row
+through `Approvals.record_focus_day`, and returns `status: proposed`,
+`plan` (three blocks, 09:00-13:30), `doc_preview`, `calendar_titles` and
+`approval_id`. The agent keeps the full result as its `FocusDayProposal`
+(`service.py`) for the TUI, but the tool result sent back to Gemini
+leaves out `approval_id` and `calendar_titles` and carries
+`"source": "product_plan"`. Gemini's final text goes through
+`checks.redact`; `Conversation.remember` adds the exchange and sets phase
+`review`, and `conversation.save` writes it against the revision it read
+(409 if another request changed it in between). The TUI shows the blocks,
+the exact calendar titles and the standup text from the saved proposal,
+not from Gemini's answer.
+
+**4. Approval.** The user presses **Approve focus day**. The TUI's
+`confirm_agent_focus_day` posts the day and the reviewed plan to
+`POST /v1/agent/approvals/{approval_id}/confirm`. `confirm_review` loads
+the conversation and accepts only the proposal saved for this session in
+phase `review` with the same `approval_id` (otherwise 404), and only the
+same day, options and plan (otherwise 412 "The reviewed changes
+differ"). It rechecks the `propose_focus_day` flag, saves phase
+`executing`, checks the flag once more, and `submit` posts the confirm to
+`POST /v1/focus-day` with `confirm: true`, `approved_plan` and
+`approval_id`. In the product, `focus_day` takes the user's write lock,
+renders the standup doc from `approved_plan`, and calls
+`Approvals.take_focus_day`. Its store call, `take_approval`, finds the
+`pending_approvals` row by id, this user and kind, joined to a session
+that is not signed out, then checks expiry (`APPROVAL_TTL`, 30 minutes),
+the `request_hash` (request, plan, calendar titles and doc text) and the
+`connection_ids`, and deletes the row, so the approval is used once
+([Approvals](#approvals-116)).
+
+**5. Execution.** `providers_for` builds the user's own Trello, Google
+Calendar and Dropbox providers from their connections, and
+`FocusDay.run` runs the seven steps `validate`, `check_doc`,
+`list_issues`, `plan`, `create_events`, `write_standup_doc` and
+`save_plan`, as in the [request trace](#request-trace): the recomputed
+plan must equal `approved_plan`, and the doc written is the one that was
+approved. In the recorded run every step is `ok`. If a step fails, the
+body has `status` `partial` or `failed`, `failed_step`, and the `created`
+events so far; `submit` turns `partial` into "Partially applied.
+Completed steps: ... Failed step: ...", and the agent never retries a
+write by itself.
+
+**6. Verification.** The `200` response's `created` map
+(`demo-1` to `fake-event-1`, and so on) and `doc.path`
+(`/standup-2026-12-01.md`) name the records written. The recording's
+provider state after the run holds exactly those three events, titled
+`Focus: Draft the design doc` and so on, and that doc. With real
+providers the IDs are Google Calendar event IDs on the user's primary
+calendar and the path is in the user's Dropbox App Folder
+([Checking the result in each provider](API.md#checking-the-result-in-each-provider)).
+`save_plan` stored the plan in `approved_plans` and `plan_blocks`, so
+`GET /v1/issue-status?issue_id=demo-1&day=2026-12-01` (or the agent's
+`get_issue_status` tool) reads the block back as `scheduled`. `submit`
+returns "Booked 3 calendar blocks. Standup document:
+/standup-2026-12-01.md", the agent saves phase `finished`, and the TUI
+shows that answer.
 
 ## 4.2 Decisions
 
@@ -1603,6 +1740,22 @@ is a place where Trello's behaviour is new or undocumented.
 - The disposable service uses the in-memory state store
   (`STATE_DB_URL=memory://`), since the one free database is production's.
   Its state is lost on restart and is not shared between instances.
+
+## What changed during implementation
+
+Changes from the first plan, in the order they merged. The sections linked
+hold the full reasoning.
+
+| Merged | What changed | Why | Link |
+| --- | --- | --- | --- |
+| 2026-11-25 | The state store was planned as SQLite inside the service; it is a Postgres database every instance shares (`STATE_DB_URL`) | The product must run as N >= 1 instances, so a plan saved on one must be readable on another, and Render's free filesystem is wiped on each redeploy ([State store](#state-store)) | [#85](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/85), [PR #94](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/pull/94) |
+| 2026-11-29 | The Level 2 interface was planned as a CLI; it is a Textual TUI (`focus-day`) | Users stay in the terminal, a focus day reads best as a timeline, and a form is easier to fill in than many flags | [#88](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/88), [PR #95](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/pull/95) |
+| 2026-11-29 | `POST /v1/focus-day` stopped booking in one call: it proposes, then books only on `confirm: true` with the `approved_plan` | The RFD requires the owner to approve the plan before anything is created, for every client ([Propose, then confirm](#propose-then-confirm)) | [#90](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/90), [PR #100](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/pull/100) |
+| 2026-12-01 | The doc moved from `/standups/<day>/<name>.md` to `/standup-<day>.md` at the root of each user's Dropbox App Folder | The storage contract does not promise to create folders, and each user now has their own App Folder | [#114](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/114), [PR #135](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/pull/135) |
+| 2026-12-01 | The `assignee` field was removed; every operation acts for the session's user (`current_user`) | A name in the body let any caller act as anyone; the user now comes from the session | [#109](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/109), [PR #138](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/pull/138) |
+| 2026-12-01 | Approvals became server-side `pending_approvals` rows returned as `approval_id`, reversing #90's choice of no server state (#90's plan comparison still runs) | Level 4.1 tests another user's approval ID, and sign-out or a disconnect must cancel pending approvals ([Approvals](#approvals-116)) | [#116](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/116), [PR #145](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/pull/145) |
+| 2026-12-02 | The agent's history keeps only the user's questions and code-built summaries, not the model's answers; tool results are labeled `untrusted_data` | A tracker title the model repeated would otherwise be saved and replayed on every later turn ([History replay](AGENT_SECURITY.md#history-replay)) | [#149](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/149), [PR #154](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/pull/154) |
+| 2026-12-02 | An agent kill switch with per-tool flags, in the Postgres `agent_controls` table | Every instance must see the same flags without a restart ([Kill switch](AGENT_SECURITY.md#kill-switch)) | [#150](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/150), [PR #168](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/pull/168) |
 
 ## Design review
 
