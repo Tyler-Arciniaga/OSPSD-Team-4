@@ -14,7 +14,7 @@ The five assumptions numbered in the brief ([RFD, Assumptions, risks and tests](
 | 4. Standups are frequent enough for a daily plan | **Held** | 2 of 2 users planned a single day and approved it, and no request asked for more than one day. See below. |
 | 5. Launch week fits Google's OAuth limits | **Held** | The consent screen was published on 2026-12-01. Both outside users signed in with Google without being added as test users, and both reviews praised sign-in: "Installation ... and sign-in (through browser using Google account) was flawless" ([#207](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/207)). |
 | 6. *(Unstated)* Users plan, report and ask about **today** | **Wrong** | See below. |
-| 7. *(Unstated)* The product API measures the brief's outcomes during launch week | **Wrong** | See below. |
+| 7. *(Unstated)* The product API measures the brief's outcomes during launch week | **Wrong** | Production never exported metrics, so none of the brief's three ratios was measured ([screenshot](evidence/launch-week-2026-12/grafana-launch-week.png)). The cause and the change are in [section 3](#make-telemetry-a-launch-gate-that-is-checked-in-production). |
 
 ### Held: standups are frequent enough for a daily plan (assumption 4)
 
@@ -41,15 +41,6 @@ The brief and the design took "the day" to mean today. Issue status without a da
 
 Status now returns the newest planned block ([#205](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/pull/205)). An unbooked progress date now gets a clear error ([#208](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/pull/208)).
 
-### Wrong: the product API measures the brief's outcomes (assumption 7)
-
-The brief says, "The product API counts them, so the TUI form path and the agent path are both covered." During launch week, nothing was counted. The dashboard shows only the `local` environment, and every panel reads 0 or "No data" ([screenshot](evidence/launch-week-2026-12/grafana-launch-week.png)). Two causes:
-
-- The OTEL variables were never set on Render. [#171](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/pull/171) listed "Set the OTEL variables in the Render env groups" as remaining work on 2026-12-02, and no step before launch checked that it was done.
-- The first counters could not measure the brief's metrics. They could not tell focus-day confirms from progress confirms, they missed the TUI form path, and they counted a "no approved plan" answer the same as a real answer. The counters that do measure them ([#194](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/pull/194)) merged at 14:53 UTC on 2026-12-08, about six hours before Team 7 filed their feedback.
-
-**Earliest point we could have noticed:** 2026-12-02, when #171 merged. One scenario run against production, followed by a look at the dashboard for a `production` series, would have shown that it was empty. Most per-person numbers could be rebuilt from the database afterwards. The brief's ratios could not, because a form proposal that is never confirmed leaves no record.
-
 ## 2. What users did that we did not expect
 
 | What users did | Record | What it caused | Status |
@@ -65,7 +56,7 @@ The brief says, "The product API counts them, so the TUI form path and the agent
 
 ### Make telemetry a launch gate that is checked in production
 
-**What happened:** launch week produced no measured value for any of the brief's three ratios ([section 1](#wrong-the-product-api-measures-the-briefs-outcomes-assumption-7)). The dashboard was built on 2026-12-02 and checked only against local and load-test runs. The counters for the brief's metrics merged on the first launch day. The step that turns production export on stayed as "remaining work" in a PR description.
+**What happened:** launch week produced no measured value for any of the brief's three ratios. The dashboard was built on 2026-12-02 and checked only against local and load-test runs. The step that turns on production export stayed as "remaining work" in [#171](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/pull/171). The counters that measure the brief's metrics ([#194](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/pull/194)) merged on 2026-12-08, the day the first outside user tried the product.
 
 **Change:**
 
