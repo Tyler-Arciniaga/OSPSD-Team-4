@@ -89,7 +89,7 @@ Brief metric: share of questions answered from an approved plan (target 70 %).
 | Answered from an approved plan | 2 of 2 | 4 of 4 |
 | Gave up | 0 of 2 | 0 |
 
-All 4 answers count as "answered" under the brief's metric. P1 reported that one answer gave only the day, with no block time and no amount left (#198). That metric counts the answer as a success, but the user did not get what the guide promises. The fix shipped in #200.
+All 4 answers count as "answered" under the brief's metric. P1 reported that one answer gave only the day, with no block time and no amount left (#198). That metric counts the answer as a success, but the user did not get what the guide promises. The fix shipped in #200. The [decision record](DECISION_RECORD.md) explains the change to the no-date default.
 
 Questions asked on the **Status** tab leave no record for each person, so only agent questions are counted.
 
