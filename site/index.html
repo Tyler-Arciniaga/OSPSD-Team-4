@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Focus Day: plan your day from your Trello list</title>
+  <meta name="description" content="Focus Day turns the cards on your Trello list into focus blocks in your Google Calendar and a standup note in your Dropbox. A terminal app for Windows, macOS and Linux.">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <nav class="nav" aria-label="Main">
+      <a class="brand" href="#main">Focus Day</a>
+      <ul>
+        <li><a href="#demo">Demo</a></li>
+        <li><a href="#install">Install</a></li>
+        <li><a href="#get-started">Get started</a></li>
+        <li><a href="#whats-new">What's new</a></li>
+        <li><a href="https://github.com/Tyler-Arciniaga/OSPSD-Team-4">GitHub</a></li>
+      </ul>
+    </nav>
+  </header>
+
+  <main id="main">
+    <section class="hero" aria-labelledby="hero-title">
+      <p class="eyebrow">A terminal app for students and small project teams</p>
+      <h1 id="hero-title">Plan your focus day from your Trello list.</h1>
+      <p class="lead">
+        Tell Focus Day in plain English what your day looks like. It reads the
+        cards on your Trello list, proposes focus blocks around your busy time
+        and, only after you approve, books them in your Google Calendar and
+        writes a standup note to your Dropbox.
+      </p>
+      <p class="actions">
+        <a class="button primary" href="#install">Install focus-day</a>
+        <a class="button" href="#demo">Watch the demo</a>
+      </p>
+    </section>
+
+    <section id="demo" aria-labelledby="demo-title">
+      <h2 id="demo-title">See it plan a day</h2>
+      <figure class="demo">
+        <img src="img/focus-day-demo.gif" width="1000" height="542"
+             alt="The focus-day terminal app. On the Agent tab the user asks it to plan today and keep 11am to noon free. It previews three focus blocks for Trello cards, at 09:00, 12:00 and 13:30, and the standup note it will write. The user approves, and the blocks appear in Google Calendar and the note in Dropbox.">
+        <figcaption>Recorded on the deployed service with focus-day 1.0.0.</figcaption>
+      </figure>
+      <ol class="steps">
+        <li><strong>Ask.</strong> On the Agent tab, type something like
+          <q>Plan my focus day for today. I am busy between 11am and noon.</q></li>
+        <li><strong>Review.</strong> It proposes focus blocks for your cards and
+          shows the standup note. Nothing is booked yet.</li>
+        <li><strong>Approve.</strong> It books the blocks in Google Calendar and
+          saves the note to Dropbox.</li>
+        <li><strong>Follow up.</strong> Ask when a card is scheduled, or report
+          how much of it is done.</li>
+      </ol>
+    </section>
+
+    <section id="install" aria-labelledby="install-title">
+      <h2 id="install-title">Install</h2>
+      <p>You do not need git, Python or any developer tools. Pick your computer:</p>
+      <div class="cards">
+        <article id="install-macos" class="card">
+          <h3>macOS</h3>
+          <p>With <a href="https://brew.sh">Homebrew</a>, in Terminal:</p>
+          <pre><code>brew install tyler-arciniaga/tap/focus-day
+focus-day --version</code></pre>
+          <p class="note">Homebrew checks the download for you.</p>
+        </article>
+        <article id="install-windows" class="card">
+          <h3>Windows</h3>
+          <p>With <a href="https://scoop.sh">Scoop</a>, in PowerShell:</p>
+          <pre><code>scoop bucket add team4 https://github.com/Tyler-Arciniaga/scoop-bucket
+scoop install focus-day
+focus-day --version</code></pre>
+          <p class="note">Scoop checks the download for you.</p>
+        </article>
+        <article id="install-linux" class="card">
+          <h3>Linux</h3>
+          <p>With <a href="https://docs.brew.sh/Homebrew-on-Linux">Homebrew on Linux</a>:</p>
+          <pre><code>brew install tyler-arciniaga/tap/focus-day
+focus-day --version</code></pre>
+          <p class="note">Or download the <code>x86_64</code> program from the release.</p>
+        </article>
+      </div>
+      <p>
+        No Homebrew or Scoop? Download the program for your computer and its
+        <code>SHA256SUMS</code> from the
+        <a href="https://github.com/Tyler-Arciniaga/OSPSD-Team-4/releases?q=focus-day-v">releases page</a>,
+        then follow the <a href="https://github.com/Tyler-Arciniaga/OSPSD-Team-4/blob/main/product/docs/INSTALL.md">install guide</a>
+        to check the download and get past the first-run security warning.
+        If you already use uv:
+      </p>
+      <pre><code>uv tool install focus-day-tui</code></pre>
+    </section>
+
+    <section id="get-started" aria-labelledby="start-title">
+      <h2 id="start-title">Get started in a few minutes</h2>
+      <ol class="steps">
+        <li><strong>Install</strong> <code>focus-day</code> for your computer
+          (<a href="#install">above</a>).</li>
+        <li><strong>Wake the services and start the app.</strong> They sleep
+          when idle and can take up to a minute to wake. Wait for
+          <code>"status":"ready"</code> from both, then run
+          <code>focus-day</code>. On Windows, use <code>curl.exe</code>.
+          <pre><code>curl -sS https://ospsd-team4-product.onrender.com/readyz; echo
+curl -sS https://ospsd-team4-product-agent.onrender.com/readyz; echo
+focus-day</code></pre></li>
+        <li><strong>Sign in with Google.</strong> Use your group's shared
+          Google account. Your browser opens; come back to the terminal when it
+          says you are signed in.</li>
+        <li><strong>Connect your accounts.</strong> Press <kbd>n</kbd> for
+          Connections, then connect Trello (and pick a list), Google Calendar
+          and Dropbox.</li>
+        <li><strong>Plan your day</strong> on the Agent tab, as in the demo.</li>
+      </ol>
+      <div class="callout">
+        <h3>Before you try it</h3>
+        <ul>
+          <li>Google shows <q>Google hasn't verified this app</q> when you
+            connect Calendar. That is expected for a course project: choose
+            <strong>Continue</strong>.</li>
+          <li>Each group shares one Google account to sign in, so everyone in
+            the group sees the same plans. Take turns.</li>
+          <li>Each account can book one focus day per calendar day.</li>
+          <li>Reporting a card 100% done deletes it from Trello.</li>
+        </ul>
+      </div>
+      <p>
+        The <a href="https://github.com/Tyler-Arciniaga/OSPSD-Team-4/blob/main/product/docs/GETTING_STARTED.md">full getting-started guide</a>
+        covers every step, the shared class list, and what to do if something
+        goes wrong.
+      </p>
+    </section>
+
+    <section id="whats-new" aria-labelledby="new-title">
+      <h2 id="new-title">What's new</h2>
+      <article class="card release">
+        <h3>focus-day 1.0.1 <span class="date">2026-12-09</span></h3>
+        <p>Fixes from launch-week feedback. No breaking changes.</p>
+        <ul>
+          <li>The progress preview names each card by its title, not just its ID.</li>
+          <li>The Status screen shows <strong>You</strong> as the owner of your own plans.</li>
+          <li>After you sign in, the browser tab no longer ends on
+            <q>127.0.0.1 refused to connect</q> if it reloads.</li>
+        </ul>
+        <p>
+          <a href="https://github.com/Tyler-Arciniaga/OSPSD-Team-4/blob/main/product/tui/CHANGELOG.md">Full changelog</a>
+          · <a href="https://github.com/Tyler-Arciniaga/OSPSD-Team-4/releases?q=focus-day-v">All releases</a>
+        </p>
+      </article>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <nav aria-label="Project links">
+      <ul>
+        <li><a href="https://github.com/Tyler-Arciniaga/OSPSD-Team-4">Source code</a></li>
+        <li><a href="https://github.com/Tyler-Arciniaga/OSPSD-Team-4/tree/main/product/docs">Documentation</a></li>
+        <li><a href="https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/new?template=bug_report.md">Report a bug</a></li>
+        <li><a href="https://github.com/Tyler-Arciniaga/OSPSD-Team-4/discussions/175">Support</a></li>
+        <li><a href="https://ospsd-team4-product.onrender.com/privacy">Privacy policy</a></li>
+      </ul>
+    </nav>
+    <p>
+      Focus Day is a course project by Team 4 for NYU CS-3943, Open Source
+      Production Software Development. It is not a commercial product.
+    </p>
+  </footer>
+</body>
+</html>

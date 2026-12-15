@@ -138,9 +138,6 @@ venv.bak/
 # Rope project settings
 .ropeproject
 
-# mkdocs documentation
-/site/
-
 # mypy
 .mypy_cache/
 .dmypy.json
@@ -205,3 +202,6 @@ client_secret*.json
 # Load test: bearer tokens written by loadtest/seed.py, and Locust output
 product/loadtest/.tokens.json
 product/loadtest/.results/
+
+# Landing page build output (site/build.sh)
+_site/

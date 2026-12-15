@@ -12,8 +12,14 @@ The tracker is our
 Trello package, the calendar is Team 5's Google Calendar package, and the
 storage is Team 3's Dropbox package, each chosen by configuration.
 
+New to Focus Day? Start at the
+[landing page](https://tyler-arciniaga.github.io/OSPSD-Team-4/): a demo,
+install commands for each OS and the first steps. Its source is in
+[site/](../site/README.md).
+
 | Document | What it covers |
 | --- | --- |
+| [Landing page](https://tyler-arciniaga.github.io/OSPSD-Team-4/) ([source](../site/README.md)) | Public page for new users: demo, install per OS, getting started, what's new |
 | [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md) | New users: sign in, connect accounts and run a scenario on the deployed product |
 | [docs/API.md](docs/API.md) | The API contract: request fields, a sample request and its response, the invalid-input error, where to check each provider, every endpoint |
 | [docs/AGENT_LEVEL3.md](docs/AGENT_LEVEL3.md) | Agent workflows, review controls, test evidence and the Gemini evaluation command |
