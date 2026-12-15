@@ -33,7 +33,7 @@ From the [launch-week report](LAUNCH_REPORT.md) and the [retrospective](RETROSPE
 
 ## Opposing view and strongest objection
 
-No disagreement was recorded on [#198](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/198), [#200](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/200) or [#205](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/pull/205), so Tyler asked a teammate, Chan Young Kang, for an opposing view in a conversation (not written down, so there is no link or quote).
+An opposing view point was discussed between Tyler and Chan, two members of the team.
 
 **Strongest objection (summarized):** the newest plan can be in the past. If a card was planned last week and never re-planned, a team lead who asks about it sees that old block. The lead may not realize the block is old and read it as the current plan.
 
