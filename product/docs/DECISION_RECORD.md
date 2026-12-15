@@ -8,10 +8,6 @@ The launch-feedback decision that changed core behavior the most (issue [#213](h
 | **Decision** | Planned, then shipped ([disposition](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/198#issuecomment-7532697120)). Without a `day`, `GET /v1/issue-status` returns the block from the newest approved plan, whether that day is today, earlier or later, and adds `owner_is_you`. The agent always states the block time and the amount left, or "no progress reported yet". Tracked in [#200](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/200), shipped in [#205](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/pull/205) (merged 2026-12-09). |
 | **Owner** | Tyler Arciniaga |
 
-## Why this decision and not #199
-
-Both fixes came from #198. [#199](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/199) (card titles in the progress preview, [#204](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/pull/204)) is additive: a new `issue_titles` field, and `actions` and the confirm check are unchanged. #200 changes what an existing request returns. The same no-date question gave "today's block" since issue status shipped with a today default ([#87](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/87), [retrospective](RETROSPECTIVE.md#wrong-users-work-on-today-assumption-6)). It now gives the newest planned block. That changes Ask about an issue, one of the three key scenarios, for every client, including the released TUI's Status screen with an empty **Day**.
-
 ## The request against the discovery notes
 
 The [Evidence section of the RFD](RFD.md#evidence) supports the need, but not the old default:
@@ -27,7 +23,6 @@ From the [launch-week report](LAUNCH_REPORT.md) and the [retrospective](RETROSPE
 - Both launch users worked on days other than today. P1 planned Thursday 2026-12-10 on Tuesday 2026-12-08 and asked about a card in that plan the same day. P2 reported progress "On 2026-12-09" for a card booked on another day ([#207](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/207)).
 - Ask about an issue was the scenario both users used most: 2 of 2 people, 4 of 4 questions answered from an approved plan ([report](LAUNCH_REPORT.md#ask-about-an-issue)). The brief's metric counted all 4 as successes, but "one answer left out the block time and the amount left".
 - 4 of 4 questions were about the asker's own card ([retrospective, section 2](RETROSPECTIVE.md#2-what-users-did-that-we-did-not-expect)). Users treated status as a personal schedule lookup, so "when is my block?" is the question the default has to answer.
-- P1 praised the Status screen for showing "owner, block time and \"25% left\" at a glance" ([#198](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/198)). The agent's answer should give the same three facts.
 
 ## The trade-off
 
