@@ -17,6 +17,8 @@ from fastapi.responses import HTMLResponse
 REPO_URL = "https://github.com/Tyler-Arciniaga/OSPSD-Team-4"
 GETTING_STARTED_URL = f"{REPO_URL}/blob/main/product/README.md"
 ISSUES_URL = f"{REPO_URL}/issues"
+# The landing page with the demo and install steps (site/, GitHub Pages).
+LANDING_URL = "https://tyler-arciniaga.github.io/OSPSD-Team-4/"
 GOOGLE_POLICY_URL = "https://developers.google.com/terms/api-services-user-data-policy"
 GOOGLE_PERMISSIONS_URL = "https://myaccount.google.com/permissions"
 
@@ -66,6 +68,8 @@ def home_page(verification: str | None = None) -> str:
         "Open Source Production Software Development (OSPSD). It is not a "
         "commercial product.</p>"
         "<ul>"
+        f'<li><a href="{LANDING_URL}">Install Focus Day and watch the '
+        "demo</a></li>"
         '<li><a href="/privacy">Privacy policy</a></li>'
         f'<li><a href="{GETTING_STARTED_URL}">Getting started and '
         "documentation (GitHub)</a></li>"

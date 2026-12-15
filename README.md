@@ -2,6 +2,10 @@
 
 This is Team 4's repository for CS 3943 OSPSD.
 
+**Focus Day**, our product: see the [landing page](https://tyler-arciniaga.github.io/OSPSD-Team-4/)
+for a demo and install commands for macOS, Windows and Linux, or
+[product/README.md](product/README.md) for the service.
+
 We are building a FastAPI backend service for the Issue Tracker vertical, using Trello or Linear as the provider selected at startup.
 
 ## Team Members

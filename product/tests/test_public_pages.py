@@ -60,6 +60,13 @@ def test_home_page_links_to_the_policy_and_the_docs() -> None:
     assert "CS-3943" in text
 
 
+def test_home_page_links_to_the_landing_page() -> None:
+    with TestClient(app) as client:
+        text = client.get("/").text
+
+    assert 'href="https://tyler-arciniaga.github.io/OSPSD-Team-4/"' in text
+
+
 def test_site_verification_meta_tag_only_when_configured(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
