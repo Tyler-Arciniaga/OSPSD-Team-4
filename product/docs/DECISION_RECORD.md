@@ -33,19 +33,15 @@ From the [launch-week report](LAUNCH_REPORT.md) and the [retrospective](RETROSPE
 
 ## Opposing view and strongest objection
 
-No disagreement with this decision is recorded on [#198](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/198), [#200](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/200) or [#205](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/pull/205). The only review on #205 is an approval with "lgtm". The opposing view below has to come from a teammate, the reporter or another user, and be linked.
+No disagreement was recorded on [#198](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/198), [#200](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/200) or [#205](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/pull/205), so Tyler asked a teammate, Chan Young Kang, for an opposing view in a conversation (not written down, so there is no link or quote).
 
-> TODO (Tyler): opposing view sought from <teammate / reporter (Team 7, @-mention the #198 author) / another user>, on <date>, at <link to the chat message, comment or note>.
+**Strongest objection (summarized):** the newest plan can be in the past. If a card was planned last week and never re-planned, a team lead who asks about it sees that old block. The lead may not realize the block is old and read it as the current plan.
 
-> TODO (Tyler): strongest objection, quoted or summarized with the link: <...>.
-
-> TODO (Tyler): why the decision stands despite that objection: <...>. (If the objection is the trade-off above, the answer can point to the evidence: both users worked on days other than today, the interviews describe weekly or twice-weekly standups, and asking about today still works by naming the day.)
+**Response:** `passed_without_report` already covers this case. It flags a block that passed with no report, and the Status screen shows it as "⚠ Block passed, no report" with a warning under the card ([TUI README](../tui/README.md)). The answer stays honest about an old block, and the lead can see the current status of that task.
 
 ## Why the decision stands
 
-> TODO (Tyler): complete once the objection above is recorded. Keep or change the decision based on it.
-
-Evidence so far: the old default answered a question neither launch user asked (today) and failed the one they did ask (when is my block). The fix was verified live against the deployed service on 2026-12-09 ([#209](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/pull/209)). The TUI side ("You" on the Status screen) reaches users with focus-day 1.0.1.
+The objection is the third trade-off above, and that trade-off was accepted for a reason. An old block is flagged as passed, so the lead is not misled. The old today default could not give a block for work planned on another day. That is the question both launch users asked, and the interviews describe weekly or twice-weekly standups. A lead who does want today can still name the day. The fix was verified live against the deployed service on 2026-12-09 ([#209](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/pull/209)). The TUI side ("You" on the Status screen) reaches users with focus-day 1.0.1.
 
 ## Priority of the shipped fixes
 
