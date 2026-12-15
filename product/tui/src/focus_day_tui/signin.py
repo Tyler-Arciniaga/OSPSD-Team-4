@@ -7,7 +7,7 @@
    back to the listener with a one-time `code` and our `state`.
 4. Check `state` (a mismatch gets an error page and the listener keeps
    waiting), exchange `code` plus the verifier at `POST /auth/token`, answer
-   the browser with a short page, and close the listener.
+   the browser with a redirect to the hosted result page, and close the listener.
 
 The TUI holds no client secret and never talks to Clerk: it only knows the
 API's base URL. Nothing here logs.
@@ -22,7 +22,11 @@ import html
 import secrets
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from http import HTTPStatus
+from typing import Literal
 from urllib.parse import parse_qs, urlencode, urlsplit
+
+import httpx
 
 from focus_day_tui.client import ApiClient, RequestFailure
 from focus_day_tui.credentials import Credential
@@ -39,8 +43,6 @@ TIMED_OUT = (
     "Sign-in timed out: nothing came back from the browser. Sign in again to retry."
 )
 REJECTED = "Sign-in failed: the service did not accept it. Sign in again to retry."
-SIGNED_IN_PAGE = "Signed in, you can close this tab and go back to focus-day."
-CANCELLED_PAGE = "Sign-in cancelled. You can close this tab."
 FAILED_PAGE = "Sign-in failed. Go back to focus-day and try again."
 WRONG_STATE_PAGE = (
     "This sign-in response does not match the sign-in focus-day started. "
@@ -95,8 +97,7 @@ class LoopbackListener:
 
     Requests with the wrong `state`, another path or another method get an
     error page and the listener keeps waiting. The first one with the right
-    `state` is handed to `callback()`; its browser gets the page passed to
-    `answer()`.
+    `state` is handed to `callback()`; its browser is redirected to the hosted result page.
     """
 
     def __init__(self, state: str) -> None:
@@ -127,14 +128,19 @@ class LoopbackListener:
     async def callback(self) -> Callback:
         return await asyncio.shield(self._callback)
 
-    def answer(self, page: str, status: int = 200) -> None:
+    def redirect(
+        self, api_url: str, result: Literal["signed_in", "cancelled", "failed"]
+    ) -> None:
         if not self._page.done():
-            self._page.set_result((status, page))
+            location = httpx.URL(
+                f"{api_url.rstrip('/')}/auth/done", params={"result": result}
+            )
+            self._page.set_result((302, str(location)))
 
     async def close(self) -> None:
         """Stop listening; the browser waiting for its page gets it first."""
         if self._callback.done() and not self._page.done():
-            self.answer(FAILED_PAGE, 400)
+            self._page.set_result((400, FAILED_PAGE))
         if self._callback.done():
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(self._answered.wait(), REQUEST_TIMEOUT)
@@ -149,10 +155,12 @@ class LoopbackListener:
     ) -> None:
         try:
             status, page = await self._route(reader)
-            body = _html(page).encode("utf-8")
+            body = b"" if status == 302 else _html(page).encode("utf-8")
+            location = f"Location: {page}\r\n" if status == 302 else ""
             writer.write(
                 (
-                    f"HTTP/1.1 {status} {'OK' if status == 200 else 'Error'}\r\n"
+                    f"HTTP/1.1 {status} {HTTPStatus(status).phrase}\r\n"
+                    f"{location}"
                     "Content-Type: text/html; charset=utf-8\r\n"
                     f"Content-Length: {len(body)}\r\n"
                     "Cache-Control: no-store\r\n"
@@ -238,22 +246,22 @@ async def sign_in(
             raise SignInFailed(TIMED_OUT) from None
         if callback.error is not None or callback.code is None:
             if callback.error == "access_denied":
-                listener.answer(CANCELLED_PAGE)
+                listener.redirect(client.base_url, "cancelled")
                 raise SignInFailed(CANCELLED)
-            listener.answer(FAILED_PAGE, 400)
+            listener.redirect(client.base_url, "failed")
             raise SignInFailed(REJECTED)
         outcome = await client.exchange_code(
             callback.code, pkce.verifier, listener.redirect_uri
         )
         if isinstance(outcome, RequestFailure):
-            listener.answer(FAILED_PAGE, 400)
+            listener.redirect(client.base_url, "failed")
             if outcome.kind in ("unreachable", "timeout"):
                 raise SignInFailed(
                     f"Sign-in failed: cannot reach the service at {client.base_url}. "
                     "Check that it is running, then sign in again."
                 )
             raise SignInFailed(REJECTED)
-        listener.answer(SIGNED_IN_PAGE)
+        listener.redirect(client.base_url, "signed_in")
         return outcome
     finally:
         await listener.close()

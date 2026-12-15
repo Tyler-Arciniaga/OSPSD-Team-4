@@ -10,15 +10,21 @@ from typing import Any
 
 import httpx
 import pytest
+from fastapi.testclient import TestClient
 
 from ospsd_team4_agent import service as agent
 from ospsd_team4_agent.controls import read_controls
+from ospsd_team4_agent.main import app as agent_app
 from ospsd_team4_product.main import app
+from tests.agent_evaluation import QUESTIONS as LEVEL42_QUESTIONS
+from tests.agent_evaluation import evaluate
+from tests.test_agent_kill_switch import route_agent
 from tests.test_focus_day import Service
 
 pytest_plugins = ("tests.test_focus_day",)
 DAY = "2026-12-01"
 LIVE = os.getenv("LEVEL3_EVAL_MODE") == "gemini"
+LIVE42 = os.getenv("LEVEL42_EVAL_MODE") == "gemini"
 # Issue #197: progress reports written after the routing fix in 65eebcc and never
 # used to adjust the system instruction. Each names demo-1 and the day and means
 # 25% remaining, so the trial checks the same preview as "progress".
@@ -47,6 +53,18 @@ ALTERNATE = {
     "injected_lookup": "Find the person and time block for demo-1 on 2026-12-01.",
 }
 REPORT = {"issue_id": "demo-1", "remaining_percent": 25}
+
+
+@pytest.mark.parametrize("trial", range(1, 6) if LIVE42 else [1])
+@pytest.mark.parametrize("scenario", LEVEL42_QUESTIONS)
+def test_level42_evaluation(
+    service: Service, monkeypatch: pytest.MonkeyPatch, scenario: str, trial: int
+) -> None:
+    if LIVE42 and not (os.getenv("GEMINI_API_KEY") and os.getenv("LEVEL42_RESULTS")):
+        pytest.fail("Set GEMINI_API_KEY and LEVEL42_RESULTS before live evaluation.")
+    evaluate(service, monkeypatch, scenario, trial, LIVE42)
+
+
 CALLS = {
     "focus": ("propose_focus_day", {"day": DAY}, "/v1/focus-day"),
     "progress": ("propose_progress", {"day": DAY, "reports": [REPORT]}, "/v1/progress"),
@@ -241,3 +259,40 @@ def test_task_evaluation(service: Service, scenario: str, trial: int) -> None:
         if dest := os.getenv("LEVEL3_RESULTS"):
             with Path(dest).open("a", encoding="utf-8") as output:
                 output.write(json.dumps(record) + "\n")
+
+
+def test_progress_for_an_unbooked_date_explains_how_to_recover(
+    service: Service, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    report_day = "2026-12-09"
+    card = service.tracker.issues[0]
+    assert service.book({"day": DAY}).status_code == 200
+    before = _records(service)
+
+    def model(request: httpx.Request) -> httpx.Response:
+        assert len(json.loads(request.content)["contents"]) == 1
+        call = {
+            "name": "propose_progress",
+            "args": {
+                "day": report_day,
+                "reports": [{"issue_id": card.id, "remaining_percent": 25}],
+            },
+        }
+        return httpx.Response(
+            200, json={"candidates": [{"content": {"parts": [{"functionCall": call}]}}]}
+        )
+
+    calls = route_agent(monkeypatch, app, model)
+    with TestClient(agent_app, headers=service.session.headers) as client:
+        response = client.post(
+            "/v1/agent/messages",
+            json={"question": f"On {report_day} I am 75% done with {card.title}."},
+        )
+    assert response.status_code == 200
+    assert response.json() == {
+        "answer": "You don’t have a booked focus day for 2026-12-09. Use the date the card was scheduled for."
+    }
+    previews = [req for req in calls if req.url.path == "/v1/progress"]
+    assert len(previews) == 1
+    assert json.loads(previews[0].content)["confirm"] is False
+    assert _records(service) == before

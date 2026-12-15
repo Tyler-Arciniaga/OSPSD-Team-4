@@ -165,8 +165,12 @@ def _timeline(title: str, block: Scheduled, zone: ZoneInfo) -> str:
 
 
 def answered_card(status: StatusAnswered, today: date, zone: ZoneInfo) -> IssueCard:
-    rows = [Row("Owner", escape(status.owner))]
-    summary = [f"Owned by {status.owner}."]
+    if status.owner_is_you:
+        rows = [Row("Owner", "You")]
+        summary = ["Owned by you."]
+    else:
+        rows = [Row("Owner", escape(status.owner))]
+        summary = [f"Owned by {status.owner}."]
     if status.scheduled is not None:
         start, end = _local(status.scheduled, zone)
         day = relative_day(start.date(), today)

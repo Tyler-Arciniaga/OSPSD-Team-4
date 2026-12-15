@@ -141,8 +141,9 @@ async def test_signing_in_stores_the_credential_and_shows_the_name(
         "user_id",
         "display_name",
     }
-    assert auth.pages[-1].status == 200
-    assert signin.SIGNED_IN_PAGE in auth.pages[-1].text
+    assert auth.pages[-1].status == 302
+    assert auth.pages[-1].location == f"{API_URL}/auth/done?result=signed_in"
+    assert auth.pages[-1].referrer_policy == "no-referrer"
 
 
 async def test_the_start_url_carries_the_listeners_port_and_the_s256_challenge(
@@ -200,7 +201,8 @@ async def test_a_callback_with_the_wrong_state_is_refused_and_the_listener_waits
 
     right = await auth.get(redirect_uri, code=code, state=state)
     credential = await flow
-    assert right.status == 200
+    assert right.status == 302
+    assert not port_accepts(listeners[0].port)
     assert credential.display_name == DISPLAY_NAME
     assert len(auth.token_requests) == 1
 
@@ -214,7 +216,7 @@ async def test_the_app_finishes_signing_in_after_a_wrong_state(
         await settle(pilot)
         await press_sign_in(pilot)
         assert isinstance(app.screen, FocusDayScreen)
-    assert [page.status for page in auth.pages] == [400, 200]
+    assert [page.status for page in auth.pages] == [400, 302]
     assert len(auth.token_requests) == 1
 
 
@@ -231,7 +233,8 @@ async def test_access_denied_shows_sign_in_cancelled_and_stores_nothing(
         assert app.client.credential is None
     assert memory_keyring.entries == {}
     assert auth.token_requests == []
-    assert signin.CANCELLED_PAGE in auth.pages[0].text
+    assert auth.pages[0].status == 302
+    assert auth.pages[0].location == f"{API_URL}/auth/done?result=cancelled"
 
 
 async def test_no_callback_in_time_shows_a_timeout_and_closes_the_listener(
@@ -283,6 +286,29 @@ async def settle_until_listening(
         await pilot.pause()
 
 
+async def test_only_the_first_valid_callback_gets_the_redirect() -> None:
+    listener = await LoopbackListener.start("expected")
+    browser = FakeAuth()
+    try:
+        wrong_path = await browser.get(
+            listener.redirect_uri + "/other", state="expected"
+        )
+        assert wrong_path.status == 404
+        first = asyncio.create_task(
+            browser.get(listener.redirect_uri, state="expected", code="first")
+        )
+        assert (await listener.callback()).code == "first"
+        repeated = await browser.get(
+            listener.redirect_uri, state="expected", code="second"
+        )
+        assert repeated.status == 409
+        assert repeated.location is None
+        listener.redirect(API_URL, "signed_in")
+        assert (await first).location == f"{API_URL}/auth/done?result=signed_in"
+    finally:
+        await listener.close()
+
+
 async def test_the_listener_binds_only_to_127_0_0_1() -> None:
     listener = await LoopbackListener.start("s" * 32)
     try:
@@ -307,7 +333,8 @@ async def test_a_refused_login_code_fails_the_sign_in(api: FakeApi) -> None:
     page = await auth.get(query["redirect_uri"], code="unknown", state=query["state"])
     with pytest.raises(SignInFailed, match="did not accept"):
         await flow
-    assert page.status == 400
+    assert page.status == 302
+    assert page.location == f"{API_URL}/auth/done?result=failed"
 
 
 # Storage

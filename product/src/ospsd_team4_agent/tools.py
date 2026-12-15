@@ -4,17 +4,27 @@ from datetime import date, datetime, time
 from zoneinfo import ZoneInfo
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from ospsd_team4_product.config import MAX_MINUTES
-from ospsd_team4_product.models import ClockTime, FocusDayRequest, IssueStatusQuery
+from ospsd_team4_product.models import (
+    ClockTime,
+    FocusDayRequest,
+    IssueStatusQuery,
+    ProgressErrorResponse,
+)
 
 
 async def get_issue_status(
     client: httpx.AsyncClient,
     query: IssueStatusQuery,
+    timezone: str | None = None,
 ) -> dict[str, object]:
-    """Look up an issue by ID or title, optionally for a specific day."""
+    """Look up an issue by ID or title, optionally for a specific day.
+
+    For an answered status with a block, `scheduled_local` gives the block's
+    day and start and end as HH:MM in `timezone`, so the model reads them
+    instead of converting the UTC offsets."""
     if (query.issue_id is None) == (query.title is None):
         raise ValueError("Provide exactly one of issue_id or title.")
 
@@ -28,7 +38,25 @@ async def get_issue_status(
     result = response.json()
     if not isinstance(result, dict):
         raise TypeError("Expected an issue-status object from the product API.")
+    scheduled = result.get("scheduled")
+    if (
+        timezone is not None
+        and result.get("status") == "answered"
+        and isinstance(scheduled, dict)
+    ):
+        result["scheduled_local"] = _local_block(scheduled, ZoneInfo(timezone))
     return result
+
+
+def _local_block(scheduled: dict[str, object], zone: ZoneInfo) -> dict[str, str]:
+    start = datetime.fromisoformat(str(scheduled["start"])).astimezone(zone)
+    end = datetime.fromisoformat(str(scheduled["end"])).astimezone(zone)
+    return {
+        "day": start.date().isoformat(),
+        "start": f"{start:%H:%M}",
+        "end": f"{end:%H:%M}",
+        "timezone": zone.key,
+    }
 
 
 class ProgressReportInput(BaseModel):
@@ -150,11 +178,30 @@ async def propose_progress(
     if not reports:
         raise ValueError("Provide at least one progress report.")
 
-    return await _post_preview(
-        client,
-        "/v1/progress",
-        {
-            "day": day.isoformat(),
-            "reports": [report.model_dump() for report in reports],
-        },
-    )
+    try:
+        return await _post_preview(
+            client,
+            "/v1/progress",
+            {
+                "day": day.isoformat(),
+                "reports": [report.model_dump() for report in reports],
+            },
+        )
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code != 404:
+            raise
+        try:
+            failure = ProgressErrorResponse.model_validate_json(exc.response.content)
+        except ValidationError:
+            raise exc from None
+        if (
+            failure.failed_step != "validate"
+            or failure.error.code != "not_found"
+            or failure.error.message != "No approved plan for this day"
+        ):
+            raise
+        return {
+            "code": "no_approved_plan",
+            "error": f"You don’t have a booked focus day for {day.isoformat()}. "
+            "Use the date the card was scheduled for.",
+        }

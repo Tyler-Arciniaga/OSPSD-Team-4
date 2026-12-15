@@ -274,6 +274,7 @@ class IssueStatusAnswered(BaseModel):
     status: Literal["answered"]
     issue: IssueModel
     owner: str
+    owner_is_you: bool
     day: date
     scheduled: ScheduledModel | None
     remaining_percent: int | None
@@ -342,6 +343,9 @@ class ProgressProposal(BaseModel):
     status: Literal["proposed"]
     steps: list[StepModel]
     actions: list[ProgressAction]
+    # Display only: issue_id -> card title for every issue in `actions`.
+    # Never sent back on confirm.
+    issue_titles: dict[str, str]
     approval_id: str
 
 

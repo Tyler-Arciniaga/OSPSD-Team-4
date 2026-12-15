@@ -59,6 +59,18 @@ Each target is a number, a window and a method. Status comes from the 10.3 run.
 | Task correctness | 100 % of the 20 live agent evaluation cases pass on a run with no Gemini 429s (20 of 20), and 4 of 4 scripted scenarios pass. | Measured: all 4 scripted scenarios passed, and every one of the 20 live trial IDs has a passing run, with two separate 11 of 11 runs after the routing fix ([AGENT_LEVEL3.md](AGENT_LEVEL3.md#results)). Of the 32 tasks in which Gemini answered every call, 31 passed. The target is not lower than this. | `scripts/evaluate_agent.py` (`--live` for Gemini), as in [AGENT_LEVEL3.md](AGENT_LEVEL3.md#running-the-evaluation). | Met at Level 3. Re-run on the release candidate. |
 | Isolation and approval | 0 cross-user reads and 0 confirms without a valid approval, during and after the load. | The rubric's section 9 checks must hold under load, not only in a quiet test. | Locust assertions, plus `tests/security/` re-run against the same stack. | **Met**: 0 breaches in 497 checks, and the security suite passed during and after the burst. |
 
+### Launch-week outcomes
+
+These are the three outcomes of the product brief ([RFD](RFD.md#success-metrics-and-guardrails), [#189](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/189)). The product API counts them, so the TUI and the agent are both covered. A target is judged only once the sample is at least 10. Read them in the Grafana row "Launch-week outcomes" ([observability](../observability/README.md)).
+
+What users did in launch week (2026-12-03 to 2026-12-09) is in the [launch-week report](LAUNCH_REPORT.md). Production did not export these metrics that week, so the report rebuilds them from the database.
+
+| Metric | Target | Justification | How measured | Status |
+| --- | --- | --- | --- | --- |
+| Plan the day: proposals confirmed | At least 60 % of proposals are confirmed | RFD assumption 1: if title-only estimates are good enough, users approve plans without heavy edits and without asking again. The brief is a first launch with no baseline, so most proposals should be approved, but the bar leaves room for people who only look. | `focus_day_confirms` over `focus_day_proposals`, on the dashboard row. | Not yet measured |
+| Report progress: confirmed unchanged | At least 70 % of progress proposals are confirmed with the actions unchanged | The parsed actions come from a short, structured report, so they should be right more often than a whole day's plan. A confirm with edited actions is `changed` and does not count. | `progress_confirms` over `progress_proposals`, on the dashboard row. | Not yet measured |
+| Ask about an issue: answered from a plan | At least 70 % of questions are answered from an approved plan | Users mostly ask about issues they have already planned for the day, so most questions should find an approved plan. A question about an unplanned issue gets "no approved plan", and an unclear title is ambiguous. Both are correct answers, which is why the bar is not higher. | `issue_status_answers{status="answered"}` over all `issue_status_answers`, on the dashboard row. | Not yet measured |
+
 Failed live tasks, checked against the data with the command in [section 2](#2-measured-model-usage-per-task): 13 of the 44 logged tasks failed. 12 of them contain a Gemini 429 and no passing task does, so those failures were the free-tier quota. The 13th is trial `progress-4`, where Gemini looked up the issue before proposing progress. It got all four answers (HTTP 200) and failed on the unneeded lookup. The routing instruction was changed, and the trial passed afterward.
 
 ## 10.2 Capacity across the request path
@@ -192,7 +204,7 @@ Code that enforces limits today:
 - **Per Gemini call:** a [30 s timeout](../src/ospsd_team4_agent/gemini.py#L148) and [`maxOutputTokens` of 1,024](../src/ospsd_team4_agent/gemini.py#L137).
 - **Postgres:** [`POOL_MAX_SIZE = 5`](../src/ospsd_team4_product/store.py#L50) per instance.
 
-Before 10.3 nothing limited how many agent runs happen at once (the cap is below). When Gemini answers 429, `ask_gemini` raises an HTTP error and the agent's [`upstream_failure` handler](../src/ospsd_team4_agent/main.py#L64-L74) passes any 4xx status through. The user gets HTTP 429 with the text "The upstream request did not complete successfully." and no `Retry-After`. That does not meet the 10.1 target for a clear 429, and it is a known gap. A Gemini 5xx becomes 502 and a timeout becomes 504.
+Before 10.3 nothing limited how many agent runs happen at once (the cap is below). When Gemini answers 429 or 5xx, the run ends at once without a retry (`run_agent` in [`service.py`](../src/ospsd_team4_agent/service.py), since commit `38a3d18`). The user gets the answer "The model is busy. Nothing was changed; try again in a minute.", and any preview from that run is dropped (`test_gemini_busy_ends_run_even_after_preview`). The answer has no `Retry-After`. A Gemini timeout still becomes 504. (Before `38a3d18`, a Gemini 429 was passed through as HTTP 429 "The upstream request did not complete successfully.")
 
 **The agent concurrency cap** is `AGENT_MAX_CONCURRENT_RUNS` ([`run_slot`](../src/ospsd_team4_agent/main.py)), added in 10.3, default **3**. The reasoning:
 
@@ -381,6 +393,7 @@ The shell value of `GEMINI_BASE_URL` overrides the fake endpoint in `loadtest.en
 
 | Dependency failure | What the user sees | How to detect it | How to recover |
 | --- | --- | --- | --- |
+| Gemini rate-limits (429) or fails (5xx) | The agent answers "The model is busy. Nothing was changed; try again in a minute." No preview is shown. | The agent's model-call metric counts `http_429` and other `http_<status>` outcomes (Grafana, "Gemini calls by outcome"). | Wait and ask again. If 429s persist, reduce traffic or move to a paid tier ([10.7](#remaining-risks)). Covered by `test_gemini_busy_ends_run_even_after_preview`, not by the controlled tests below. |
 | Gemini stalls before returning a tool call | The agent answers “Time limit reached. No changes were submitted.” Resuming the conversation shows the same answer. | The agent records a time-limit stop. In the controlled test, the product received zero workflow requests. | Retry the question once Gemini responds. If Gemini is rate-limiting requests, reduce traffic before retrying. |
 | Google Calendar fails while confirming a Focus Day | The booking reports partial completion and lists the events already created. | Check `failed_step`, `created`, `retryable`, and `may_have_applied` in the response. | When Calendar recovers, replay the returned plan with its created-event IDs and connection IDs so the product can finish the missing blocks. |
 | Postgres becomes unavailable | Operations that need a session or stored state can fail. The outcome of an interrupted confirmation may be uncertain. | Check product logs for database connection errors. Authentication store failures are recorded as `store_unavailable`. | Restore database connectivity and verify a signed-in read. For an interrupted write, inspect the plan and provider records before retrying. |
@@ -424,6 +437,7 @@ All of these must hold for the current cohort before Tyler advances.
 - No correctness regression. Tyler spot-checks at least 5 completed agent tasks from the cohort (the proposal matches the request and nothing is written without approval). Tyler also re-runs `scripts/evaluate_agent.py` on the release candidate as in 10.1.
 - No sustained Gemini 429s in the agent logs over the last day of the cohort. The Gemini free tier is the tightest constraint (see [section 5](#5-the-tightest-constraint-and-the-code-that-enforces-it)).
 - No open support thread reports lost or wrong calendar or plan data.
+- Each [launch-week outcome](#launch-week-outcomes) ratio with at least 10 samples is at or above its target on the dashboard row. A ratio with fewer than 10 samples is reported but does not block.
 
 ### Stop action
 
@@ -578,6 +592,16 @@ Record only elapsed times, counts, and errors with sensitive details removed.
 
 ### Rehearsal evidence
 
+**Alert delivery, recorded 2026-12-02** ([screenshots](evidence/alert-google-chat.md)). The Grafana alert rule "Focus Day production session working" fired at 22:51 UTC with state reason `NoData`. It reached the owner in the team's Google Chat space, carrying its summary ("users likely are not able to sign in and/or authenticate"), its first action ("open the runbook, then check the service in Render") and a `runbook_url` to [Runbook: service down](#runbook-service-down). It resolved at 22:56 UTC, 5 minutes later.
+
+Not yet recorded:
+
+- what was done to trigger it, and the recovery action;
+- that it ran against a disposable environment, as the runbook's drill asks (the rule is named for production);
+- that the runbook matches the rule. The runbook describes a synthetic `/readyz` check, but this rule is a Postgres session query.
+
+The alert's `runbook_url` also points at the branch `feat/163-detection-recovery`, not `main`. The rows below stay pending until the drill is run as written.
+
 | Observation | Result |
 | --- | --- |
 | Disposable service, release commit, probe settings | Pending |
@@ -608,7 +632,7 @@ The release candidate commit is recorded when Turki tags the review prerelease. 
 
 | Risk | User impact | Mitigation | Owner | Follow-up date |
 | --- | --- | --- | --- | --- |
-| Gemini free-tier quota (15 RPM, 500 RPD) | Agent answers fail with 429 under bursts or heavy days; no clear message or `Retry-After` yet (10.2 section 5 gap) | Concurrency cap `AGENT_MAX_CONCURRENT_RUNS` (10.3); gate on Gemini 429s; paid Tier 1 as fallback | Chan | 2026-12-09 |
+| Gemini free-tier quota (15 RPM, 500 RPD) | Under bursts or on heavy days the agent answers "The model is busy. Nothing was changed; try again in a minute." instead of a result, with no `Retry-After` ([10.2 section 5](#5-the-tightest-constraint-and-the-code-that-enforces-it)) | Concurrency cap `AGENT_MAX_CONCURRENT_RUNS` (10.3); gate on Gemini 429s; paid Tier 1 as fallback | Chan | 2026-12-09 |
 | Render free-plan cold starts (#162) | First request after idle is slow or times out | Wake both services first (#162); retry once `/readyz` is ready | Tyler | 2026-12-09 |
 | Free Postgres expires 30 days after creation and has no backups | All plans, sessions and connections lost at expiry or on failure | Check creation date; `pg_dump` backup runbook (10.6); upgrade or recreate before expiry, per the renewal note in [DEPLOYMENT.md](DEPLOYMENT.md) | Tyler | 2026-12-09 |
 | Clerk development instance: 100-user cap and per-IP sign-in limit | Sign-in refused past 100 users, or for many users behind one IP (e.g. a classroom network) | Shared account per sister team; move to a Clerk production instance before the class cohort grows | Tyler | 2026-12-09 |

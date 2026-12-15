@@ -187,6 +187,11 @@ Trello account keeps the list; connecting a different account clears it.
 
 ## Sign-in errors
 
+After the TUI handles the callback, the browser follows a 302 to
+`GET /auth/done?result=signed_in|cancelled|failed`. This public page displays
+a fixed message and can be reloaded after the TUI closes its listener. A missing
+or unknown result displays a generic message. Responses use `Cache-Control: no-store`.
+
 `GET /auth/start` and `GET /auth/callback` are browser pages
 (`src/ospsd_team4_product/auth/`). A problem returns a 400 HTML page and
 never redirects:
@@ -850,7 +855,9 @@ error code and a step-based response containing:
 | `failed_step` | The step that failed, matching `error.step` |
 | `error` | The same error fields used by focus-day |
 
-A proposal that succeeds returns HTTP 200 with `status: proposed`.
+A proposal that succeeds returns HTTP 200 with `status: proposed`, `steps`,
+`actions`, `approval_id` and `issue_titles` (issue ID to card title for every
+issue in `actions`; display only, not sent back on confirm).
 A confirmation that succeeds returns HTTP 200 with `status: ok`.
 
 ### Recovery and logging

@@ -51,8 +51,10 @@ The list is on this board: <https://trello.com/b/IAnpbGRl/my-trello-board>.
 - **Graders** have already been added. Nothing to do.
 - **Sister teams:** email [ta2585@nyu.edu](mailto:ta2585@nyu.edu) to
   request an invite. Include your group name and your group's Trello
-  username or email. Once you accept the invite, OSPSD-class-list appears
-  under **Choose list** in Focus Day.
+  username or email. Accept the invite, then open the board link above and
+  click **Join board**. An invite alone is not enough: Focus Day lists only
+  boards your Trello account has joined, so OSPSD-class-list appears under
+  **Choose list** only after you join.
 
 A free Trello workspace allows at most 10 members, so the class board can
 hold only a limited number of accounts. Use one Trello account per group.
@@ -171,6 +173,10 @@ to see how Focus Day works *between* people:
 
 Switching keeps your saved plans.
 
+If OSPSD-class-list is missing from **Choose list**, join the board on Trello
+first (open <https://trello.com/b/IAnpbGRl/my-trello-board> and click **Join
+board**), then reopen **Choose list**.
+
 ### Rules of the road
 
 1. **Book or discard a proposed plan before you switch lists.** A plan you
@@ -229,6 +235,16 @@ Do these on your group's own list first.
 
 If the agent asks for a date, answer with `YYYY-MM-DD`.
 
+While the agent works, the answer area shows `Asking the agent…`. To stop
+it, press **Clear conversation**. The agent stops before its next step and
+replies `Conversation cleared. Previously completed changes remain.` Until
+you approve, the agent only previews, so nothing was booked or changed. A
+request also stops on its own after 4 model turns, 8 tool requests or 50
+seconds, with a reply saying which limit it reached; as with Clear, nothing
+was changed. Once you press **Approve**, the change is sent and cannot be
+cancelled; if the outcome is unclear, **Resume conversation** says so, and
+you should check your calendar and Trello before trying again.
+
 **With the form (manual fallback):**
 
 1. Press `f` for the **Focus day** screen. It says `Planning as <your name>`.
@@ -263,7 +279,8 @@ Cards that did not fit are listed under `Not scheduled (no free slot)`. Press
 
 **With the agent:** on the Agent tab, type
 `When am I working on <card title>?`. The agent answers with the card's
-block, its owner and how much is left. If several cards match, it lists them
+day and block time, its owner ("you" if it is yours) and how much is left
+(or "no progress reported yet"). If several cards match, it lists them
 so you can pick one.
 
 **With the Status screen (manual fallback):**
@@ -271,7 +288,8 @@ so you can pick one.
 1. Press `Esc` if a text box has focus, then `s`.
 2. In **Ask about an issue**, type part of a card title (any case), or
    `id:<id>` for a card ID. Press `Enter`. **Day** is optional
-   (`YYYY-MM-DD`); empty means today.
+   (`YYYY-MM-DD`); empty means the day the card was last planned,
+   whether that is today, earlier or later.
 3. If several titles match, choose one with the arrow keys and `Enter`.
 
 You get a card showing the title, a badge, who owns it, when its block is,
@@ -281,10 +299,11 @@ and how much is left, plus a timeline.
 | --- | --- |
 | `● Scheduled` | It has a block on the day you asked about |
 | `⚠ Block passed, no report` | Its last planned block has ended and no progress was reported |
-| `○ Not scheduled today` | Its owner's plan has no block for it that day; the card says when it was last planned |
+| `○ Not scheduled <day>` | You set a **Day** its owner's plan has no block for it; the card says when it was last planned |
 | `◌ Not planned` | No approved plan includes it yet |
 
-Set **Day** to the day you planned, or you will see `Not scheduled today`.
+Leave **Day** empty to see the block of the card's newest plan. If you set a
+day the card was not planned for, you will see `Not scheduled` for that day.
 
 **On the class list**, also ask about another group's card. You should see
 that group's plan for it and its owner's name.
@@ -336,9 +355,11 @@ example the day after tomorrow.
 
 | What you see | What to do |
 | --- | --- |
+| “You don’t have a booked focus day for …” | The card can exist in Trello even if you have no booked plan for that date. Submit the progress report with the date the card was scheduled for. If it has never been scheduled, book a focus day containing the card first. |
 | `Agent request failed (HTTP 503).` or `(HTTP 504)` | A service was asleep. Run the two `curl` commands from section 3 until both print `"status":"ready"`, then send your request again. |
-| `Agent request failed (HTTP ...)` with another number | The agent could not finish. Wait a minute and try again. If it keeps failing, use the Focus day and Status screens, which do not use the agent. |
+| `Agent request failed (HTTP ...)` with another number | Check the request details and use the Focus day and Status screens, which do not use the agent. |
 | `<Provider> needs reconnecting` | Press **Reconnect** and approve again. Then press `f` and submit again; your form values are kept. |
+| OSPSD-class-list is not in **Choose list** | Accepting the invite is not enough. Open <https://trello.com/b/IAnpbGRl/my-trello-board>, click **Join board**, then reopen **Choose list**. |
 | `Choose a Trello list, then try again.` | Press `n`, then **Choose list** on the Trello row, and pick a list. |
 | `A standup doc already exists for this day; replay the earlier response instead` | That day is already booked. Pick another day, or delete that day's events and `standup-<day>.md` and try again (rule 2 in section 7). |
 | `The plan changed since you reviewed it: here is the new one. Submit the form again to approve it.` | Cards or the list changed since you proposed. Submit again, review, then press `b`. |

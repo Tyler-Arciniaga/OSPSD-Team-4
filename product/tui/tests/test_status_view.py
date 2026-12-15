@@ -312,8 +312,37 @@ def test_an_unknown_200_is_unexpected(body: object) -> None:
     assert parse_issue_status(200, body) == RequestFailure("unexpected", 200)
 
 
+def test_the_owner_is_you_when_the_caller_owns_it() -> None:
+    view = card(answered(owner_is_you=True))
+    assert view.summary.startswith("Owned by you. Scheduled")
+    assert view.rows[0].markup == "You"
+
+
+def test_a_later_planned_day_is_scheduled_with_the_block_shown() -> None:
+    view = card(
+        answered(
+            day="2026-11-25",
+            last_planned_day="2026-11-25",
+            scheduled={
+                "start": "2026-11-25T09:00:00-05:00",
+                "end": "2026-11-25T10:30:00-05:00",
+            },
+        )
+    )
+    assert view.badge.text == "● Scheduled"
+    assert view.timeline is not None
+    assert "09:00–10:30" in view.summary
+
+
+def test_an_older_server_without_owner_is_you_reads_as_false() -> None:
+    body = answered()
+    del body["owner_is_you"]
+    assert parsed(body).owner_is_you is False
+
+
 def test_answered_parses() -> None:
-    status = parsed(answered())
+    status = parsed(answered(owner_is_you=True))
     assert status.owner == "tyler"
+    assert status.owner_is_you is True
     assert status.scheduled is not None
     assert status.scheduled.start.utcoffset() is not None

@@ -13,12 +13,15 @@ dashboard: import it into the stack. Rubric 10.6, issue #163.
 | Latency, with sample size | API p50/p95/p99 next to API requests; p95 by route | `focus_day_http_request_duration_seconds` |
 | Time to useful feedback vs completion | Time to proposal p95 (`kind="message"`), Time to completion p95 (`kind="confirm"`) | `agent_run_duration_seconds{kind, outcome}` |
 | Active and queued work | Agent runs in progress. Nothing queues: the agent is synchronous | `agent_runs_active{kind}` |
+| Launch-week outcomes (#189): proposals confirmed, progress confirmed unchanged, issues answered from a plan, each with its sample size | Launch-week outcomes row | `focus_day_proposals_total`, `focus_day_confirms_total`, `progress_proposals_total`, `progress_confirms_total` (all by `outcome`), `issue_status_answers_total{status}` |
 | Model and provider usage | Gemini calls by outcome (`http_429` = quota), tokens, tool calls | `agent_model_calls_total`, `agent_model_tokens_total`, `agent_tool_calls_total` |
 
 The summary row computes each value over the dashboard's whole time range, so
 a percentile always sits next to its sample size. Set the range to the load
 test's window to read its results. A p99 from a few dozen requests isn't
 reliable.
+
+The launch-week row counts at the product API, so the TUI and the agent are both included. A ratio shows "No data" until there is a proposal or question, and its sample size sits beside it. Judge it only at 10 or more samples (targets in [the RFD](../docs/RFD.md#success-metrics-and-guardrails)). Outcomes: a proposal is `proposed` or `failed`; a confirm is `ok`, `partial` or `failed` once the approval was accepted, `changed` when the request differs from the proposal (412), or `rejected` for any other refusal. Replays are not counted. Issue status is `answered`, `no_approved_plan`, `ambiguous` or `not_found`.
 
 Every series carries `env` (`production`, `disposable`, `local`, `loadtest`)
 and `job` (`focus-day-api` or `focus-day-agent`). Health checks (`/healthz`,

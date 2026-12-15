@@ -501,3 +501,32 @@ def test_progress_without_a_calendar_connection_needs_a_reconnect(
         "reason": "not_connected",
     }
     assert service.tracker.issues == issues_before
+
+
+def test_progress_proposal_names_every_action_issue(service: Service) -> None:
+    assert service.book(REQUEST).status_code == 200
+
+    body = post_progress(service, PROGRESS_REQUEST).json()
+
+    # A 0% report makes two actions for one issue; 25% makes one.
+    assert [a["issue_id"] for a in body["actions"]] == ["demo-1", "demo-1", "demo-3"]
+    titles = body["issue_titles"]
+    assert set(titles) == {"demo-1", "demo-3"}
+    assert all(isinstance(title, str) and title for title in titles.values())
+    assert not any("issue_titles" in action for action in body["actions"])
+
+
+def test_confirm_succeeds_with_unchanged_actions_and_no_titles(
+    service: Service,
+) -> None:
+    assert service.book(REQUEST).status_code == 200
+    proposal = post_progress(service, PROGRESS_REQUEST)
+    assert "issue_titles" in proposal.json()
+
+    request = confirmation(proposal)
+    assert "issue_titles" not in request
+
+    response = post_progress(service, request)
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "ok"

@@ -19,6 +19,7 @@ import base64
 import hashlib
 import json
 from dataclasses import dataclass, field
+from email.parser import BytesHeaderParser
 from typing import Literal
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -45,6 +46,8 @@ def s256(verifier: str) -> str:
 class Page:
     status: int
     text: str
+    location: str | None
+    referrer_policy: str | None
 
 
 @dataclass
@@ -178,6 +181,13 @@ class FakeAuth:
             answer = await reader.read()
         writer.close()
         head, _, body = answer.partition(b"\r\n\r\n")
-        page = Page(int(head.split(b" ")[1]), body.decode())
+        status_line, _, fields = head.partition(b"\r\n")
+        headers = BytesHeaderParser().parsebytes(fields)
+        page = Page(
+            int(status_line.split()[1]),
+            body.decode(),
+            headers.get("Location"),
+            headers.get("Referrer-Policy"),
+        )
         self.pages.append(page)
         return page

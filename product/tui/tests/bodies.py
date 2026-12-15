@@ -218,6 +218,7 @@ ANSWERED: dict[str, Any] = {
     "status": "answered",
     "issue": LOGIN,
     "owner": "tyler",
+    "owner_is_you": False,
     "day": STATUS_DAY,
     "scheduled": {
         "start": "2026-11-20T09:00:00-05:00",

@@ -27,7 +27,8 @@ def test_ask_gemini_sends_question_and_tool() -> None:
         body = json.loads(request.content)
         instruction = body["systemInstruction"]["parts"][0]["text"]
         assert "Today is 2026-11-30 in America/New_York" in instruction
-        assert "name that person" in instruction
+        assert "address the user as 'you'" in instruction
+        assert "no progress reported yet" in instruction
         assert "titles and IDs" in instruction
         assert body["contents"] == conversation
         assert body["safetySettings"] == [

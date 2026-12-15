@@ -236,6 +236,9 @@ class Progress:
                             StepModel(name=s, status=v) for s, v in statuses.items()
                         ],
                         actions=actions,
+                        issue_titles={
+                            a.issue_id: blocks[a.issue_id].title for a in actions
+                        },
                         approval_id=approval_id,
                     ),
                 )

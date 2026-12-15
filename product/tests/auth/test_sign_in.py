@@ -14,6 +14,28 @@ import pytest
 from tests.auth.conftest import Auth
 from tests.auth.fake_clerk import new_key
 
+
+@pytest.mark.parametrize(
+    ("result", "message"),
+    [
+        ("signed_in", "Signed in, you can close this tab"),
+        ("cancelled", "Sign-in cancelled."),
+        ("failed", "Sign-in failed."),
+        ("unrecognized-input", "Go back to focus-day to check your sign-in."),
+        ("", "Go back to focus-day to check your sign-in."),
+    ],
+)
+def test_done_page_can_be_reloaded(auth: Auth, result: str, message: str) -> None:
+    params = {"result": result} if result else {}
+    for _ in range(2):
+        response = auth.client.get("/auth/done", params=params)
+        assert response.status_code == 200
+        assert message in response.text
+        assert "unrecognized-input" not in response.text
+        assert response.headers["cache-control"] == "no-store"
+        assert response.headers["referrer-policy"] == "no-referrer"
+
+
 # Happy path
 
 

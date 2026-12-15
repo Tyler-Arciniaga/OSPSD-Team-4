@@ -1,8 +1,9 @@
 """The TUI reaches the product only over HTTP (issue #88, Boundary).
 
 No TUI module may import the product service, a database driver, or any
-provider or contract package. Its runtime dependencies are textual, httpx
-and keyring (the OS keychain, #108) only.
+provider or contract package. Its runtime dependencies are textual, httpx, keyring
+(the OS keychain, #108), and tzdata (IANA time zone
+data for cross-platform compatibility).
 
 It holds no secret either (#108): the TUI is a public client that knows only
 the API's base URL, so its source names no Clerk setting, no client secret
@@ -31,7 +32,7 @@ FORBIDDEN = {
     "cloud_storage_api",
     "issue_tracker_contract",
 }
-RUNTIME_DEPENDENCIES = {"textual", "httpx", "keyring"}
+RUNTIME_DEPENDENCIES = {"httpx", "keyring", "textual", "tzdata"}
 SECRET_NAMES = re.compile(r"CLERK_|client_secret|\w*_SECRET\b", re.IGNORECASE)
 
 
@@ -62,7 +63,7 @@ def test_modules_import_only_the_stdlib_and_declared_dependencies(
     assert imported_roots(path) - allowed == set()
 
 
-def test_runtime_dependencies_are_textual_httpx_and_keyring_only() -> None:
+def test_runtime_dependencies_match_allowlist() -> None:
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
     names = {
         requirement.split(">")[0].split("=")[0].split("[")[0].strip()

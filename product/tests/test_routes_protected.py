@@ -34,6 +34,7 @@ PUBLIC_PATHS = frozenset(
         "/readyz",
         "/auth/start",
         "/auth/callback",
+        "/auth/done",
         "/auth/token",
         "/auth/refresh",
         "/v1/connections/{provider}/callback",

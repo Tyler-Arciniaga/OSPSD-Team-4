@@ -12,6 +12,13 @@ the `env` label on every series, so load-test traffic stays apart from real use.
 Labels are low-cardinality on purpose: route templates (never raw paths),
 status codes, outcomes and tool names. No user IDs, questions, issue titles or
 tokens are recorded (product/docs/OBSERVABILITY.md).
+
+Besides the HTTP and agent instruments, five counters measure the launch-week
+outcomes of the product brief (issue #189). They are recorded by the API
+handlers, so the TUI form path and the agent path are both counted:
+`focus_day_proposals`, `focus_day_confirms`, `progress_proposals` and
+`progress_confirms` (label `outcome`), and `issue_status_answers` (label
+`status`).
 """
 
 import logging
@@ -85,6 +92,37 @@ def build_provider(service_name: str) -> MeterProvider:
     return MeterProvider(resource=resource, metric_readers=readers)
 
 
+# Launch-week outcome labels (issue #189). A proposal is `proposed` or `failed`.
+# A confirm is `ok`, `partial` or `failed` once the approval was accepted (the
+# user approved, a provider step may still have failed), `changed` when the
+# approval was refused because the request differs from the proposal (412
+# `approval_request_changed`), or `rejected` for any other refusal before the
+# approval was accepted.
+PROPOSED = "proposed"
+CHANGED = "changed"
+REJECTED = "rejected"
+CHANGED_CAUSE = "approval_request_changed"
+# Issue-status results worth counting. Other failures (403, 422, 5xx) are left
+# out: the HTTP request counter already covers them.
+ISSUE_STATUSES = frozenset({"answered", "no_approved_plan", "ambiguous", "not_found"})
+
+
+def decision_outcome(
+    *, confirm: bool, status: str | None = None, refused_cause: str | None = None
+) -> str:
+    """The outcome label for one proposal or confirm.
+
+    `status` is the response body's status. For a confirm that was refused
+    before the approval was accepted, pass `refused_cause` (the StepError
+    cause) instead.
+    """
+    if not confirm:
+        return PROPOSED if status == PROPOSED else "failed"
+    if status in ("ok", "partial", "failed"):
+        return status
+    return CHANGED if refused_cause == CHANGED_CAUSE else REJECTED
+
+
 @dataclass
 class Run:
     """The outcome of one agent run, set by the caller before it returns."""
@@ -142,6 +180,31 @@ class Metrics:
             unit="1",
             description="Gemini tokens by model and kind (prompt or output)",
         )
+        self.focus_day_proposals = meter.create_counter(
+            "focus_day_proposals",
+            unit="1",
+            description="Focus-day proposal requests by outcome",
+        )
+        self.focus_day_confirms = meter.create_counter(
+            "focus_day_confirms",
+            unit="1",
+            description="Focus-day confirm requests by outcome (replays excluded)",
+        )
+        self.progress_proposals = meter.create_counter(
+            "progress_proposals",
+            unit="1",
+            description="Progress proposal requests by outcome",
+        )
+        self.progress_confirms = meter.create_counter(
+            "progress_confirms",
+            unit="1",
+            description="Progress confirm requests by outcome",
+        )
+        self.issue_status_answers = meter.create_counter(
+            "issue_status_answers",
+            unit="1",
+            description="Issue-status results by status",
+        )
         self.tool_calls = meter.create_counter(
             "agent_tool_calls",
             unit="1",
@@ -191,6 +254,18 @@ class Metrics:
             self.model_tokens.add(prompt_tokens, {**labels, "kind": "prompt"})
         if output_tokens:
             self.model_tokens.add(output_tokens, {**labels, "kind": "output"})
+
+    def focus_day_decision(self, *, confirm: bool, outcome: str) -> None:
+        counter = self.focus_day_confirms if confirm else self.focus_day_proposals
+        counter.add(1, {"env": self.env, "outcome": outcome})
+
+    def progress_decision(self, *, confirm: bool, outcome: str) -> None:
+        counter = self.progress_confirms if confirm else self.progress_proposals
+        counter.add(1, {"env": self.env, "outcome": outcome})
+
+    def issue_status_answer(self, status: str) -> None:
+        if status in ISSUE_STATUSES:
+            self.issue_status_answers.add(1, {"env": self.env, "status": status})
 
     def tool_call(self, tool: str, accepted: bool) -> None:
         self.tool_calls.add(
