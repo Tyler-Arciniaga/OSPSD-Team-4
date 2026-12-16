@@ -653,15 +653,6 @@ The notification times use the minute shown in Grafana's message footers. Exact 
 
 The [December 2 production alert](evidence/alert-google-chat.md) documented an earlier notification. The December 16 drill used a separate disposable service.
 
-#### Independent backup restore
-
-| Observation | Result |
-| --- | --- |
-| Production database creation and expiry dates | Pending |
-| Backup start and finish / restore start and verification (UTC) | Pending |
-| Restored plan read, recovery duration, potential data-loss window | Pending |
-| Independent operator, unclear instructions, fixes and retest | Pending |
-
 ## 10.7 Launch decision
 
 ### Decision
