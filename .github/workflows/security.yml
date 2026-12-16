@@ -1,0 +1,62 @@
+# Static analysis (Semgrep) and secret scanning (Gitleaks) for the repository.
+# Separate from ci-product.yml and ci.yml so both the HW3 product service
+# (product/src) and the HW2 service (app) are scanned on every pull request
+# and push to main.
+
+name: Security
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  # Semgrep OSS CLI with the Python ruleset. Fails on any non-suppressed
+  # finding (--error). Accepted false positives are annotated inline with
+  # `# nosemgrep: <rule-id>`.
+  semgrep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up uv and Python
+        uses: astral-sh/setup-uv@v9.0.0
+        with:
+          version: "0.12.22"
+          python-version: "3.14.8"
+
+      - name: Run Semgrep
+        run: uvx semgrep==1.187.0 --config p/python --error product/src product/tui/src app
+
+  # Gitleaks CLI over the full commit history (fetch-depth: 0). Uses the
+  # open-source CLI binary directly rather than gitleaks-action, which
+  # requires a license for organization repositories. Accepted false
+  # positives are listed in .gitleaksignore.
+  gitleaks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Check out full repository history
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Install Gitleaks
+        env:
+          GITLEAKS_VERSION: "8.30.1"
+        run: |
+          mkdir -p "$RUNNER_TEMP/gitleaks"
+          curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" \
+            | tar -xz -C "$RUNNER_TEMP/gitleaks" gitleaks
+
+      - name: Run Gitleaks
+        run: |
+          "$RUNNER_TEMP/gitleaks/gitleaks" detect --source . --redact --verbose

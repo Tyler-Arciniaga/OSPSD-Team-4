@@ -280,6 +280,7 @@ class RepositoryConnectionService:
             # ProviderTemporarilyUnavailable propagates; nothing was written,
             # so the row is unchanged.
         # Security event: never log tokens, only who and which provider.
+        # nosemgrep: python.lang.security.audit.logging.logger-credential-leak.python-logger-credential-disclosure -- logs only provider name and user_id, never token values
         logger.warning(
             "security event: %s refresh token rejected; user %s must reconnect",
             provider,

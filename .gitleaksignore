@@ -1,0 +1,15 @@
+# Accepted false positives from full-history gitleaks scans.
+
+# Synthetic JWT fixture (sub=1234567890, signature="signature") for redact() unit tests.
+6ab386f4062aa3ac3b00e50f77549127621b3803:product/tests/test_agent_checks.py:jwt:5
+
+# Python issubclass() check output in partner-installs.md, not a Dropbox token.
+ae94c6af4abfe3eb1e7a3ba7153d2fb2852b1cc2:product/docs/evidence/partner-installs.md:dropbox-api-token:267
+275561f4ad270de4b2101a787fed12816d2396a8:product/docs/evidence/partner-installs.md:dropbox-api-token:139
+
+# Example/test UUIDs used as HTTP Idempotency-Key values, not API keys.
+0d88e6acb3966335cd1d6bc2c517562a9e28a357:README.md:generic-api-key:540
+f78fccc9b346487f1d88f449b98733c607b289fe:tests/linear/test_create_issue.py:generic-api-key:287
+7a2276f970a8cde8a875d4fe574aadc2f074b7fa:tests/test_linear_endpoints.py:generic-api-key:264
+c93373b85471d3dc5211c91e8da82ffaa9b7ffcb:tests/test_idempotency.py:generic-api-key:45
+c93373b85471d3dc5211c91e8da82ffaa9b7ffcb:tests/test_idempotency.py:generic-api-key:46
