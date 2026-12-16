@@ -1,5 +1,3 @@
-# syntax=docker/dockerfile:1
-#
 # The deployable artifact: the service and its locked dependencies, built
 # from one commit. It contains no credentials or environment-specific
 # settings; those are supplied when the container starts (docs/DEPLOYMENT.md).
@@ -9,7 +7,9 @@
 # Base images are pinned by version (matching CI: Python 3.13.5, uv 0.12.17)
 # and by digest, so a rebuild of the same commit uses the same layers.
 
-ARG PYTHON_IMAGE=python:3.13.5-slim-bookworm@sha256:4c2cf9917bd1cbacc5e9b07320025bdb7cdf2df7b0ceaccb55e9dd7e30987419
+# Pulled from Amazon's public mirror of the Docker official images, so builds do
+# not depend on Docker Hub. The digest is the same on both.
+ARG PYTHON_IMAGE=public.ecr.aws/docker/library/python:3.13.5-slim-bookworm@sha256:4c2cf9917bd1cbacc5e9b07320025bdb7cdf2df7b0ceaccb55e9dd7e30987419
 ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.12.17@sha256:10787c682e4184e4f290de1171fd4703dc63de99221f10fe1c99002ce7fa9acc
 
 FROM ${UV_IMAGE} AS uv

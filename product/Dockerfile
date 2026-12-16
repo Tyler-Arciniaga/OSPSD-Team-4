@@ -1,5 +1,3 @@
-# syntax=docker/dockerfile:1
-#
 # The product service image, built from product/ as the build context:
 #   docker build --build-arg GIT_SHA="$(git rev-parse HEAD)" -t ospsd-team4-product product
 #
@@ -10,7 +8,9 @@
 # Base images are pinned by version and digest. Python 3.14 is required by
 # team5-calendar; uv matches the HW2 image (0.12.17).
 
-ARG PYTHON_IMAGE=python:3.14.8-slim-bookworm@sha256:44e000a07b48bef1517a2b14adc93c17af728ca98858b5e24c6e1b18de1b2ef2
+# Pulled from Amazon's public mirror of the Docker official images, so builds do
+# not depend on Docker Hub. The digest is the same on both.
+ARG PYTHON_IMAGE=public.ecr.aws/docker/library/python:3.14.8-slim-bookworm@sha256:44e000a07b48bef1517a2b14adc93c17af728ca98858b5e24c6e1b18de1b2ef2
 ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.12.17@sha256:10787c682e4184e4f290de1171fd4703dc63de99221f10fe1c99002ce7fa9acc
 
 FROM ${UV_IMAGE} AS uv

@@ -42,7 +42,8 @@ jobs:
     # Same major version as the local docker-compose.yml database.
     services:
       postgres:
-        image: postgres:17-alpine
+        # Amazon's mirror of the official image, so CI does not need Docker Hub.
+        image: public.ecr.aws/docker/library/postgres:17-alpine
         env:
           POSTGRES_USER: focus_day
           POSTGRES_PASSWORD: focus_day
