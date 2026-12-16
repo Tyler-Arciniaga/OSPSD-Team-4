@@ -51,7 +51,8 @@ DB_CONTAINER="ospsd-team4-product-disposable-db-$$"
 NETWORK="ospsd-team4-product-disposable-net-$$"
 PORT="${DISPOSABLE_PORT:-18100}"
 # Same major version as docker-compose.yml and CI.
-POSTGRES_IMAGE="postgres:17-alpine"
+# Amazon's mirror of the official image, so releases do not need Docker Hub.
+POSTGRES_IMAGE="public.ecr.aws/docker/library/postgres:17-alpine"
 
 # Fake values. The checks below prove none of them is ever printed.
 FAKE_TRELLO_KEY="fake-disposable-trello-key-0000"
