@@ -154,7 +154,7 @@ One primary outcome per scenario, measured during launch week. The product API c
 
 Ranked by the damage a wrong assumption would cause.
 
-1. A retry after a calendar timeout does not create duplicate events. The calendar contract's create is not idempotent. If wrong, users see double blocks.  
+1. A retry after a calendar timeout does not create duplicate events. The calendar contract's create is not idempotent. If wrong, users see double blocks. **Disproved by Test B on 2026-12-16.**  
 2. Developers will report progress most days. If wrong, plans drift from reality and the standup doc goes stale.  
 3. Teammates will ask about each other's issues. If wrong, the lead gets no visibility.  
 4. Student teams hold standups often enough that a per-day plan and standup doc are useful. If wrong, the daily horizon is the wrong product.  
@@ -170,12 +170,13 @@ Title-only duration estimates were the riskiest assumption in the first draft. T
 - Observed: standups happen weekly, twice a week or "every other day", rarely daily. Long standups and uneven preparation were the main complaints.  
 - Decision: keep the standup doc, which answers the main complaint. Keep the daily plan horizon for now, although it is more frequent than teams meet, and treat the cadence as a risk. "Plan beyond one day" stays a Won't. The launch metrics show whether daily plans get approved.
 
-**Test B: retry after a timeout (assumption 1). Not run yet.**
+**Test B: retry after a timeout (assumption 1). Done 2026-12-16: disproved.**
 
 - Belief: the workflow can retry safely after the calendar times out.  
 - Test: with the real calendar implementation, let a create succeed, interrupt the response, then retry. Record whether a duplicate event appears and what the implementation reports.  
-- What would disprove it: a duplicate event after the retry, or a response that does not flag the uncertain create.  
-- Status: tracked in [#190](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/190). Related evidence so far: replays against real Google Calendar after a completed response duplicated nothing ([evidence/focus-day-live.md](evidence/focus-day-live.md)). With the fake calendar, an uncertain create is reported with `may_have_applied: true` and is not retried (`test_uncertain_create_is_reported_and_not_retried`).
+- What would have disproved it: a duplicate event after the retry, or a response that does not flag the uncertain create.  
+- Observed: duplicates appeared. We dropped Google's reply to the second of three creates, after Google had accepted it. A replay then left 4 events for 3 blocks, and a new proposal and confirm left 5. The response did flag the uncertain create (`may_have_applied: true`, `retryable: false`, "Check the calendar before retrying"), but the replay itself answered `ok` with no sign of the duplicate ([evidence/calendar-lost-response.md](evidence/calendar-lost-response.md)).  
+- Decision: never retry an uncertain create automatically, and tell the user to delete any event missing from `created` before replaying. Duplicates after an unchecked retry are a known limitation, because a fix needs an idempotency key in the shared calendar contract.
 
 ## Open questions
 

@@ -419,7 +419,9 @@ Rules:
   therefore never books a second set of events.
 - If `error.may_have_applied` is true for `create_events`, an event may exist
   that is not in `created`. A replay cannot know about it, so check the
-  calendar first; replaying anyway can create a duplicate.
+  calendar first and delete any such event, then replay. Replaying without
+  checking books a duplicate if the event exists, and still answers `ok`
+  ([evidence](evidence/calendar-lost-response.md)).
 - Each failure is logged as one JSON line (`event: focus_day_failed`) with
   the step, code, flags, number of created events and `cause`, never the
   message or any provider text.
