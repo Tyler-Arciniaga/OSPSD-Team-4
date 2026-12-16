@@ -20,6 +20,12 @@ def main() -> int:
     parser.add_argument(
         "--output", required=True, type=Path, help="new JSONL evidence file"
     )
+    parser.add_argument(
+        "--scenario",
+        action="append",
+        default=[],
+        help="run only this scenario (repeatable), e.g. progress_untuned",
+    )
     parser.add_argument("--level4", action="store_true", help="run the Level 4.2 suite")
     parser.add_argument(
         "--pace-seconds",
@@ -30,6 +36,8 @@ def main() -> int:
     args = parser.parse_args()
     if args.live and not os.getenv("GEMINI_API_KEY"):
         parser.error("Set GEMINI_API_KEY in the shell that runs this evaluation.")
+    if args.level4 and args.scenario:
+        parser.error("--scenario applies only to the Level 3 scenarios.")
     if not 0 < args.pace_seconds < float("inf"):
         parser.error("--pace-seconds must be finite and positive.")
     dest = args.output.resolve()
@@ -40,6 +48,7 @@ def main() -> int:
     env = dict(os.environ)
     env[f"{level}_EVAL_MODE"] = "gemini" if args.live else "scripted"
     env[f"{level}_RESULTS"] = str(dest)
+    env["LEVEL3_SCENARIOS"] = ",".join(args.scenario)
     env["LEVEL42_PACE_SECONDS"] = str(args.pace_seconds)
     test = "test_level42_evaluation" if args.level4 else "test_task_evaluation"
     completed = subprocess.run(
