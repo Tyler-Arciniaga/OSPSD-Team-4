@@ -20,6 +20,19 @@ published as the GitHub Release notes.
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-16
+
+A fix for Windows. No breaking changes: 1.0.2 works with the deployed service,
+and 1.0.0 and 1.0.1 keep working against it too.
+
+### Fixed
+
+- On Windows, the **Focus day** form rejected valid time zones such as
+  `America/New_York` when the computer had no time zone database, so a focus
+  day could not be planned from the form. focus-day now includes the time zone
+  data (the `tzdata` package) in the standalone binaries and installs it with
+  the PyPI package, so there is nothing to set up (#220).
+
 ## [1.0.1] - 2026-12-09
 
 Fixes from launch-week feedback (#198). No breaking changes: 1.0.1 works with
@@ -83,6 +96,7 @@ First public release.
   `--agent-url`, `FOCUS_DAY_API_URL` or `FOCUS_DAY_AGENT_URL` to point it at a
   local service.
 
-[Unreleased]: https://github.com/Tyler-Arciniaga/OSPSD-Team-4/compare/focus-day-v1.0.1...HEAD
+[Unreleased]: https://github.com/Tyler-Arciniaga/OSPSD-Team-4/compare/focus-day-v1.0.2...HEAD
+[1.0.2]: https://github.com/Tyler-Arciniaga/OSPSD-Team-4/compare/focus-day-v1.0.1...focus-day-v1.0.2
 [1.0.1]: https://github.com/Tyler-Arciniaga/OSPSD-Team-4/compare/focus-day-v1.0.0...focus-day-v1.0.1
 [1.0.0]: https://github.com/Tyler-Arciniaga/OSPSD-Team-4/releases/tag/focus-day-v1.0.0
