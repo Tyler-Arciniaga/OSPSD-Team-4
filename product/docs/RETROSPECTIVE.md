@@ -8,7 +8,7 @@ The five assumptions numbered in the brief ([RFD, Assumptions, risks and tests](
 
 | Assumption | Verdict | Launch-week evidence |
 | --- | --- | --- |
-| 1. A retry after a calendar timeout creates no duplicate events | **Not tested** | Test B was never run ([#190](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/190)). No user saw a duplicate, and P1's events "matched it exactly" (#198). One booking per person cannot test a retry. |
+| 1. A retry after a calendar timeout creates no duplicate events | **Wrong** | Not from launch week: no user saw a duplicate, and one booking per person cannot test a retry. We ran Test B afterwards, on 2026-12-16 ([#190](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/190)). With Google's reply to a create lost, a replay booked that block twice ([evidence](evidence/calendar-lost-response.md)). |
 | 2. Developers report progress most days | **Not shown** | 1 of 2 users applied a progress report. 0 of 2 came back on a later day, so "most days" cannot be judged. |
 | 3. Teammates ask about each other's issues | **Not shown** | 4 of 4 questions were about the asker's **own** card, for example "When am I working on the flaky login test?" (#198). The cross-team case could not be reached: the class board never appeared in the list picker (#198, item 3). |
 | 4. Standups are frequent enough for a daily plan | **Held** | 2 of 2 users planned a single day and approved it, and no request asked for more than one day. See below. |

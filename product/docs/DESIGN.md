@@ -1650,6 +1650,10 @@ is a place where Trello's behaviour is new or undocumented.
   (4.2). Use a provider read if the contract gains one.
 - No delete: the service never removes events, so a plan that changes after
   booking needs manual cleanup. A replay keeps the original plan.
+- A retry after an uncertain `create` books a duplicate if Google had accepted
+  the event and the user did not delete it first
+  ([evidence](evidence/calendar-lost-response.md), #190). Preventing it needs
+  an idempotency key in the shared calendar contract.
 - The tracker contract has no assignee, so an issue's owner is whoever
   planned it most recently; a product-side issue-to-user mapping is future
   work. Until then a plan is a time-limited claim
