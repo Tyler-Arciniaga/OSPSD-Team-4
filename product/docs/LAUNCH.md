@@ -1,6 +1,6 @@
 # Level 5 readiness record
 
-This is the readiness record for HW3 Level 5 (issue #163). It follows one launch target from its declared load to a launch decision. Section 10.6 lists the outstanding recovery drills.
+This is the readiness record for HW3 Level 5 (issue #163). It follows one launch target from its declared load to a launch decision. Section 10.6 records the alert drill and the pending independent backup restore.
 
 ## Launch target
 
@@ -634,21 +634,29 @@ Record only elapsed times, counts, and errors with sensitive details removed.
 
 ### Rehearsal evidence
 
-**Alert delivery, recorded 2026-12-02** ([screenshots](evidence/alert-google-chat.md)). The Grafana alert rule "Focus Day production session working" fired at 22:51 UTC with state reason `NoData`. It reached the owner in the team's Google Chat space, carrying its summary ("users likely are not able to sign in and/or authenticate"), its first action ("open the runbook, then check the service in Render") and a `runbook_url` to [Runbook: service down](#runbook-service-down). It resolved at 22:56 UTC, 5 minutes later.
+#### Disposable Docker alert drill (December 16, 2026)
 
-Not yet recorded:
+Chan Kang stopped only the Focus Day API with `docker compose --env-file /dev/null -p focus-drill stop api-a` from `product/`. The proxy and tunnel stayed up. The public readiness check returned HTTP 503. Chan restarted the API using the [Docker recovery procedure](#runbook-service-down). The drill did not affect production.
 
-- what was done to trigger it, and the recovery action;
-- that it ran against a disposable environment, as the runbook's drill asks (the rule is named for production);
-- that the runbook matches the rule. The runbook describes a synthetic `/readyz` check, but this rule is a Postgres session query.
+The North Virginia probe (`focus-day-disposable-readyz`, 10-second timeout) checked `/readyz` every five minutes. Grafana evaluated the latest result from the previous ten minutes every minute. A value below 0.5 triggered the alert without a pending period. The OSPSD Team 4 Alerts Google Chat space received both messages. The firing message included recovery instructions and linked to the Docker runbook on `chanyoung-kang-patch-1` during review.
 
-The alert's `runbook_url` also points at the branch `feat/163-detection-recovery`, not `main`. The rows below stay pending until the drill is run as written.
+| Observation | Result (UTC) |
+| --- | --- |
+| Service and source revision | `focus-drill-api-a-1` built locally. Git HEAD was `1842139b2853ed437a27b7f78de2c146e917294d`. The API reported `commit: unknown`, so the running image did not independently confirm the revision. |
+| Failure | Stop command bracketed by 05:50:25 and 05:50:35. Public HTTP 503 at 05:50:46. |
+| Detection and delivery | [Grafana firing](evidence/drill-grafana-firing.webp) and [Google Chat firing message](evidence/drill-chat-firing.webp) around 05:55, roughly 4–5 minutes after the stop. |
+| Restart | 06:02:14–06:02:22. The database was healthy and the API started. |
+| Service recovery | Local HTTP 200 at 06:02:26 and public HTTP 200 at 06:02:30, 16 seconds after the pre-restart timestamp. |
+| Alert clearance | [Grafana returned to Normal](evidence/drill-grafana-normal.webp) and [Google Chat received the resolution](evidence/drill-chat-resolved.webp) around 06:05, roughly three minutes after restart. The probe value returned to 1. |
+
+The notification times use the minute shown in Grafana's message footers. Exact rule transition and Chat delivery times were not measured separately.
+
+The [December 2 production alert](evidence/alert-google-chat.md) documented an earlier notification. The December 16 drill used a separate disposable service.
+
+#### Independent backup restore
 
 | Observation | Result |
 | --- | --- |
-| Disposable service, release commit, probe settings | Pending |
-| Service suspended / alert fired / notification received (UTC) | Pending |
-| Service resumed / readiness returned / resolved notification received (UTC) | Pending |
 | Production database creation and expiry dates | Pending |
 | Backup start and finish / restore start and verification (UTC) | Pending |
 | Restored plan read, recovery duration, potential data-loss window | Pending |
