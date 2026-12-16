@@ -475,6 +475,48 @@ in process. Deployment and cohort advancement remain separate decisions.
 
 ### Runbook: service down
 
+#### Disposable environment (local Docker)
+
+The disposable Focus Day API runs locally in Docker and exposes
+its `/readyz` endpoint through a temporary Cloudflare Tunnel.
+Production is unaffected by this drill.
+
+**Detection**
+
+- Grafana Synthetic Monitoring checks `/readyz` every 5 minutes
+  from North Virginia with a 10-second timeout.
+- The check expects HTTP 200.
+- Grafana evaluates the latest probe result every minute and
+  fires when it falls below 0.5, with no pending period.
+- Notifications are sent to the OSPSD Team 4 Alerts Google Chat
+  space, including this runbook link.
+
+**Recovery**
+
+1. Confirm the Cloudflare Tunnel and health check proxy are running.
+2. From the `product/` directory, check the container status:
+
+   ```bash
+   docker compose --env-file /dev/null -p focus-drill ps -a
+   ```
+
+3. Restart the stopped API service:
+
+   ```bash
+   docker compose --env-file /dev/null -p focus-drill start api-a
+   ```
+
+4. Verify readiness:
+
+   ```bash
+   curl -i http://localhost:8001/readyz
+   ```
+
+5. Confirm HTTP 200, verify the Grafana check returns to UP,
+   and confirm the resolved notification arrives in Google Chat.
+
+#### Disposable environment (Render)
+
 **Target:** the disposable product service. Find its `SERVICE_URL` in the
 `product-disposable` GitHub environment. Confirm the service name in Render
 before starting the drill.
