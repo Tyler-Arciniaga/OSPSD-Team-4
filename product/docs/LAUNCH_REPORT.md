@@ -110,7 +110,7 @@ P2's two progress requests are the preview that was never applied and the reques
 | Had a second session | 1 of 2 (P1: 2 sessions, both on 2026-12-08) |
 | Came back on a later day, without being asked | 0 of 2 |
 
-P1's second session was on the same day as the first. It is most likely a second sign-in after the "127.0.0.1 refused" error page in #198, not a return visit. Neither team was asked to come back. Both first sessions fell on the last two days of the window (P2's on the very last), so P1 had one more day to return and P2 had none. **This sample cannot show whether people return.** We will re-run the [query](../scripts/launch_week_report.sql) with a later end date before the final release.
+P1's second session was on the same day as the first. It is most likely a second sign-in after the "127.0.0.1 refused" error page in #198, not a return visit. Neither team was asked to come back. Both first sessions fell on the last two days of the window (P2's on the very last), so P1 had one more day to return and P2 had none. **This sample cannot show whether people return.**
 
 ## Launch week compared with the pre-launch evaluation
 
@@ -143,9 +143,9 @@ Reported apart from what they did. Praise is marked as praise, not as evidence o
 - "I approved without seeing which card." ([#198](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/198), fixed in #199)
 - "\"When am I working on the flaky login test?\" only said I'm scheduled on Thursday, December 10 (in the third person): no block time, no amount left." ([#198](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/198), fixed in #200)
 - "After the workspace invite, **Choose a Trello list** listed only my own board" ([#198](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/198), documented in #201)
-- "the browser showed \"This site can't be reached (127.0.0.1 refused)\"" ([#198](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/198), open as #202)
+- "the browser showed \"This site can't be reached (127.0.0.1 refused)\"" ([#198](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/198), fixed in #202)
 - "Specifying a wrong date when asking the agent to update progress shows a opaque error message \"Agent request failed (HTTP 404)\"" ([#207](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/207))
-- "I kept trying to switch tabs by clicking on the top bar" ([#207](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/207), deferred)
+- "I kept trying to switch tabs by clicking on the top bar" ([#207](https://github.com/Tyler-Arciniaga/OSPSD-Team-4/issues/207), declined for this release)
 
 ## Evidence of value, separated from praise
 
